@@ -11,6 +11,10 @@ def parse(raw, count):
         if raw.startswith('```'):
             raw = raw.split('\n', 1)[-1].rsplit('```', 1)[0]
         raw = json.loads(raw)
+    if isinstance(raw, dict):
+        # Omitted empty decision lists carry no new approval. The coverage
+        # check below still requires every candidate exactly once.
+        raw = {"approved_indices": [], "rejections": [], **raw}
     if (not isinstance(raw, dict) or not isinstance(raw.get('approved_indices'), list)
             or not isinstance(raw.get('rejections'), list)):
         raise books.BookError('认知复核结构无效')

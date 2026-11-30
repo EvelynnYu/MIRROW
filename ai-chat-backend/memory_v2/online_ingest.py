@@ -31,8 +31,28 @@ _TRUE_VALUES = frozenset({"1", "true", "yes", "on"})
 _online_lock = asyncio.Lock()
 
 
+def _inspect_source_coverage(memory_db_path, planner, active_date):
+    """Keep full local source replay off the HTTP event loop."""
+    day = planner.plan_active_date(active_date)
+    return inspect_day_source_coverage(memory_db_path, day,
+        source_namespace=planner.config.source_namespace,
+        authority_digest=day_authority_digest(day))
+
+
+def _returned_recovery_dates(store, namespace, cutoff, targets):
+    from contextlib import closing
+    from .continuation_raw_checkpoint import returned_dates
+    # SQLite connections belong to the worker that opens and reads them.
+    with closing(store._connect()) as connection:
+        return set(returned_dates(connection, namespace, cutoff, target_active_dates=targets))
+
+
 class OnlineIngestError(RuntimeError):
     """A safe, body-free completed-day ingestion failure."""
+
+    def __init__(self, message, *, failures=()):
+        super().__init__(message)
+        self.failures = tuple(dict(item) for item in failures)
 
 
 @dataclass(frozen=True)
@@ -236,6 +256,7 @@ async def ingest_completed_days(
     repair_runner: RepairRunner = run_day_repair,
     refresher: Refresher | None = None,
     explicit_retry: bool = False,
+    target_active_dates: Sequence[str] | None = None,
     on_work_started: Callable[[str], None] | None = None,
     on_continuation_started: Callable[[str], None] | None = None,
 ) -> OnlineIngestResult:
@@ -248,6 +269,12 @@ async def ingest_completed_days(
         raise ValueError("completed_before_active_date_must_be_iso") from exc
     safe_trigger = str(trigger or "unspecified")[:80]
     startup_recovery = safe_trigger == "startup"
+    # A day-close owns that day. Unscoped calls remain the explicit historical
+    # maintenance/recovery entry point, with their original receipts and budget.
+    targets = (None if target_active_dates is None else
+               frozenset(date.fromisoformat(value).isoformat() for value in target_active_dates))
+    if targets is not None and any(value >= cutoff for value in targets):
+        raise ValueError('target_active_date_not_completed')
 
     async with _online_lock:
         source = ConversationSource(
@@ -255,7 +282,7 @@ async def ingest_completed_days(
             canonical_sessions_only=True,
         )
         from .scene_planner import planner_for_ingest
-        planner = planner_for_ingest(source)
+        planner = planner_for_ingest(source, memory_db_path=configuration.memory_db_path)
         # The up-to-date path must be genuinely read-only: do not execute even
         # idempotent DDL on every startup/daily check.  The day runner performs
         # normal schema initialisation only after a missing completed day exists.
@@ -265,9 +292,10 @@ async def ingest_completed_days(
             for active_date in store.list_pending_source_rebuild_dates(
                 source_namespace=planner.config.source_namespace
             )
-            if active_date < cutoff
+            if active_date < cutoff and (targets is None or active_date in targets)
         )
-        source_dates = source.list_active_dates(before_active_date=cutoff)
+        source_dates = (source.list_active_dates(before_active_date=cutoff) if targets is None
+                        else tuple(sorted(targets)))
         settled_dates = {
             active_date
             for version in SETTLEMENT_PROMPT_VERSIONS
@@ -278,6 +306,7 @@ async def ingest_completed_days(
                 before_active_date=cutoff,
             )
             if day_settlement_prompt_version(active_date) == version
+            and (targets is None or active_date in targets)
         }
         repair_set = set(repair_candidates)
         completed_sources: set[str] = set()
@@ -285,24 +314,29 @@ async def ingest_completed_days(
         # Completion receipts are a watermark, not proof that no source was
         # appended later (for example a retried domain-event projection).
         for active_date in sorted(set(source_dates) | settled_dates):
-            day = planner.plan_active_date(active_date)
-            coverage = inspect_day_source_coverage(
-                configuration.memory_db_path, day,
-                source_namespace=planner.config.source_namespace,
-                authority_digest=day_authority_digest(day),
-            )
+            coverage = await asyncio.to_thread(_inspect_source_coverage,
+                configuration.memory_db_path, planner, active_date)
             if coverage.source_changed:
                 repair_set.add(active_date)
-            elif coverage.zero_event_complete or coverage.repaired_complete:
+            elif coverage.zero_event_complete:
                 completed_sources.add(active_date)
+            elif coverage.repaired_complete:
+                # Old whole-day repair receipts keep their legacy behavior.
+                # Incremental repairs must also finish their current settlement.
+                from .repair_batches import latest_repair, INCREMENTAL_REPAIR_VERSION
+                from contextlib import closing
+                with closing(store._connect()) as repair_connection:
+                    receipt = latest_repair(repair_connection, active_date, planner.config.source_namespace)
+                if receipt['repair_contract_version'] != INCREMENTAL_REPAIR_VERSION:
+                    completed_sources.add(active_date)
             if coverage.zero_event_complete or coverage.repaired_complete or coverage.manifest_complete:
                 verified_sources.add(active_date)
         repair_candidates = tuple(sorted(repair_set))
         retries = OnlineRetryReceipts(configuration.memory_db_path)
         from .online_reconstruction import reconstruction_recovery_dates
         retry_records = retries._read()
-        derived_pending, derived_completed = reconstruction_recovery_dates(
-            source, settled_dates, retry_records, cutoff=cutoff)
+        derived_pending, derived_completed = await asyncio.to_thread(reconstruction_recovery_dates,
+            source, settled_dates, retry_records, cutoff=cutoff, memory_db_path=configuration.memory_db_path)
         # The scene runtime may have finished an earlier failed day independently.
         # Verify canonical coverage and frozen scene receipts before retiring it.
         reconciled = derived_completed - repair_set
@@ -322,22 +356,24 @@ async def ingest_completed_days(
             if day not in repair_set and
             ((day not in settled_dates and day not in completed_sources) or day in derived_pending)
         )
-        from .continuation_raw_checkpoint import returned_dates
-        from contextlib import closing
-        with closing(store._connect()) as recovery_connection:
-            raw_recovery_dates = set(returned_dates(recovery_connection, planner.config.source_namespace, cutoff))
+        raw_recovery_dates = await asyncio.to_thread(_returned_recovery_dates,
+            store, planner.config.source_namespace, cutoff, targets)
+        continuation_scope = {} if targets is None else {'target_active_dates': targets}
         continuation_dates = set(raw_recovery_dates)
         if configuration.max_continuation_pages_per_run:
             if startup_recovery:
-                continuation_dates.update(store.list_continuation_recovery_dates(
-                    source_namespace=planner.config.source_namespace, before_active_date=cutoff))
+                continuation_dates.update(await asyncio.to_thread(store.list_continuation_recovery_dates,
+                    source_namespace=planner.config.source_namespace, before_active_date=cutoff, **continuation_scope))
             else:
-                continuation_dates.update(store.list_pending_continuation_dates(
-                    source_namespace=planner.config.source_namespace, before_active_date=cutoff, explicit_retry=explicit_retry))
-                continuation_dates.update(store.list_continuation_replan_dates(
-                    source_namespace=planner.config.source_namespace, before_active_date=cutoff))
+                continuation_dates.update(await asyncio.to_thread(store.list_pending_continuation_dates,
+                    source_namespace=planner.config.source_namespace, before_active_date=cutoff, explicit_retry=explicit_retry, **continuation_scope))
+                continuation_dates.update(await asyncio.to_thread(store.list_continuation_replan_dates,
+                    source_namespace=planner.config.source_namespace, before_active_date=cutoff,
+                    routine_only=not explicit_retry, **continuation_scope))
+        if targets is not None:
+            continuation_dates.intersection_update(targets)
         from .continuation_queue import ordered_dates
-        continuation_order = ordered_dates(configuration.memory_db_path, continuation_dates,
+        continuation_order = await asyncio.to_thread(ordered_dates, configuration.memory_db_path, continuation_dates,
                                            source_namespace=planner.config.source_namespace)
         continuation_candidates = tuple(day for day in continuation_order
                                         if day not in repair_set and day not in ingest_candidates)
@@ -380,23 +416,33 @@ async def ingest_completed_days(
         day_attempts = 0
         continuation_attempts = 0
         failures: list[str] = []
+        failure_details: list[dict] = []
+
+        def failed_day(active_date, work_kind, status, code):
+            failures.append(f'completed_day_{work_kind}_{status}:{active_date}:{code}')
+            failure_details.append({'source_date': active_date, 'stage': work_kind,
+                                    'status': status, 'code': str(code)})
         try:
             for work_index, (active_date, work_kind) in enumerate(selected):
                 if work_kind == "continuation" and continuation_budget <= 0 and active_date not in raw_recovery_dates:
                     continue
                 if work_kind != 'continuation' and day_attempts >= configuration.max_days_per_run:
                     continue
-                if (work_kind == 'continuation' and not explicit_retry
-                        and retries._read().get(active_date, {}).get('operator_hold')):
-                    failures.append(f'completed_day_continuation_deferred:{active_date}:operator_retry_required')
+                prior_retry = retries._read().get(active_date, {}) if work_kind == 'continuation' else {}
+                if work_kind == 'continuation' and not explicit_retry and prior_retry.get('operator_hold'):
+                    if (prior_retry.get('status') == 'deferred'
+                            and prior_retry.get('operator_recovery', {}).get('resolved_failure') is True):
+                        continue  # Recovered failure; remaining queue is deliberately paused.
+                    failed_day(active_date, 'continuation', 'deferred', 'operator_retry_required')
                     continue
                 if work_kind == 'continuation' and active_date in raw_recovery_dates:
                     previous = retries._read().get(active_date, {})
                     if previous.get('operator_hold'):
-                        failures.append(f'completed_day_continuation_deferred:{active_date}:operator_retry_required')
+                        failed_day(active_date, 'continuation', 'deferred', 'operator_retry_required')
                         continue
                     from .continuation_ingest import run_continuation_day
                     recovered = await run_continuation_day(store, active_date=active_date,
+                        source=source,
                         source_namespace=planner.config.source_namespace, max_model_calls=0,
                         completed_before_active_date=cutoff)
                     continuation_attempts += 1
@@ -408,7 +454,7 @@ async def ingest_completed_days(
                                 and str(previous.get('error_code', '')).startswith('continuation_')):
                             retries.succeeded(active_date)
                     else:
-                        failures.append(f'completed_day_continuation_failed:{active_date}:saved_output_unresolved')
+                        failed_day(active_date, 'continuation', 'failed', 'saved_output_unresolved')
                     continue  # A returned body never grants a new call in this window.
                 target_day = planner.plan_active_date(active_date)
                 from .continuation_pages import PAGE_PROMPT_VERSION
@@ -422,10 +468,23 @@ async def ingest_completed_days(
                                      *[plan.batch.prompt_version for plan in target_day.batches]],
                     work_kind=work_kind,
                 )
+                if work_kind != 'continuation':
+                    from .source_materials import freeze_active_date, SourceMaterialUnresolved, has_unadopted_rows
+                    previous = retries._read().get(active_date, {})
+                    try:
+                        if (previous.get('signature') and previous['signature'] != signature
+                                and has_unadopted_rows(source, active_date)):
+                            raise SourceMaterialUnresolved()
+                        freeze_active_date(source, active_date, memory_db=configuration.memory_db_path,
+                            checkpoint_dirs=(configuration.resolved_repair_stage_root / '.formal-box-outputs',))
+                    except SourceMaterialUnresolved:
+                        retries.hold_source_unresolved(active_date, signature)
+                        failed_day(active_date, work_kind, 'deferred', 'legacy_source_material_unresolved')
+                        continue
                 try:
                     retries.begin(active_date, signature, explicit_retry=explicit_retry)
                 except RetryDeferred as exc:
-                    failures.append(f'completed_day_{work_kind}_deferred:{active_date}:{exc}')
+                    failed_day(active_date, work_kind, 'deferred', str(exc))
                     continue
                 if work_kind != 'continuation':
                     day_attempts += 1
@@ -450,9 +509,33 @@ async def ingest_completed_days(
                         else dict(raw_report)
                     )
                     success = report.get("status") == "ok"
+                    if success:
+                        committed_memory = True
+                        # Publish core first; a failed tail resumes via the same
+                        # day runner using effective batches, never new encodings.
+                        planner = planner_for_ingest(source, memory_db_path=configuration.memory_db_path)
+                        current_day = planner.plan_active_date(active_date)
+                        coverage = inspect_day_source_coverage(configuration.memory_db_path, current_day,
+                            source_namespace=planner.config.source_namespace,
+                            authority_digest=day_authority_digest(current_day))
+                        if coverage.repaired_complete and not coverage.zero_event_complete:
+                            tail = await day_runner(source, planner, active_date,
+                                max_requests=configuration.max_requests_per_batch,
+                                work_db_path=configuration.memory_db_path, repair_quality=False,
+                                completed_before_active_date=cutoff, max_continuation_pages=0,
+                                **({'explicit_retry': True} if explicit_retry else {}))
+                            from .experiment import _combined_usage
+                            report = {**tail,
+                                'event_count': int(report.get('event_count') or 0),
+                                'request_count': int(report.get('request_count') or 0) + int(tail.get('request_count') or 0),
+                                'usage': _combined_usage({name: _usage_value(report, name)
+                                    for name in ('prompt_tokens', 'completion_tokens')}, tail.get('usage', {})),
+                                'core_repair_committed': True}
+                            success = tail.get('status') == 'ok' and bool(tail.get('temporary_commit_valid'))
                 elif work_kind == "continuation":
                     from .continuation_ingest import run_continuation_day
                     report = await run_continuation_day(store, active_date=active_date,
+                        source=source,
                         source_namespace=planner.config.source_namespace,
                         max_model_calls=0 if startup_recovery else continuation_budget,
                         explicit_retry=explicit_retry, completed_before_active_date=cutoff)
@@ -508,7 +591,7 @@ async def ingest_completed_days(
                                 from .online_recovery import safe_contract_check
                                 code += ':' + safe_contract_check(shards[-1].get('error', ''))
                     retries.failed(active_date, error_code=code, report=report)
-                    failures.append(f"completed_day_{work_kind}_failed:{active_date}:{code}")
+                    failed_day(active_date, work_kind, 'failed', code)
                     continue
                 retries.succeeded(active_date)
                 processed.append(active_date)
@@ -519,12 +602,14 @@ async def ingest_completed_days(
                 if work_kind in {"ingest", "repair"} and continuation_budget > 0:
                     # A new settlement may just have atomically saved its seed.
                     # Re-read the remaining lane without restarting its budget.
-                    fresh = set(store.list_continuation_recovery_dates(
-                        source_namespace=planner.config.source_namespace, before_active_date=cutoff))
+                    fresh = set(await asyncio.to_thread(store.list_continuation_recovery_dates,
+                        source_namespace=planner.config.source_namespace, before_active_date=cutoff, **continuation_scope))
                     if not startup_recovery:
-                        fresh.update(store.list_pending_continuation_dates(
+                        fresh.update(await asyncio.to_thread(store.list_pending_continuation_dates,
                             source_namespace=planner.config.source_namespace,
-                            before_active_date=cutoff, explicit_retry=explicit_retry))
+                            before_active_date=cutoff, explicit_retry=explicit_retry, **continuation_scope))
+                    if targets is not None:
+                        fresh.intersection_update(targets)
                     rest = selected[work_index + 1:]
                     fresh.update(day for day, kind in rest if kind == "continuation")
                     excluded = {day for day, kind in rest if kind != "continuation"}
@@ -540,7 +625,7 @@ async def ingest_completed_days(
         if failures:
             # Keep unresolved work visible; a successful independent day is not a false all-clear.
             prefix = f'completed_days_partial:processed_{len(processed)};' if processed else ''
-            raise OnlineIngestError(prefix + ';'.join(failures[:4]))
+            raise OnlineIngestError(prefix + ';'.join(failures[:4]), failures=failure_details)
 
         return OnlineIngestResult(
             status="processed",
@@ -565,6 +650,7 @@ async def ingest_completed_days_from_environment(
     *,
     completed_before_active_date: str,
     trigger: str,
+    target_active_dates: Sequence[str] | None = None,
     on_work_started: Callable[[str], None] | None = None,
     on_continuation_started: Callable[[str], None] | None = None,
 ) -> OnlineIngestResult:
@@ -579,6 +665,7 @@ async def ingest_completed_days_from_environment(
         configuration,
         completed_before_active_date=completed_before_active_date,
         trigger=trigger,
+        target_active_dates=target_active_dates,
         on_work_started=on_work_started,
         on_continuation_started=on_continuation_started,
     )

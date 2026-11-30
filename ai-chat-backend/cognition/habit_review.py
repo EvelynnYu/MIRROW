@@ -27,6 +27,9 @@ def extraction_contract(requests):
     from .habit_claim_support import GUIDE
     from .habit_local_contract import enabled, guide, SPAN_VERSION
     LOCAL_GUIDE = guide(requests)
+    if any(r.get('review_scope') == 'incremental_changes_with_context' for r in requests):
+        from .habit_incremental import GUIDE
+        LOCAL_GUIDE += '\n' + GUIDE
     if requests and all(enabled(r) for r in requests):
         return LOCAL_GUIDE + '\n' + FREQUENCY_GUIDE
     return EXTRACTION + (GUIDE if any(r.get('support_contract') for r in requests) else '') + (
@@ -70,7 +73,7 @@ def proof(evidence):
     return {row['id']: books.revision(row['text']) for row in evidence}
 
 
-def prepare(source_date, session_id, *, leads=None, baseline_source=None, context_sources=False):
+def prepare(source_date, session_id, *, leads=None, baseline_source=None, context_sources=False, bound_only=False):
     if leads is None:
         from .habit_evidence import leads as chat_leads
         from .device_habit_evidence import leads as device_leads
@@ -79,6 +82,10 @@ def prepare(source_date, session_id, *, leads=None, baseline_source=None, contex
     from .habit_baseline import targets as baseline_targets, material_stats
     snapshot = {domain: books.catalog(domain) for domain in ('self', 'other', 'world')}
     requests, evidence = [], []
+    from . import habit_incremental
+    incremental = context_sources and source_date >= habit_incremental.START_DATE
+    receipt_history = (habit_incremental.receipts(maintenance.folder() / 'habit_reviews', source_date, session_id)
+                if incremental else {})
     for lead in leads:
         rows = [{**row, 'identity_basis': row.get('identity_basis') or
                  ('producer_device_observation' if row.get('source_kind') == 'sentinel_day_fact'
@@ -102,7 +109,9 @@ def prepare(source_date, session_id, *, leads=None, baseline_source=None, contex
         frequency_proof = maintenance.digest(frequency)
         # An unbound discovery request remains alongside specific baselines;
         # one known habit must not swallow a new interest in the same domain.
-        groups = [[], *[[target] for target in baseline_targets(snapshot, lead['subject_id'], dimension)]]
+        groups = [[target] for target in baseline_targets(snapshot, lead['subject_id'], dimension)]
+        if not bound_only:
+            groups.insert(0, [])
         for bound in groups:
             review_rows, coverage = rows, None
             from .habit_baseline_sources import START_DATE, collect
@@ -132,7 +141,7 @@ def prepare(source_date, session_id, *, leads=None, baseline_source=None, contex
                         and (not frequency and not previous.get('frequency_proof')
                              or frequency_proof == previous.get('frequency_proof'))):
                     continue
-            requests.append({'id': rid, 'subject_id': lead['subject_id'], 'dimension': dimension,
+            request = {'id': rid, 'subject_id': lead['subject_id'], 'dimension': dimension,
                 **({'output_contract': 'habit-source-span-v2'} if context_sources else
                    {'output_contract': 'habit-local-selection-v1'} if source_date >= '2026-10-23' else {}),
                 **({'support_contract': 'habit-claim-support-v1', 'entailment_contract':'habit-claim-entailment-v1'}
@@ -142,7 +151,14 @@ def prepare(source_date, session_id, *, leads=None, baseline_source=None, contex
                 **({'source_coverage': coverage, 'source_session_id': session_id,
                     'review_source_date': source_date} if coverage is not None else {}),
                 'frequency_evidence': frequency, 'frequency_proof': frequency_proof,
-                'reference_ids': [row['id'] for row in review_rows]})
+                'reference_ids': [row['id'] for row in review_rows]}
+            if incremental:
+                scoped = habit_incremental.scope(request, review_rows, receipt_history, snapshot,
+                                                 source=baseline_source, retain_unsettled=bound_only)
+                if scoped is None:
+                    continue
+                request, review_rows = scoped
+            requests.append(request)
             evidence.extend(review_rows)
     return {'requests': requests, 'evidence': merge_evidence(evidence)}
 
@@ -185,7 +201,7 @@ def reports(raw, requests, space, snapshot=None):
     return report_assessment(raw, requests, space, snapshot)['reports']
 
 
-def report_assessment(raw, requests, space, snapshot=None):
+def report_assessment(raw, requests, space, snapshot=None, *, diagnostics=False):
     """Keep valid siblings and fixed, text-free rejection diagnostics."""
     known = {request['id']: request for request in requests}
     rejected = []
@@ -198,7 +214,7 @@ def report_assessment(raw, requests, space, snapshot=None):
         return {'reports': [], 'rejections': [{'code': 'report_container_invalid'}]}
     from .habit_local_contract import decode_rows
     current = snapshot if snapshot is not None else {domain: books.catalog(domain) for domain in books.DOMAINS}
-    values = decode_rows(values, requests, space, current)
+    values = decode_rows(values, requests, space, current, diagnostics=diagnostics)
     counts = {rid: sum(isinstance(row, dict) and row.get('id') == rid for row in values)
               for rid in known}
     for rid, count in counts.items():
@@ -215,6 +231,8 @@ def report_assessment(raw, requests, space, snapshot=None):
             continue
         if row.get('_local_error'):
             reject(row['_local_error'], index, rid)
+            if diagnostics and row.get('_local_details'):
+                rejected[-1]['details'] = row['_local_details']
             continue
         refs = row.get('reference_ids', [])
         if not isinstance(row.get('outcome'), str) or row['outcome'] not in OUTCOMES:
@@ -387,12 +405,17 @@ def finish(requests, reports, approved_ids, items, evidence, *, source_date, ses
             if operator_held(request,report,evidence):
                 report = None
                 pending_reason = 'operator_evidence_hold'
-        status = 'completed' if report else 'pending'
+        decision = next((d for d in decisions if d.get('id') == request['id']), None)
+        execution_failed = bool(decision and decision.get('contract') == 'habit-once-v1'
+                                and decision.get('execution_errors'))
+        if report and execution_failed:
+            pending_reason = 'candidate_execution_failed'
+        status = 'completed' if report and not execution_failed else 'pending'
         selected = [available[mid] for mid in request['reference_ids'] if mid in available]
-        state = {'id': request['id'], 'status': status, 'source_date': source_date,
+        state = {'id': request['id'], 'subject_id': request['subject_id'], 'status': status, 'source_date': source_date,
                  'report_present': report_present, 'review_approved': approved,
                  'pending_reason': pending_reason,
-                 'review_decision': next((d for d in decisions if d.get('id') == request['id']), None),
+                 'review_decision': decision,
                  'session_id': session_id, 'run_id': run_id,
                  'first_material_date': request['first_material_date'],
                  'checkpoint_day': request['checkpoint_day'], 'dimension': request['dimension'],
@@ -410,6 +433,15 @@ def finish(requests, reports, approved_ids, items, evidence, *, source_date, ses
                  'evidence_proof': proof(selected),
                  **({'source_coverage': request['source_coverage']} if 'source_coverage' in request else {}),
                  'frequency_proof': request.get('frequency_proof')}
+        from .habit_incremental import FIELDS
+        state.update({key: request[key] for key in FIELDS if key in request})
+        if decision and decision.get('contract') == 'habit-once-v1':
+            state['completion_scope'] = 'submitted_candidates'
+            state['candidate_results'] = decision.get('candidate_results', [])
+            state['execution_errors'] = decision.get('execution_errors', [])
+            for key in ('review_context_source_ids', 'revision_feedback'):
+                if key in decision:
+                    state[key] = decision[key]
         from .habit_review_scope import state as scope_state
         state['processing_scope'] = scope_state(state)
         from .habit_claim_dispositions import summary as disposition_summary
@@ -417,7 +449,7 @@ def finish(requests, reports, approved_ids, items, evidence, *, source_date, ses
         if summary:
             state['candidate_dispositions'] = summary
         books.atomic_text(receipt_path(request['id']), json.dumps(state, ensure_ascii=False))
-        completed += bool(report); pending += not bool(report)
+        completed += status == 'completed'; pending += status != 'completed'
     return {'completed': completed, 'pending': pending}
 
 
@@ -426,8 +458,9 @@ def status():
     rows = [json.loads(path.read_text('utf8'))
             for path in (maintenance.folder() / 'habit_reviews').glob('*.json')]
     fields = ('id', 'status', 'source_date', 'report_present', 'review_approved',
-              'pending_reason', 'session_id', 'run_id', 'first_material_date',
+              'pending_reason', 'session_id', 'run_id', 'first_material_date', 'completion_scope',
               'checkpoint_day', 'dimension', 'outcome', 'coverage_scope', 'candidate_dispositions',
+              'successor_review_id', 'successor_run_id',
               'material_stats', 'reviewed_material_stats', 'evidence_proof', 'frequency_proof')
     from .habit_review_scope import state as scope_state, counts as scope_counts
     rows = [{**{key: row[key] for key in fields if key in row},

@@ -1,5 +1,6 @@
 """Displayed self-book prose and its request-local source coverage."""
 from collections.abc import Mapping
+from cognition.read_contract import effective
 
 
 class SelfBookText(str):
@@ -26,7 +27,7 @@ def with_interest_overview(entries, related=()):
                 or 'interest' in (field(entry, 'topics', []) or []))
     interests = [entry for entry in entries
                  if field(entry, 'subject_id', 'k') == 'k'
-                 and field(entry, 'state', 'active') == 'active'
+                 and effective(entry)
                  and is_interest(entry)]
     result, seen = [], set()
     for entry in [*interests, *related]:
@@ -38,13 +39,12 @@ def with_interest_overview(entries, related=()):
 
 
 def render_self_book(entries, *, top_k=3, cap=0, separator='\n\n'):
+    """Project whole effective pages; legacy character caps never truncate prose."""
     parts, sources = [], []
-    for entry in entries[:top_k]:
+    for entry in [entry for entry in entries if effective(entry)][:top_k]:
         def field(key, default=''):
             return entry.get(key, default) if isinstance(entry, Mapping) else getattr(entry, key, default)
         name, body = str(field('name')), str(field('body') or '')
-        if cap and cap > 0:
-            body = body[:cap]
         metadata = '；'.join(filter(None, (
             'AI 的既有主观认识',
             '修订于 ' + str(field('updated_at')) if field('updated_at') else '',

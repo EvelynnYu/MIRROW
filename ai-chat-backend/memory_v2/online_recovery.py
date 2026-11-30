@@ -15,6 +15,7 @@ MAX_AUTOMATIC_ATTEMPTS = 3
 BASE_RETRY_SECONDS = 1800
 
 _CONTRACT_CHECKS = {
+    'behavior_evidence_speaker': 'behavior_source_role',
     'invalid temporal_basis': 'temporal_basis',
     'invalid time_precision': 'time_precision',
     'invalid epistemic_status': 'epistemic_status',
@@ -37,8 +38,8 @@ _CONTRACT_CHECKS = {
     'aspect event types must be unique secondary taxonomy members': 'aspect_types',
     'aspect source refs must be members of the episode sources': 'aspect_sources_outside_episode',
     'AI events sourced only from assistant rows require direct_observation': 'k_epistemic_status',
-    'Human events sourced only from user rows require explicit_report': 'human_epistemic_status',
-    'Human events require at least one Human source row': 'human_actor_evidence_missing',
+    'human events sourced only from user rows require explicit_report': 'human_epistemic_status',
+    'human events require at least one human source row': 'human_actor_evidence_missing',
     'AI events require at least one AI action source row': 'k_actor_evidence_missing',
 }
 
@@ -73,11 +74,13 @@ def recovery_signature(*, authority_digest, prompt_versions, work_kind):
 
 
 def safe_encoding_diagnostics(report):
-    """Keep shard-local coordinates, never summaries, raw outputs or stable message IDs."""
+    """Keep encoding/formal-box locations, never summaries or provider prose."""
+    from .formal_box_diagnostics import project_formal_failure
     diagnostics = []
     batches = list(report.get('encoding_reports') or [])
     # Repair staging transfers only sanitized shard coordinates, not raw reports.
-    batches.extend({'batch_number': item.get('batch_number'), 'shards': [item]}
+    batches.extend(item if item.get('kind') == 'formal_box' else
+                   {'batch_number': item.get('batch_number'), 'shards': [item]}
                    for item in (report.get('encoding_diagnostics') or [])[-16:]
                    if isinstance(item, dict))
     allowed_checks = set(_CONTRACT_CHECKS.values()) | {
@@ -85,6 +88,9 @@ def safe_encoding_diagnostics(report):
         'source_accounting_overlap', 'overflow_overlap', 'episode_fields',
         'summary_length', 'other_contract_check'}
     for batch in batches[-16:]:
+        if formal := project_formal_failure(batch):
+            diagnostics.append(formal)
+            continue
         for shard in (batch.get('shards') or [])[-16:]:
             code = shard.get('error_code')
             if code not in {'human_actor_evidence_missing', 'k_actor_evidence_missing',
@@ -157,9 +163,13 @@ def safe_scene_diagnostics(report):
 
 def safe_continuation_diagnostics(report):
     page = report.get('continuation_report') or {}
-    if page.get('status') not in {'contract_error', 'provider_error', 'needs_replan', 'attention_required'}:
+    if page.get('status') not in {'contract_error', 'provider_error', 'needs_replan', 'attention_required', 'review_pending'}:
         return {}
-    return {'status': page['status'], 'request_count': int(page.get('model_call_count') or 0)}
+    result = {'status': page['status'], 'request_count': int(page.get('model_call_count') or 0)}
+    from .continuation_review_transport import PUBLIC_ERRORS
+    if page.get('error_code') in PUBLIC_ERRORS:
+        result['error_code'] = page['error_code']
+    return result
 
 
 class OnlineRetryReceipts:
@@ -223,8 +233,9 @@ class OnlineRetryReceipts:
         now = time.time() if now is None else now
         records = self._read()
         previous = records.get(active_date) or {}
-        if (not explicit_retry and previous.get('signature') == signature
-                and previous.get('operator_hold')):
+        if (not explicit_retry and previous.get('operator_hold')
+                and (previous.get('signature') == signature
+                     or previous.get('source_error') == 'legacy_source_material_unresolved')):
             raise RetryDeferred('operator_retry_required')
         if explicit_retry or previous.get('signature') != signature:
             previous = {}
@@ -254,6 +265,11 @@ class OnlineRetryReceipts:
                        continuation_diagnostics=safe_continuation_diagnostics(report or {}))
         from .repair_diagnostics import safe_repair_diagnostics
         receipt['repair_diagnostics'] = safe_repair_diagnostics(report or {})
+        review = receipt['continuation_diagnostics']
+        if (any(d.get('retry_requires_operator') for d in receipt['encoding_diagnostics'])
+                or review.get('status') == 'review_pending'
+                and review.get('error_code') != 'review_attempt_busy'):
+            receipt['operator_hold'] = True
         self._write(records)
 
     def succeeded(self, active_date):
@@ -268,6 +284,15 @@ class OnlineRetryReceipts:
             if receipt.get('signature') != signature or receipt.get('status') != 'error':
                 raise RetryDeferred('failed_retry_receipt_changed')
             receipt['operator_hold'] = True
+            self._write(records)
+
+    def hold_source_unresolved(self, active_date, signature):
+        """Hold before dispatch without resetting or consuming the original budget."""
+        with self._claim():
+            records = self._read()
+            receipt = records.setdefault(active_date, {'signature': signature, 'attempt_count': 0,
+                                                       'last_attempt_at': time.time()})
+            receipt.update(status='error', operator_hold=True, source_error='legacy_source_material_unresolved')
             self._write(records)
 
     def _succeeded(self, active_date):

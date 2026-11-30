@@ -178,7 +178,7 @@ class ReplayPlanner:
         for session_messages in ordered_sessions:
             batch_plans.extend(self._plan_session(session_messages))
 
-        return ReplayDayPlan(
+        day = ReplayDayPlan(
             active_date=active_date,
             roles=tuple(self.config.roles),
             message_count=len(messages),
@@ -190,6 +190,8 @@ class ReplayPlanner:
             last_timestamp=messages[-1].timestamp if messages else "",
             batches=tuple(batch_plans),
         )
+        from .formal_box_policy import for_day, storage_day
+        return storage_day(self.source, day, self.config) if for_day(active_date) else day
 
     def _plan_session(
         self, messages: Sequence[ConversationMessage]
@@ -284,6 +286,11 @@ class ReplayPlanner:
 
     def _prompt_version_for_date(self, active_date: str, *, source_started_at: str = '') -> str:
         version = self.config.prompt_version
+        from .formal_box_policy import for_day, is_version, DRAFT_VERSION
+        if is_version(version):
+            return version
+        if for_day(active_date):
+            return DRAFT_VERSION
         if active_date >= "2026-10-02" and "+experience-quality-v1" not in version:
             version += "+experience-quality-v1"
         if active_date >= "2026-10-07" and "+source-scope-v1" not in version:
@@ -310,6 +317,10 @@ class ReplayPlanner:
         notes_window = not source_started_at or instant(source_started_at) >= instant(START_SOURCE_AT)
         if active_date >= NOTES_START_DATE and notes_window and NOTES_SUFFIX not in version:
             version += NOTES_SUFFIX
+        from .behavior_evidence import START_SOURCE_AT as BEHAVIOR_START, SUFFIX as BEHAVIOR_SUFFIX
+        if (source_started_at and instant(source_started_at) >= instant(BEHAVIOR_START)
+                and NOTES_SUFFIX in version and BEHAVIOR_SUFFIX not in version):
+            version += BEHAVIOR_SUFFIX
         return version
 
     def validate(self, plan: ReplayDayPlan) -> bool:

@@ -21,12 +21,13 @@ from .recall_evidence import (
     RecallEvidenceBundle,
     expand_recall_evidence,
     render_recall_evidence_for_context,
+    visible_evidence_sources,
 )
 from .recall_service import run_shadow_recall
 
 
 _STAGE_HIT_LIMITS = (2, 2, 2, 2)
-_MAX_OUTPUT_CHARS = 3_800
+_MAX_OUTPUT_CHARS = 50_000
 _TIME_OF_DAY_RE = re.compile(r"凌晨|清晨|早上|上午|中午|下午|傍晚|晚上|深夜")
 _CROSS_DAY_RE = re.compile(r"隔天|次日|第二天|几天后|数天后|一周后|隔周|跨日|过了几天")
 _EXPLICIT_DAY_RE = re.compile(r"(?:\d{4}[年/-])?\d{1,2}[月/-]\d{1,2}日?")
@@ -48,6 +49,8 @@ class StagedSearchResult:
     rendered_event_ids: tuple[str, ...] = ()
     rendered_event_documents: tuple[RecallDocument, ...] = ()
     echo_event_ids: tuple[str, ...] = ()
+    rendered_source_message_ids: tuple[str, ...] = ()
+    rendered_anchor_message_ids: tuple[str, ...] = ()
 
     def safe_observation(self) -> dict[str, object]:
         return {
@@ -273,6 +276,7 @@ def search_active_stages(
     ]
     truncated = False
     rendered_hits: list[RecallHit] = []
+    rendered_source_message_ids: list[str] = []
     for stage_index, hits in enumerate(selected_by_stage):
         if not hits:
             continue
@@ -287,13 +291,10 @@ def search_active_stages(
             empty_evidence,
             seen_recollections=tuple(seen_recollections),
             policy=RecallContextPolicy(
-                max_hits=min(3, bounded_limit),
-                target_hits=min(3, bounded_limit),
-                min_hits_before_cliff=1,
-                dense_expansion_min_top_score=0.0,
-                max_summary_chars=950,
+                max_hits=min(20, bounded_limit),
+                max_summary_chars=48_000,
                 max_evidence_chars=0,
-                max_total_chars=950,
+                max_total_chars=50_000,
                 require_query_support=False,
             ),
         )
@@ -306,6 +307,7 @@ def search_active_stages(
             truncated = True
             break
         lines.append(block)
+        rendered_source_message_ids.extend(projection.rendered_source_message_ids)
         seen_recollections.update(projection.recollection_keys)
         rendered_event_ids.extend(projection.rendered_event_ids)
         rendered_event_documents.extend(projection.rendered_event_documents)
@@ -326,16 +328,23 @@ def search_active_stages(
         )
 
     evidence_expanded = False
+    rendered_anchor_message_ids = ()
     if include_source_detail:
         evidence = expand_recall_evidence(
             source, rendered_hits, needs_source_detail=True
         )
+        evidence_source_offsets: list[tuple[str, int, bool]] = []
         evidence_text = render_recall_evidence_for_context(
-            evidence, perspective="k_second_person"
+            evidence, perspective="k_second_person", source_offsets=evidence_source_offsets,
         )
         remaining = _MAX_OUTPUT_CHARS - len("\n\n".join(lines)) - 2
         if evidence_text and remaining >= 120:
-            lines.append(evidence_text[: min(1_100, remaining)])
+            visible_evidence = evidence_text[: min(1_100, remaining)]
+            lines.append(visible_evidence)
+            visible_ids, rendered_anchor_message_ids = visible_evidence_sources(
+                evidence_source_offsets, visible_evidence,
+            )
+            rendered_source_message_ids.extend(visible_ids)
             evidence_expanded = evidence.expanded
             truncated |= len(evidence_text) > remaining
     text = "\n\n".join(lines)
@@ -346,6 +355,8 @@ def search_active_stages(
         tuple(dict.fromkeys(rendered_event_ids)),
         tuple(rendered_event_documents),
         tuple(dict.fromkeys(echo_event_ids)),
+        tuple(dict.fromkeys(rendered_source_message_ids)),
+        rendered_anchor_message_ids,
     )
 
 

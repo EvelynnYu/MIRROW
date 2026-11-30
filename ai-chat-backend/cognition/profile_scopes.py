@@ -11,7 +11,7 @@ TASK_SCOPES = {
     'life_rhythm': ('general', 'life_rhythm'), 'music': ('general', 'music'),
     'gaming': ('general', 'gaming'), 'social': ('general', 'social'),
     'daily': ('general', 'life_rhythm', 'social'),
-    'wander': ('general', 'life_rhythm', 'music', 'gaming'),
+    'wander': ('general', 'life_rhythm', 'music', 'gaming', 'social', 'writing'),
 }
 
 

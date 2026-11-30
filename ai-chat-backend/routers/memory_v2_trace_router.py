@@ -44,4 +44,13 @@ async def submit_memory_recall_feedback(
     return {"ok": True, "feedback": feedback}
 
 
+@router.get("/{trace_id}/candidates/{rank}")
+async def get_memory_candidate_detail(trace_id: str, rank: int, request: Request):
+    require_private_inspection(request)
+    candidate = get_default_trace_store().get_candidate_detail(trace_id, rank)
+    if candidate is None:
+        raise HTTPException(status_code=404, detail="这条候选没有单独保存的明细")
+    return {"candidate": candidate}
+
+
 __all__ = ["router"]

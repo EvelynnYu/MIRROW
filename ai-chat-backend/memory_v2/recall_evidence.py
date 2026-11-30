@@ -6,15 +6,20 @@ messages in this transient evidence object only; event, period, and cognition
 views remain navigation layers while the conversation database remains the
 verbatim authority for chat evidence.
 """
+
 from __future__ import annotations
+
 from dataclasses import dataclass
 from datetime import datetime, timedelta, timezone
 import sqlite3
 from typing import Sequence
+
 from behavior_scheduler.bookshelf_search import sanitize_archive_text
+
 from .conversation_source import ConversationMessage, ConversationSource, digest_text
 from .recall import RecallHit, RecallSourceAnchor
 from .recall_excerpt import source_excerpt
+
 
 @dataclass(frozen=True)
 class RecallEvidencePolicy:
@@ -23,19 +28,21 @@ class RecallEvidencePolicy:
     before: int = 1
     after: int = 1
     max_message_chars: int = 320
-    max_block_chars: int = 1200
+    max_block_chars: int = 1_200
+    paired_speakers: bool = False
 
     def __post_init__(self) -> None:
         if not 1 <= self.max_hits <= 10:
-            raise ValueError('max_hits must be within 1..10')
+            raise ValueError("max_hits must be within 1..10")
         if not 1 <= self.max_anchors_per_hit <= 10:
-            raise ValueError('max_anchors_per_hit must be within 1..10')
+            raise ValueError("max_anchors_per_hit must be within 1..10")
         if not 0 <= self.before <= 4 or not 0 <= self.after <= 4:
-            raise ValueError('before and after must be within 0..4')
-        if not 80 <= self.max_message_chars <= 2000:
-            raise ValueError('max_message_chars must be within 80..2000')
-        if not 500 <= self.max_block_chars <= 12000:
-            raise ValueError('max_block_chars must be within 500..12000')
+            raise ValueError("before and after must be within 0..4")
+        if not 80 <= self.max_message_chars <= 2_000:
+            raise ValueError("max_message_chars must be within 80..2000")
+        if not 500 <= self.max_block_chars <= 12_000:
+            raise ValueError("max_block_chars must be within 500..12000")
+
 
 @dataclass(frozen=True)
 class RecallEvidenceMessage:
@@ -51,6 +58,7 @@ class RecallEvidenceMessage:
     span_fallback: bool = False
     excerpt_focused: bool = False
 
+
 @dataclass(frozen=True)
 class RecallEvidenceGroup:
     rank: int
@@ -60,6 +68,7 @@ class RecallEvidenceGroup:
     omitted_anchor_count: int
     messages: tuple[RecallEvidenceMessage, ...]
 
+
 @dataclass(frozen=True)
 class RecallEvidenceBundle:
     expanded: bool
@@ -67,91 +76,224 @@ class RecallEvidenceBundle:
     groups: tuple[RecallEvidenceGroup, ...] = ()
     raw_content_chars: int = 0
     truncated: bool = False
-    hard_char_limit: int = 1800
+    hard_char_limit: int = 1_800
 
     def safe_observation(self) -> dict[str, object]:
-        return {'expanded': self.expanded, 'reason': self.reason, 'group_count': len(self.groups), 'message_count': sum((len(group.messages) for group in self.groups)), 'span_selected_count': sum((message.span_selected for group in self.groups for message in group.messages)), 'span_fallback_count': sum((message.span_fallback for group in self.groups for message in group.messages)), 'focused_excerpt_count': sum((message.excerpt_focused for group in self.groups for message in group.messages)), 'requested_anchor_count': sum((group.requested_anchor_count for group in self.groups)), 'missing_anchor_count': sum((group.missing_anchor_count for group in self.groups)), 'omitted_anchor_count': sum((group.omitted_anchor_count for group in self.groups)), 'raw_content_chars': self.raw_content_chars, 'truncated': self.truncated, 'hard_char_limit': self.hard_char_limit}
+        return {
+            "expanded": self.expanded,
+            "reason": self.reason,
+            "group_count": len(self.groups),
+            "message_count": sum(len(group.messages) for group in self.groups),
+            "span_selected_count": sum(
+                message.span_selected
+                for group in self.groups
+                for message in group.messages
+            ),
+            "span_fallback_count": sum(
+                message.span_fallback
+                for group in self.groups
+                for message in group.messages
+            ),
+            "focused_excerpt_count": sum(
+                message.excerpt_focused
+                for group in self.groups
+                for message in group.messages
+            ),
+            "requested_anchor_count": sum(
+                group.requested_anchor_count for group in self.groups
+            ),
+            "missing_anchor_count": sum(
+                group.missing_anchor_count for group in self.groups
+            ),
+            "omitted_anchor_count": sum(
+                group.omitted_anchor_count for group in self.groups
+            ),
+            "raw_content_chars": self.raw_content_chars,
+            "truncated": self.truncated,
+            "hard_char_limit": self.hard_char_limit,
+        }
 
-def _to_evidence_message(message: ConversationMessage, *, anchor_ids: set[str], anchor_spans: dict[str, RecallSourceAnchor], max_chars: int, remaining_chars: int, matched_terms: Sequence[str]=()) -> RecallEvidenceMessage | None:
+
+def _to_evidence_message(
+    message: ConversationMessage,
+    *,
+    anchor_ids: set[str],
+    anchor_spans: dict[str, RecallSourceAnchor],
+    max_chars: int,
+    remaining_chars: int,
+    matched_terms: Sequence[str] = (),
+) -> RecallEvidenceMessage | None:
     if remaining_chars <= 0:
         return None
     content = sanitize_archive_text(message.content, limit=max(max_chars * 4, max_chars))
     span_selected = False
     span_fallback = False
     anchor = anchor_spans.get(message.message_id)
-    if anchor is not None and anchor.span_start is not None and (anchor.span_end is not None):
-        if 0 <= anchor.span_start < anchor.span_end <= len(message.content) and anchor.span_digest and (digest_text(message.content[anchor.span_start:anchor.span_end]) == anchor.span_digest):
-            content = sanitize_archive_text(message.content[anchor.span_start:anchor.span_end], limit=max(max_chars * 4, max_chars))
+    if anchor is not None and anchor.span_start is not None and anchor.span_end is not None:
+        if (
+            0 <= anchor.span_start < anchor.span_end <= len(message.content)
+            and anchor.span_digest
+            and digest_text(message.content[anchor.span_start : anchor.span_end])
+            == anchor.span_digest
+        ):
+            content = sanitize_archive_text(
+                message.content[anchor.span_start : anchor.span_end],
+                limit=max(max_chars * 4, max_chars),
+            )
             span_selected = True
         else:
             span_fallback = True
     allowed = min(max_chars, remaining_chars)
     excerpt_focused = False
-    if message.message_id in anchor_ids and (not span_selected) and (not span_fallback):
-        content, truncated, excerpt_focused = source_excerpt(message.content, matched_terms, allowed)
+    if message.message_id in anchor_ids and not span_selected and not span_fallback:
+        content, truncated, excerpt_focused = source_excerpt(
+            message.content, matched_terms, allowed,
+        )
     else:
         truncated = len(content) > allowed
         if truncated:
             content = content[:allowed]
-    return RecallEvidenceMessage(message_id=message.message_id, timestamp=message.timestamp, role=message.role, source_kind=message.source_kind, event_type=message.event_type, content=content, is_anchor=message.message_id in anchor_ids, content_truncated=truncated, span_selected=span_selected, span_fallback=span_fallback, excerpt_focused=excerpt_focused)
+    return RecallEvidenceMessage(
+        message_id=message.message_id,
+        timestamp=message.timestamp,
+        role=message.role,
+        source_kind=message.source_kind,
+        event_type=message.event_type,
+        content=content,
+        is_anchor=message.message_id in anchor_ids,
+        content_truncated=truncated,
+        span_selected=span_selected,
+        span_fallback=span_fallback,
+        excerpt_focused=excerpt_focused,
+    )
 
-def expand_recall_evidence(source: ConversationSource, hits: Sequence[RecallHit], *, needs_source_detail: bool=False, policy: RecallEvidencePolicy | None=None) -> RecallEvidenceBundle:
+
+def expand_recall_evidence(
+    source: ConversationSource,
+    hits: Sequence[RecallHit],
+    *,
+    needs_source_detail: bool = False,
+    policy: RecallEvidencePolicy | None = None,
+) -> RecallEvidenceBundle:
     """Resolve exact source anchors and tiny neighborhoods only when needed."""
+
     selected_policy = policy or RecallEvidencePolicy()
     if not hits:
-        return RecallEvidenceBundle(expanded=False, reason='no_hits', hard_char_limit=selected_policy.max_block_chars)
-    summary_candidate = any((hit.document.source_layer != 'conversation' for hit in hits))
-    raw_candidate = any((hit.document.source_layer == 'conversation' for hit in hits))
-    raw_only_fallback = raw_candidate and (not summary_candidate)
+        return RecallEvidenceBundle(
+            expanded=False,
+            reason="no_hits",
+            hard_char_limit=selected_policy.max_block_chars,
+        )
+    summary_candidate = any(
+        hit.document.source_layer != "conversation" for hit in hits
+    )
+    raw_candidate = any(
+        hit.document.source_layer == "conversation" for hit in hits
+    )
+    raw_only_fallback = raw_candidate and not summary_candidate
     should_expand = needs_source_detail or raw_only_fallback
     if not should_expand:
-        return RecallEvidenceBundle(expanded=False, reason='summary_sufficient', hard_char_limit=selected_policy.max_block_chars)
+        return RecallEvidenceBundle(
+            expanded=False,
+            reason="detail_not_requested",
+            hard_char_limit=selected_policy.max_block_chars,
+        )
     if needs_source_detail:
-        reason = 'explicit_detail'
+        reason = "explicit_detail"
     else:
-        reason = 'raw_only_fallback'
+        reason = "raw_only_fallback"
     remaining = selected_policy.max_block_chars
     raw_chars = 0
     truncated = False
     seen_messages: set[str] = set()
     groups: list[RecallEvidenceGroup] = []
-    expandable_hits = tuple(((rank, hit) for rank, hit in enumerate(hits, start=1) if hit.document.source_message_ids))[:selected_policy.max_hits]
+
+    expandable_hits = tuple(
+        (rank, hit)
+        for rank, hit in enumerate(hits, start=1)
+        if hit.document.source_message_ids
+    )[: selected_policy.max_hits]
     for rank, hit in expandable_hits:
         source_ids = hit.document.source_message_ids
         from .source_reviews import reviewed_messages
         try:
             reviewed = reviewed_messages(source, hit.document)
         except (ValueError, OSError, sqlite3.Error):
-            groups.append(RecallEvidenceGroup(rank, hit.direct_match, len(source_ids), len(source_ids), 0, ()))
+            # A changed reviewed source is not evidence for the old impression.
+            groups.append(RecallEvidenceGroup(rank, hit.direct_match, len(source_ids),
+                                             len(source_ids), 0, ()))
             continue
-        if hit.matched_terms:
+        if hit.matched_terms or selected_policy.paired_speakers:
             raw_messages = source.read_message_ids(source_ids)
-            source_order = {message_id: index for index, message_id in enumerate(source_ids)}
-            content_by_id = {message.message_id: reviewed.get(message.message_id, message).content.casefold() for message in raw_messages}
-            terms = tuple((term.casefold() for term in hit.matched_terms if term))
-            ranked_ids = sorted(source_ids, key=lambda message_id: (-sum((term in content_by_id.get(message_id, '') for term in terms)), source_order[message_id]))
+            source_order = {
+                message_id: index for index, message_id in enumerate(source_ids)
+            }
+            content_by_id = {
+                message.message_id: reviewed.get(message.message_id, message).content.casefold()
+                for message in raw_messages
+            }
+            terms = tuple(term.casefold() for term in hit.matched_terms if term)
+            ranked_ids = sorted(
+                source_ids,
+                key=lambda message_id: (
+                    -sum(
+                        term in content_by_id.get(message_id, "")
+                        for term in terms
+                    ),
+                    source_order[message_id],
+                ),
+            )
         else:
             ranked_ids = list(source_ids)
-        anchor_ids = tuple(ranked_ids[:selected_policy.max_anchors_per_hit])
+        if selected_policy.paired_speakers:
+            roles = {row.message_id: row.role for row in raw_messages if row.source_kind == 'chat'}
+            # A precise question often needs both the question and its answer.
+            # Stay inside the hit's own sources, even when activities ran between them.
+            ranked_ids = [next((mid for mid in ranked_ids if roles.get(mid) == who), None)
+                          for who in ('user', 'assistant')]
+            ranked_ids = [mid for mid in ranked_ids if mid]
+        anchor_ids = tuple(ranked_ids[: selected_policy.max_anchors_per_hit])
         anchor_set = set(anchor_ids)
-        anchor_spans = {anchor.message_id: anchor for anchor in hit.document.source_anchors if anchor.message_id in anchor_set}
+        anchor_spans = {
+            anchor.message_id: anchor
+            for anchor in hit.document.source_anchors
+            if anchor.message_id in anchor_set
+        }
         for mid in anchor_set.intersection(reviewed):
+            # Raw settlement words have separately checked revision proofs;
+            # the old batch's spans belong to its projected text, not these words.
             anchor_spans[mid] = RecallSourceAnchor(message_id=mid)
         omitted = max(0, len(source_ids) - len(anchor_ids))
         missing = 0
         gathered: dict[str, ConversationMessage] = {}
         for anchor_id in anchor_ids:
-            neighborhood = source.read_message_neighborhood(anchor_id, before=selected_policy.before, after=selected_policy.after)
-            if not neighborhood or not any((message.message_id == anchor_id for message in neighborhood)):
+            neighborhood = source.read_message_neighborhood(
+                anchor_id,
+                before=selected_policy.before,
+                after=selected_policy.after,
+            )
+            if not neighborhood or not any(
+                message.message_id == anchor_id for message in neighborhood
+            ):
                 missing += 1
                 continue
             for message in neighborhood:
                 gathered[message.message_id] = reviewed.get(message.message_id, message)
+
         messages: list[RecallEvidenceMessage] = []
-        for message in sorted(gathered.values(), key=lambda item: (item.timestamp, item.row_id)):
+        for message in sorted(
+            gathered.values(), key=lambda item: (item.timestamp, item.row_id)
+        ):
             if message.message_id in seen_messages:
                 continue
-            evidence = _to_evidence_message(message, anchor_ids=anchor_set, anchor_spans=anchor_spans, max_chars=selected_policy.max_message_chars, remaining_chars=remaining, matched_terms=hit.matched_terms)
+            evidence = _to_evidence_message(
+                message,
+                anchor_ids=anchor_set,
+                anchor_spans=anchor_spans,
+                max_chars=selected_policy.max_message_chars,
+                remaining_chars=remaining,
+                matched_terms=hit.matched_terms,
+            )
             if evidence is None:
                 truncated = True
                 break
@@ -161,62 +303,110 @@ def expand_recall_evidence(source: ConversationSource, hits: Sequence[RecallHit]
             raw_chars += used
             remaining -= used
             truncated = truncated or evidence.content_truncated
+        # Overlapping event/raw hits often resolve to the same source messages.
+        # Keep the first attributed group and suppress a second empty shell;
+        # missing anchors remain visible because they are not a duplicate.
         if messages or missing:
-            groups.append(RecallEvidenceGroup(rank=rank, direct_match=hit.direct_match, requested_anchor_count=len(anchor_ids), missing_anchor_count=missing, omitted_anchor_count=omitted, messages=tuple(messages)))
+            groups.append(
+                RecallEvidenceGroup(
+                    rank=rank,
+                    direct_match=hit.direct_match,
+                    requested_anchor_count=len(anchor_ids),
+                    missing_anchor_count=missing,
+                    omitted_anchor_count=omitted,
+                    messages=tuple(messages),
+                )
+            )
         if remaining <= 0:
             truncated = True
             break
+
     if not groups:
-        return RecallEvidenceBundle(expanded=False, reason='source_unavailable', hard_char_limit=selected_policy.max_block_chars)
-    return RecallEvidenceBundle(expanded=True, reason=reason, groups=tuple(groups), raw_content_chars=raw_chars, truncated=truncated, hard_char_limit=selected_policy.max_block_chars)
+        return RecallEvidenceBundle(
+            expanded=False,
+            reason="source_unavailable",
+            hard_char_limit=selected_policy.max_block_chars,
+        )
+    return RecallEvidenceBundle(
+        expanded=True,
+        reason=reason,
+        groups=tuple(groups),
+        raw_content_chars=raw_chars,
+        truncated=truncated,
+        hard_char_limit=selected_policy.max_block_chars,
+    )
+
 
 def render_recall_evidence(bundle: RecallEvidenceBundle) -> str:
     """Render source facts only; response strategy remains the final model's job."""
+
     if not bundle.expanded:
-        return ''
-    lines = ['[召回来源原文]']
-    speaker = {'user': '人类伙伴', 'assistant': 'AI'}
+        return ""
+    lines = ["[召回来源原文]"]
+    speaker = {"user": "人类伙伴", "assistant": "AI"}
     for group in bundle.groups:
-        lines.append(f"候选{group.rank}：直接摘要命中={('是' if group.direct_match else '否')}；请求锚点={group.requested_anchor_count}；缺失锚点={group.missing_anchor_count}；省略锚点={group.omitted_anchor_count}")
+        lines.append(
+            f"候选{group.rank}：直接摘要命中={'是' if group.direct_match else '否'}；"
+            f"请求锚点={group.requested_anchor_count}；"
+            f"缺失锚点={group.missing_anchor_count}；"
+            f"省略锚点={group.omitted_anchor_count}"
+        )
         for message in group.messages:
             label = speaker.get(message.role, message.role)
             provenance = message.source_kind
             if message.event_type:
-                provenance += f'/{message.event_type}'
+                provenance += f"/{message.event_type}"
             if message.span_selected or message.excerpt_focused:
-                anchor = '锚点摘录'
+                anchor = "锚点摘录"
             elif message.span_fallback:
-                anchor = '锚点全文/摘录校验失败'
+                anchor = "锚点全文/摘录校验失败"
             else:
-                anchor = '锚点' if message.is_anchor else '邻近'
-            suffix = '（正文已截断）' if message.content_truncated else ''
-            lines.append(f'- {message.timestamp}｜{label}｜{provenance}｜{anchor}：{message.content}{suffix}')
+                anchor = "锚点" if message.is_anchor else "邻近"
+            suffix = "（正文已截断）" if message.content_truncated else ""
+            lines.append(
+                f"- {message.timestamp}｜{label}｜{provenance}｜{anchor}："
+                f"{message.content}{suffix}"
+            )
     if bundle.truncated:
-        lines.append('[来源展开达到本次字符上限]')
-    rendered = '\n'.join(lines)
+        lines.append("[来源展开达到本次字符上限]")
+    rendered = "\n".join(lines)
     if len(rendered) <= bundle.hard_char_limit:
         return rendered
     if bundle.hard_char_limit == 0:
-        return ''
-    return rendered[:bundle.hard_char_limit - 1] + '…'
+        return ""
+    return rendered[: bundle.hard_char_limit - 1] + "…"
+
+
 _BEIJING_TIMEZONE = timezone(timedelta(hours=8))
-_SOURCE_KIND_CONTEXT_LABELS = {'wander': '你的漫想', 'sentinel': '你的守望消息', 'reminder': '提醒消息'}
+_SOURCE_KIND_CONTEXT_LABELS = {
+    "wander": "你的漫想",
+    "sentinel": "你的守望消息",
+    "reminder": "提醒消息",
+}
+
 
 def _context_time_label(value: str) -> str:
     """Turn a source timestamp into a stable, human-facing Beijing label."""
-    text = str(value or '').strip()
+
+    text = str(value or "").strip()
     if not text:
-        return '时间未标注'
+        return "时间未标注"
     try:
-        parsed = datetime.fromisoformat(text.replace('Z', '+00:00'))
+        parsed = datetime.fromisoformat(text.replace("Z", "+00:00"))
         if parsed.tzinfo is not None:
             parsed = parsed.astimezone(_BEIJING_TIMEZONE)
-        return f'{parsed.year}年{parsed.month}月{parsed.day}日 {parsed:%H:%M}'
+        return f"{parsed.year}年{parsed.month}月{parsed.day}日 {parsed:%H:%M}"
     except ValueError:
-        compact = text[:16].replace('T', ' ')
-        return compact or '时间未标注'
+        compact = text[:16].replace("T", " ")
+        return compact or "时间未标注"
 
-def render_recall_evidence_for_context(bundle: RecallEvidenceBundle, *, perspective: str='k_second_person') -> str:
+
+def render_recall_evidence_for_context(
+    bundle: RecallEvidenceBundle,
+    *,
+    perspective: str = "k_second_person",
+    source_offsets: list[tuple[str, int, bool]] | None = None,
+) -> str:
     """Render only source material useful to AI, without retrieval diagnostics.
 
     The structured bundle and ``render_recall_evidence`` retain ranks, anchor
@@ -224,31 +414,68 @@ def render_recall_evidence_for_context(bundle: RecallEvidenceBundle, *, perspect
     This projection deliberately excludes those implementation details from
     the model-facing memory neuron.
     """
-    if perspective not in {'canonical', 'k_second_person'}:
-        raise ValueError('recall evidence perspective is invalid')
+
+    if perspective not in {"canonical", "k_second_person"}:
+        raise ValueError("recall evidence perspective is invalid")
     if not bundle.expanded:
-        return ''
-    lines = ['[相关原话片段]']
-    speaker = {'user': '人类伙伴', 'assistant': '你' if perspective == 'k_second_person' else 'AI'}
+        return ""
+    lines = ["[相关原话片段]"]
+    rendered_length = len(lines[0])
+    speaker = {
+        "user": "人类伙伴",
+        "assistant": "你" if perspective == "k_second_person" else "AI",
+    }
     for group in bundle.groups:
         for message in group.messages:
             if message.span_selected or message.excerpt_focused:
-                relation = '相关原话摘录'
+                relation = "相关原话摘录"
             elif message.is_anchor:
-                relation = '相关原话'
+                relation = "相关原话"
             else:
-                relation = '同段上下文'
-            source_label = _SOURCE_KIND_CONTEXT_LABELS.get(message.source_kind, '')
+                relation = "同段上下文"
+            source_label = _SOURCE_KIND_CONTEXT_LABELS.get(message.source_kind, "")
             if source_label:
-                relation += f'，来自{source_label}'
-            suffix = '（片段已截取）' if message.content_truncated else ''
-            lines.append(f'- {_context_time_label(message.timestamp)}，{speaker.get(message.role, message.role)}（{relation}）：{message.content}{suffix}')
+                relation += f"，来自{source_label}"
+            suffix = "（片段已截取）" if message.content_truncated else ""
+            prefix = (
+                f"- {_context_time_label(message.timestamp)}，"
+                f"{speaker.get(message.role, message.role)}（{relation}）："
+            )
+            content_start = rendered_length + 1 + len(prefix)
+            line = f"{prefix}{message.content}{suffix}"
+            lines.append(line)
+            rendered_length += 1 + len(line)
+            if source_offsets is not None and message.content and content_start < bundle.hard_char_limit:
+                source_offsets.append((message.message_id, content_start, message.is_anchor))
     if len(lines) == 1:
-        return ''
-    rendered = '\n'.join(lines)
+        return ""
+    rendered = "\n".join(lines)
     if len(rendered) <= bundle.hard_char_limit:
         return rendered
     if bundle.hard_char_limit == 0:
-        return ''
-    return rendered[:bundle.hard_char_limit - 1] + '…'
-__all__ = ['RecallEvidenceBundle', 'RecallEvidenceGroup', 'RecallEvidenceMessage', 'RecallEvidencePolicy', 'expand_recall_evidence', 'render_recall_evidence', 'render_recall_evidence_for_context']
+        return ""
+    return rendered[: bundle.hard_char_limit - 1] + "…"
+
+
+def visible_evidence_sources(
+    source_offsets: Sequence[tuple[str, int, bool]], visible_text: str,
+) -> tuple[tuple[str, ...], tuple[str, ...]]:
+    """Return visible message IDs and the subset directly selected as evidence."""
+    end = len(visible_text.rstrip("…"))
+    visible = [(mid, anchor) for mid, start, anchor in source_offsets if start < end]
+    return (
+        tuple(dict.fromkeys(mid for mid, _ in visible)),
+        tuple(dict.fromkeys(mid for mid, anchor in visible if anchor)),
+    )
+
+
+__all__ = [
+    "RecallEvidenceBundle",
+    "RecallEvidenceGroup",
+    "RecallEvidenceMessage",
+    "RecallEvidencePolicy",
+    "expand_recall_evidence",
+    "render_recall_evidence",
+    "render_recall_evidence_for_context",
+    "visible_evidence_sources",
+]

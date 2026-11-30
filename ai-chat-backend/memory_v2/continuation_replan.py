@@ -39,7 +39,7 @@ def current_header(connection, settlement):
     return header
 
 
-def needs_replan(connection, settlement):
+def needs_replan(connection, settlement, *, routine_only=False):
     header = current_header(connection, settlement)
     digest, _, _ = current_day_source_digest(connection, header["source_namespace"], header["active_date"],
                                             assembler_version=header["assembler_version"])
@@ -48,8 +48,17 @@ def needs_replan(connection, settlement):
     clause, args = active_candidate_filter(connection, settlement["id"])
     rows = connection.execute("SELECT c.* FROM day_continuation_candidates c WHERE c.settlement_id=? AND " + clause,
                               (settlement["id"], *args)).fetchall()
+    from .continuation_pages import pending_rows
+    pending = pending_rows(connection, settlement["id"])
+    reserve = set()
+    if routine_only:
+        from .continuation_priority import reserve_refs
+        reserve = reserve_refs(connection, settlement['id']).intersection(
+            row['candidate_ref'] for row in pending)
     from .models import DaySettlementCandidateDraft
     for row in rows:
+        if row['candidate_ref'] in reserve:
+            continue
         candidate = DaySettlementCandidateDraft(row["candidate_ref"], row["from_event_id"], row["match_event_id"],
                                                 row["to_event_id"], row["prior_thread_id"] or "")
         try:
@@ -63,10 +72,10 @@ def needs_replan(connection, settlement):
     # Source text can remain unchanged while another accepted edge moves the
     # append endpoint. Only unjudged pairs need refreshing: an already recorded
     # separate/unknown judgment remains valid when the graph later grows.
-    from .continuation_pages import pending_rows
     from .continuation_page_store import candidate_graph_current
     from .materialized_continuation import already_materialized
-    pending = pending_rows(connection, settlement["id"])
+    if reserve:
+        pending = [row for row in pending if row['candidate_ref'] not in reserve]
     if any(not candidate_graph_current(connection, row, header["source_namespace"])
            for row in pending):
         return True
@@ -84,21 +93,24 @@ def needs_replan(connection, settlement):
     return False
 
 
-def replan_dates(connection, namespace, cutoff):
+def replan_dates(connection, namespace, cutoff, *, target_active_dates=None, routine_only=False):
     if not revision_tables(connection):
         return ()
-    rows = connection.execute("SELECT * FROM day_settlements WHERE source_namespace=? AND active_date<? "
-                              "ORDER BY active_date", (namespace, cutoff)).fetchall()
+    from .repair_batches import current_settlement_clause
+    rows = connection.execute("SELECT s.* FROM day_settlements s WHERE source_namespace=? AND active_date<? AND "
+                              + current_settlement_clause(connection) + " ORDER BY active_date", (namespace, cutoff)).fetchall()
     return tuple(row["active_date"] for row in rows
-                 if row["active_date"] >= "2026-10-07"
+                 if (target_active_dates is None or row["active_date"] in target_active_dates)
+                 and row["active_date"] >= "2026-10-07"
                  and row["prompt_version"] == day_settlement_prompt_version(row["active_date"])
-                 and needs_replan(connection, row))
+                 and needs_replan(connection, row, routine_only=routine_only))
 
 
 def work_digest(connection, namespace, active_date):
     """Retry identity includes historical evidence and live graph, not failure counters."""
-    settlement = connection.execute("SELECT * FROM day_settlements WHERE source_namespace=? AND active_date=? "
-        "AND prompt_version=? ORDER BY created_at DESC,id DESC LIMIT 1",
+    from .repair_batches import current_settlement_clause
+    settlement = connection.execute("SELECT s.* FROM day_settlements s WHERE source_namespace=? AND active_date=? "
+        "AND prompt_version=? AND " + current_settlement_clause(connection) + " ORDER BY created_at DESC,id DESC LIMIT 1",
         (namespace, active_date, day_settlement_prompt_version(active_date))).fetchone()
     if settlement is None:
         return ""
@@ -172,11 +184,13 @@ def reusable_judgment(connection, receipt, namespace):
          receipt.source_version_digest, *COMPATIBLE_PAGE_PROMPT_VERSIONS),
     ).fetchall()
     # Conflicting prior decisions do not gain certainty through recycling.
-    signatures = {(row["outcome"], row["confidence"], tuple(sorted(json.loads(row["reason_codes_json"])))) for row in rows}
+    from .day_settlement import MIN_CONTINUATION_CONFIDENCE
+    signatures = {(row['outcome'],
+                   (row['confidence'] >= MIN_CONTINUATION_CONFIDENCE, row['accepted_link_id'])
+                   if row['outcome'] == 'continue' else None) for row in rows}
     if len(signatures) != 1:
         return None
     result = rows[0]
-    from .day_settlement import MIN_CONTINUATION_CONFIDENCE
     if result["outcome"] == "continue" and result["confidence"] >= MIN_CONTINUATION_CONFIDENCE:
         from .store import MemoryV2Store
         a = MemoryV2Store._continuity_membership(connection, receipt.candidate.from_event_id, namespace, "scene_continuation")
@@ -184,6 +198,28 @@ def reusable_judgment(connection, receipt, namespace):
         if not result["accepted_link_id"] or len(a) != 1 or len(b) != 1 or a[0]["thread_id"] != b[0]["thread_id"] or a[0]["sequence_no"] >= b[0]["sequence_no"]:
             return None
     return result
+
+
+def _reuse_current_revision(connection, settlement_id, revision_id, namespace, now):
+    """Append exact prior receipts for unresolved members of an unchanged revision."""
+    from .continuation_inventory import read_inventory
+    from .models import DaySettlementCandidateDraft
+    count = 0
+    for row in read_inventory(connection, settlement_id):
+        if row['outcome'] is not None:
+            continue
+        candidate = DaySettlementCandidateDraft(row['candidate_ref'], row['from_event_id'],
+            row['match_event_id'], row['to_event_id'], row['prior_thread_id'] or '')
+        old = reusable_judgment(connection, SimpleNamespace(candidate=candidate,
+            source_version_digest=row['source_version_digest']), namespace)
+        if old is None:
+            continue
+        connection.execute('INSERT INTO continuation_judgment_reuses VALUES (?,?,?,?,?,?,?,?,?,?,?,?)',
+            (revision_id, settlement_id, row['candidate_ref'], old['settlement_id'], old['candidate_ref'],
+             old['origin_kind'], old['origin_page_id'], old['outcome'], old['confidence'],
+             old['reason_codes_json'], old['accepted_link_id'], now))
+        count += 1
+    return count
 
 
 def persist_replan(connection, settlement_id, assembly, now):
@@ -220,8 +256,9 @@ def persist_replan(connection, settlement_id, assembly, now):
         default=lambda obj: asdict(obj) if is_dataclass(obj) else obj, separators=(",", ":")).encode()).hexdigest()
     previous = latest_revision(connection, settlement_id)
     if previous and previous["input_digest"] == fingerprint:
+        reused = _reuse_current_revision(connection, settlement_id, previous['id'], assembly.source_namespace, now)
         return {"status": "cached", "revision_id": previous["id"], "candidate_count": len(inventory),
-                "retired_candidate_count": retired, "already_materialized_count": len(materialized), "reused_count": 0}
+                "retired_candidate_count": retired, "already_materialized_count": len(materialized), "reused_count": reused}
     number = previous["revision_no"] + 1 if previous else 1
     revision_id = "continuation_revision_" + hashlib.sha256(f"{settlement_id}\0{number}\0{fingerprint}".encode()).hexdigest()[:24]
     connection.execute("INSERT INTO continuation_revisions VALUES (?,?,?,?,?,?,?,?,?)",
@@ -246,7 +283,8 @@ def persist_replan(connection, settlement_id, assembly, now):
             "retired_candidate_count": retired, "already_materialized_count": len(materialized), "reused_count": reused}
 
 
-def prepare_continuation_replan(store, *, active_date, completed_before_active_date, source_namespace="mainline", upgrade_inventory=False):
+def prepare_continuation_replan(store, *, active_date, completed_before_active_date, source_namespace="mainline", upgrade_inventory=False,
+                                upgrade_semantic=False, source=None, semantic_scorer=None):
     """No encoding or LLM; transaction checks the frozen evidence again."""
     from .day_settlement import DAY_SETTLEMENT_VERSION
     from .day_settlement_assembler import DaySettlementPlanAssembler
@@ -257,12 +295,17 @@ def prepare_continuation_replan(store, *, active_date, completed_before_active_d
     from contextlib import closing
     from .day_settlement_candidates import DaySettlementCandidatePolicy
     from .settlement_candidate_pool import ASSEMBLER_VERSION as POOL_VERSION
+    from .continuation_semantic import ASSEMBLER_VERSION as SEMANTIC_VERSION
     policy = DaySettlementCandidatePolicy.for_active_date(active_date)
     with closing(store._connect()) as connection:
         header = current_header(connection, receipt)
     if upgrade_inventory or header.get('assembler_version') == POOL_VERSION:
         policy = replace(policy, full_history_inventory=True)
-    assembly = DaySettlementPlanAssembler(store.db_path).assemble(active_date=active_date,
+    if upgrade_semantic or header.get('assembler_version') == SEMANTIC_VERSION:
+        policy = replace(policy, semantic_candidates=True, full_history_inventory=True, cover_targets=True,
+                         allow_long_gap=True, named_reference_support=True)
+    from .continuation_runtime import assemble_candidates
+    assembly = assemble_candidates(store.db_path, active_date=active_date,
         completed_before_active_date=completed_before_active_date, source_namespace=source_namespace,
-        candidate_policy=policy)
+        candidate_policy=policy, source=source, semantic_scorer=semantic_scorer)
     return store.persist_continuation_replan(receipt["id"], assembly)

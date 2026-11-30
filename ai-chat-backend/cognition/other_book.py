@@ -1,4 +1,4 @@
-"""AI-owned understanding of other entities. Names never establish identity."""
+"""助手-owned understanding of other entities. Names never establish identity."""
 import json
 import uuid
 import re
@@ -6,8 +6,8 @@ from datetime import datetime
 
 from . import books
 
-SCOPES = {"person": "长期人物认识", "relationship": "AI 与对方的关系"}
-BASES = {"self_report": "对方自述", "observed": "AI 的观察", "inferred": "AI 的理解／推断", "mutual_agreement": "双方明确共识"}
+SCOPES = {"person": "长期人物认识", "relationship": "助手 与对方的关系"}
+BASES = {"self_report": "对方自述", "observed": "助手 的观察", "inferred": "助手 的理解／推断", "mutual_agreement": "双方明确共识"}
 
 
 def entities():
@@ -22,8 +22,8 @@ def entities():
 
 
 def register(name, entity_type, aliases=None):
-    if not isinstance(name, str) or not name.strip() or name.strip().casefold() in {"k", "ai"}:
-        raise books.BookError("请使用可区分的实体名称；对话主体无需登记为其他实体")
+    if not isinstance(name, str) or not name.strip() or name.strip().casefold() in {"k", "镜影", "k和用户", "k与用户", "双方", "我们的关系", "k 与用户"} or (isinstance(name, str) and re.search(r"(?:助手|用户)\s*(?:和|与|及|&).*(?:助手|用户)", name, re.I)):
+        raise books.BookError("请使用实体名称；助手 是认知主体，镜影不是固定实体名")
     if entity_type not in {"human", "silicon", "other"}:
         raise books.BookError("实体类型无效")
     aliases = aliases or []
@@ -38,14 +38,14 @@ def register(name, entity_type, aliases=None):
         path = books.ROOT / "data" / "other_book_entities.json"
         extra = json.loads(path.read_text(encoding="utf-8")) if path.exists() else {}
         rid = "entity_" + uuid.uuid4().hex[:16]
-        extra[rid] = {"id": rid, "name": name.strip(), "type": entity_type, "aliases": list(dict.fromkeys(a.strip() for a in aliases if a.strip()))}
+        extra[rid] = {"id": rid, "name": name.strip(), "type": entity_type, "aliases": list(dict.fromkeys(a.strip() for a in aliases if a.strip() and a.strip() != '镜影'))}
         books.atomic_text(path, json.dumps(extra, ensure_ascii=False, indent=2))
         return extra[rid]
 
 
 def metadata(data, previous, subject, knower):
     if subject not in entities() or knower != "k" or data.get("owner_id", "k") != "k":
-        raise books.BookError("他者书归属于 AI，描述对象必须是已登记的其他实体")
+        raise books.BookError("他者书归属于 助手，描述对象必须是已登记的其他实体")
     scope = data.get("scope", previous.get("scope", "person"))
     basis = data.get("basis", previous.get("basis", "inferred"))
     state = data.get("state", previous.get("state", "active"))
@@ -63,17 +63,8 @@ def metadata(data, previous, subject, knower):
 
 
 def effective(entry):
-    if entry.get("state", "active") != "active":
-        return False
-    expires = entry.get("expires_at")
-    if not expires:
-        return True
-    try:
-        limit = datetime.fromisoformat(expires)
-        now = datetime.now(limit.tzinfo) if limit.tzinfo else datetime.now()
-        return now < limit
-    except (TypeError, ValueError):
-        return False
+    from .read_contract import effective as current
+    return current(entry)
 
 
 def resolve_interlocutors(interlocutor_ids=None, default_interlocutors=None):
@@ -124,5 +115,5 @@ def context(*, core=False, interlocutor_ids=None, default_interlocutors=None, us
             cached = other_retrieval._facet_vectors.get(e['name'])
             vectors = cached[1] if cached and cached[0] == e['revision'] else None
             body = project(e, '' if core else query, other_retrieval._embedder, vectors)
-            parts.append(f"AI 对 {names[sid]['name']} 的主观认识：{body}")
+            parts.append(f"助手 对 {names[sid]['name']} 的主观认识：{body}")
     return "\n\n".join(parts)

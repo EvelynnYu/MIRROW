@@ -51,7 +51,7 @@ def selected_entries(query, interlocutors, *, expand_entities=True):
     selected = [e for e in items if e['subject_id'] in mentioned]
     # Some explicit non-chat consumers (for example the cognition lounge) use
     # semantic discovery.  The main private-chat path disables this expansion:
-    # unrelated people must not enter AI's context merely because a recalled
+    # unrelated people must not enter 助手's context merely because a recalled
     # event happens to mention them.
     if expand_entities:
         selected += sorted(

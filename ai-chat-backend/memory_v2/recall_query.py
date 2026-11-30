@@ -1,8 +1,8 @@
 """Read-only recent dialogue support, separate from the authoritative query.
 
-The automatic path uses context_text for corroboration, not independent lexical
-matching or entity scope. Legacy explicit-reference variants remain available
-to callers that intentionally request query expansion.
+The automatic path uses full context to nominate candidates and user context
+to rank them; neither independently grants admission. Legacy explicit-reference
+variants remain available to callers that intentionally request query expansion.
 """
 
 from __future__ import annotations
@@ -19,11 +19,9 @@ from .conversation_source import ConversationMessage
 _REFERENCE_PATTERNS: tuple[tuple[str, re.Pattern[str]], ...] = (
     ("plural", re.compile(r"那(?:两|2)(?:个|件|次|条|种|位)?|那俩|这俩|它们|他们|她们")),
     ("event", re.compile(r"这件事|那件事|这回事|那回事|这一次|那一次|这次|那次|那回")),
-    ("object", re.compile(r"这个|那个|这些|那些|前面(?:说|提)的|刚才(?:说|提)的|之前那个")),
+    ("object", re.compile(r"这个(?!月|星期|礼拜|季度)|那个|这些|那些|前面(?:说|提)的|刚才(?:说|提)的|之前那个")),
 )
 
-_MAX_MESSAGE_CHARS = 240
-_MAX_VARIANT_CHARS = 900
 
 
 @dataclass(frozen=True)
@@ -34,6 +32,8 @@ class RecallQueryEnvelope:
     recent_message_count: int = 0
     recent_user_turn_count: int = 0
     context_text: str = ""
+    support_text: str = ""
+    reply_to_question: bool = False
 
     @property
     def used_recent_context(self) -> bool:
@@ -46,6 +46,7 @@ class RecallQueryEnvelope:
             "variant_count": len(self.variants),
             "recent_message_count": self.recent_message_count,
             "recent_user_turn_count": self.recent_user_turn_count,
+            "support_basis": "reply_to_visible_turn" if self.reply_to_question else "current_and_recent_user_messages",
         }
 
 
@@ -72,31 +73,48 @@ def build_recall_query_envelope(
 
     labels = {"user": "人类伙伴", "assistant": "AI"}
     lines: list[str] = []
+    user_lines: list[str] = []
     user_turns = 0
-    ordinary = [m for m in recent_messages if m.role in labels and m.source_kind == 'chat'][-4:]
+    last_reply = ""
+    ordinary = [m for m in recent_messages if m.role in labels and
+                (m.source_kind == 'chat' or (kind and m == recent_messages[-1] and m.role == 'assistant'))][-4:]
     for message in ordinary:
-        if message.role not in labels or message.source_kind != "chat":
-            continue
-        content = sanitize_archive_text(message.content, limit=_MAX_MESSAGE_CHARS)
+        content = sanitize_archive_text(message.content, limit=max(1, len(message.content)))
         if not content:
             continue
         lines.append(f"{labels[message.role]}：{content}")
         if message.role == "user":
             user_turns += 1
+            user_lines.append(f"人类伙伴：{content}")
+        elif message is recent_messages[-1]:
+            last_reply = content
     if not lines:
         return RecallQueryEnvelope(original_text=original, reference_kind=kind)
 
+    support = user_lines
+    reply_to_question = False
+    if kind and last_reply:
+        # The nearest spoken sentence supplies the referent, even when AI
+        # preceded his question with unrelated observations.
+        clauses = re.findall(r'[^。！？!?\n]+[。！？!?]?', last_reply)
+        if clauses and clauses[-1].strip().endswith(('？', '?')):
+            support = [f"AI：{clauses[-1].strip()}"]
+            reply_to_question = True
     variant = sanitize_archive_text(
         f"当前问题：{original}\n上文指代线索：\n" + "\n".join(lines),
-        limit=_MAX_VARIANT_CHARS,
+        limit=len(original) + sum(len(line) for line in lines) + 100,
     )
     return RecallQueryEnvelope(
         original_text=original,
         variants=(variant,) if kind else (),
         reference_kind=kind,
+        reply_to_question=reply_to_question,
         recent_message_count=len(lines),
         recent_user_turn_count=user_turns,
         context_text=variant,
+        support_text=(sanitize_archive_text(
+            f"当前问题：{original}\n上文：\n" + "\n".join(support),
+            limit=len(original) + sum(len(line) for line in support) + 100) if support else ""),
     )
 
 

@@ -42,9 +42,10 @@ def render_k_facing_summary(value: Any) -> str:
 
 
 def _latest_settlement(connection: sqlite3.Connection, active_date: str) -> Optional[dict]:
+    from .repair_batches import current_settlement_clause
     row = connection.execute(
-        "SELECT * FROM day_settlements WHERE active_date=? "
-        "ORDER BY created_at DESC, id DESC LIMIT 1",
+        "SELECT s.* FROM day_settlements s WHERE active_date=? AND " + current_settlement_clause(connection) +
+        " ORDER BY created_at DESC, id DESC LIMIT 1",
         (active_date,),
     ).fetchone()
     return dict(row) if row is not None else None
@@ -102,6 +103,7 @@ def _dedupe(values: Iterable[Any]) -> list[str]:
 def _load_from_connection(
     connection: sqlite3.Connection,
     active_date: str,
+    authority_source=None,
 ) -> Optional[dict]:
     settlement = _latest_settlement(connection, active_date)
     if settlement is None:
@@ -112,6 +114,12 @@ def _load_from_connection(
         (settlement["id"],),
     ).fetchall()
     items: list[dict] = []
+    from .day_progress import read_progress, supplement
+    from .source_reviews import compact_review_patches, apply_compact_excerpts
+    progress = read_progress(connection, active_date, authority_source)
+    patches = compact_review_patches(connection, settlement['id'], authority_source)
+    seen_progress = set()
+    selected = set()
     for compact in compact_rows:
         event_rows = _event_rows(
             connection,
@@ -121,6 +129,7 @@ def _load_from_connection(
         event_ids = _dedupe(row.get("event_id") for row in event_rows)
         if not event_ids:
             continue
+        selected.update(event_ids)
         source_ts = _dedupe(row.get("source_ts") for row in event_rows)
         message_ids = _dedupe(row.get("message_id") for row in event_rows)
         scene_ids = _dedupe(row.get("scene_id") for row in event_rows)
@@ -134,7 +143,9 @@ def _load_from_connection(
         )
         items.append({
             "order": int(compact["item_order"]),
-            "summary": render_k_facing_summary(compact["summary"]),
+            "summary": render_k_facing_summary(supplement(
+                apply_compact_excerpts(compact["summary"], compact["item_order"], event_ids, patches),
+                event_ids, progress, seen_progress)),
             "event_ids": event_ids,
             "event_count": len(event_ids),
             "message_ids": message_ids,
@@ -146,6 +157,18 @@ def _load_from_connection(
             "emotional_weight": round(emotional_weight, 4),
             "vividness": round(importance + emotional_weight * 1.35, 4),
         })
+    for eid, event in progress.items():
+        if eid in selected:
+            continue
+        summary = render_k_facing_summary(supplement('', [eid], progress, seen_progress))
+        if summary:
+            progress_ids = _dedupe(c['source_message_id'] for c in event['changes'])
+            progress_times = [c['reported_at'] for c in event['changes']]
+            items.append({'order': len(compact_rows) + len(items), 'summary': summary,
+                'event_ids': [eid], 'event_count': 1, 'message_ids': progress_ids,
+                'source_count': len(progress_ids), 'scene_ids': [],
+                'start_ts': min(progress_times), 'end_ts': max(progress_times),
+                'importance': 0.0, 'emotional_weight': 0.0, 'vividness': 0.0})
     if not items:
         return None
     items.sort(key=lambda item: (item.get("start_ts") or "", item["order"]))
@@ -154,6 +177,7 @@ def _load_from_connection(
         "settlement_id": str(settlement["id"]),
         "created_at": str(settlement.get("created_at") or ""),
         "items": items,
+        "source_bound_progress": [c for e in progress.values() for c in e['changes']],
     }
 
 
@@ -169,19 +193,20 @@ def load_day_compact_projection(
     if not day:
         return None
     paths = tuple(Path(path).resolve() for path in memory_paths) if memory_paths is not None else _configured_paths()
+    from .conversation_source import ConversationSourceError
     candidates: list[dict] = []
     for path in paths:
         if not path.is_file():
             continue
         try:
             with closing(_connect_read_only(path)) as connection:
-                projection = _load_from_connection(connection, day)
+                projection = _load_from_connection(connection, day, authority_source)
             if projection is not None:
                 if authority_source is not None:
                     from .day_repair import day_authority_digest
                     from .day_source_coverage import inspect_day_source_coverage
                     from .scene_planner import planner_for_ingest
-                    planner = planner_for_ingest(authority_source)
+                    planner = planner_for_ingest(authority_source, memory_db_path=path)
                     current = planner.plan_active_date(day)
                     coverage = inspect_day_source_coverage(
                         path, current, source_namespace=planner.config.source_namespace,
@@ -189,10 +214,19 @@ def load_day_compact_projection(
                     )
                     # Repair receipts prove replacement events, not that the
                     # old immutable compact was regenerated from those events.
-                    if coverage.source_changed or coverage.repaired_complete:
+                    if coverage.source_changed:
                         continue
+                    if coverage.repaired_complete:
+                        from .day_settlement_lineage import current_day_source_digest
+                        with closing(_connect_read_only(path)) as connection:
+                            receipt = connection.execute('SELECT * FROM day_settlements WHERE id=?',
+                                                         (projection['settlement_id'],)).fetchone()
+                            current_digest = (current_day_source_digest(connection, receipt['source_namespace'], day,
+                                assembler_version=receipt['assembler_version'])[0] if receipt else None)
+                        if receipt is None or receipt['source_digest'] != current_digest:
+                            continue
                 candidates.append(projection)
-        except (OSError, sqlite3.Error, ValueError):
+        except (OSError, sqlite3.Error, ValueError, ConversationSourceError):
             continue
     if not candidates:
         return None

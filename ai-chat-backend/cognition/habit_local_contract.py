@@ -61,6 +61,21 @@ def guide(requests):
     return text
 
 
+def review_units(text):
+    """Lossless legacy target layout; commas retain conditions and consequents."""
+    units, start = [], 0
+    for index, char in enumerate(text):
+        if char in '。！？\n' and text[start:index + 1].strip():
+            units.append(text[start:index + 1])
+            start = index + 1
+    if start < len(text):
+        if text[start:].strip() or not units:
+            units.append(text[start:])
+        else:
+            units[-1] += text[start:]
+    return units
+
+
 def choices(request, snapshot):
     allowed = request.get('baseline_targets', [])
     result = []
@@ -73,8 +88,6 @@ def choices(request, snapshot):
                           'revision': entry['revision'], 'section': title}
                 if allowed and target not in allowed:
                     continue
-                # Reuse only its lossless layout helper, not the opt-in reviewer.
-                from .habit_clause_review import review_units
                 units = review_units(body)
                 result.append({'target': target, 'section_text': body, 'units': units,
                                'name': entry.get('name', '')})
@@ -106,7 +119,11 @@ def material(requests, n_of, snapshot, catalogue=None):
                     catalogue.append(entry)
                 target_rows.append({'t': t, 'g': catalogue.index(entry) + 1})
         rows.append({**{k: v for k, v in request.items() if k not in {
-            'id', 'reference_ids', 'baseline_targets', 'frequency_proof', 'frequency_evidence'}},
+            'id', 'reference_ids', 'baseline_targets', 'frequency_proof', 'frequency_evidence',
+            'review_family_id', 'observed_evidence_proof', 'observed_frequency_proof',
+            'observed_coverage_digest', 'previous_review_id', 'incremental_source_ids'}},
+            **({'new_sources': [n_of[mid] for mid in request['incremental_source_ids']]}
+               if 'incremental_source_ids' in request else {}),
             'q': q, 'baseline_bound': bool(request.get('baseline_targets')),
             'frequency_evidence': model_rows(request.get('frequency_evidence', []), n_of),
             'sources': ([n_of[mid] for mid in request['reference_ids']] if span else
@@ -121,7 +138,24 @@ def _at(items, number):
     return items[number - 1]
 
 
-def decode(row, request, space, snapshot):
+class SelectionError(ValueError):
+    def __init__(self, code, location):
+        super().__init__(code)
+        self.details = {'code': code, **location}
+
+
+def decode(row, request, space, snapshot, *, diagnostics=False):
+    location = {}
+    try:
+        return _decode(row, request, space, snapshot, location)
+    except (ValueError, KeyError, TypeError) as exc:
+        if diagnostics:
+            raise SelectionError(str(exc) if isinstance(exc, ValueError)
+                                 else 'local_material_invalid', location) from exc
+        raise
+
+
+def _decode(row, request, space, snapshot, location):
     if set(row) - {'q', 'outcome', 'claims', 'sources'}:
         raise ValueError('local_report_fields')
     n_of = {e['id']: n for n, e in enumerate(space, 1)}
@@ -142,7 +176,9 @@ def decode(row, request, space, snapshot):
     if row.get('outcome') == 'supported_no_change':
         if not selections or row.get('sources'):
             raise ValueError('local_claim_selection_required')
-        for selection in selections:
+        for claim_index, selection in enumerate(selections):
+            location.clear()
+            location['claim_index'] = claim_index
             if not isinstance(selection, dict) or set(selection) != {'t', 'claim' if span else 'c', 'evidence'}:
                 raise ValueError('local_claim_fields')
             item = _at(targets, selection['t'])
@@ -161,7 +197,8 @@ def decode(row, request, space, snapshot):
             if not isinstance(selection['evidence'], list):
                 raise ValueError('local_evidence_list')
             refs = []
-            for evidence in selection['evidence']:
+            for evidence_index, evidence in enumerate(selection['evidence']):
+                location['evidence_index'] = evidence_index
                 full_message = (span and request.get('evidence_selection_contract') == MESSAGE_EVIDENCE
                                 and isinstance(evidence, dict) and set(evidence) == {'n'})
                 if not full_message and (not isinstance(evidence, dict) or set(evidence) != {'n' if span else 's', 'quote'}):
@@ -182,7 +219,7 @@ def decode(row, request, space, snapshot):
             'reference_ids': sorted(used), **({'claim_support': claims} if claims else {})}
 
 
-def decode_rows(values, requests, space, snapshot):
+def decode_rows(values, requests, space, snapshot, *, diagnostics=False):
     result = []
     for row in values:
         if not isinstance(row, dict) or 'q' not in row:
@@ -193,8 +230,9 @@ def decode_rows(values, requests, space, snapshot):
             request = _at(requests, row['q'])
             if not enabled(request):
                 raise ValueError('local_contract_not_enabled')
-            result.append(decode(row, request, space, snapshot))
+            result.append(decode(row, request, space, snapshot, diagnostics=diagnostics))
         except (ValueError, KeyError, TypeError) as exc:
             result.append({'id': request['id'] if request else '', '_local_error':
-                           str(exc) if isinstance(exc, ValueError) else 'local_material_invalid'})
+                           str(exc) if isinstance(exc, ValueError) else 'local_material_invalid',
+                           **({'_local_details': exc.details} if diagnostics and isinstance(exc, SelectionError) else {})})
     return result

@@ -125,6 +125,7 @@ class ContextBuilder:
         self._ingredient_diagnostics = {}
         self._self_book_coverage = ()
         self._history_source_errors = set()
+        self._recalled_images = []
         self._memory_v2_attempted = False
         self._memory_v2_authoritative = False
 
@@ -281,30 +282,53 @@ class ContextBuilder:
 
     async def _recall_memory_v2_enabled(self) -> Optional[str]:
         """Return a V2 replacement, or None when legacy memory must remain."""
+
         try:
-            from memory_v2.context_shadow import memory_v2_context_mode, recall_context_from_environment
-            if memory_v2_context_mode() != 'enabled':
+            from memory_v2.context_shadow import (
+                memory_v2_context_mode,
+                recall_context_from_environment,
+            )
+
+            if memory_v2_context_mode() != "enabled":
                 return None
             self._memory_v2_attempted = True
             from time_utils import now_date
-            recall_kwargs = {'reference_date': date.fromisoformat(now_date()), 'current_message_id': str(self._kwargs.get('current_message_id') or ''), 'session_id': self.session_id}
-            excluded_memory_ids = tuple(self._kwargs.get('exclude_memory_message_ids') or ())
+
+            recall_kwargs = {
+                "reference_date": date.fromisoformat(now_date()),
+                "current_message_id": str(self._kwargs.get("current_message_id") or ""),
+                "session_id": self.session_id,
+            }
+            excluded_memory_ids = tuple(self._kwargs.get("exclude_memory_message_ids") or ())
             if excluded_memory_ids:
-                recall_kwargs['exclude_message_ids'] = excluded_memory_ids
-            observation, text = await asyncio.to_thread(recall_context_from_environment, str(self._kwargs.get('memory_query') or self._kwargs.get('user_message') or self._kwargs.get('context_query') or ''), **recall_kwargs)
-            status = str(observation.get('status') or 'error')
-            self._sections['memory_v2'] = ''
-            self._section_status['memory_v2'] = dict(observation)
-            self._ingredient_diagnostics['memory_v2'] = {'source': 'memory_v2.context_shadow.recall_context_from_environment'}
-            self._memory_trace_id = str(observation.get('trace_id') or '')
-            if status == 'recalled':
+                recall_kwargs["exclude_message_ids"] = excluded_memory_ids
+            if self._kwargs.get("private_chat_turn"):
+                recall_kwargs["chat_images"] = []
+            observation, text = await asyncio.to_thread(
+                recall_context_from_environment,
+                str(self._kwargs.get("memory_query") or self._kwargs.get("user_message") or self._kwargs.get("context_query") or ""),
+                **recall_kwargs,
+            )
+            status = str(observation.get("status") or "error")
+            self._sections["memory_v2"] = ""
+            self._section_status["memory_v2"] = dict(observation)
+            self._ingredient_diagnostics["memory_v2"] = {
+                "source": "memory_v2.context_shadow.recall_context_from_environment"
+            }
+            self._memory_trace_id = str(observation.get("trace_id") or "")
+            if status == "recalled":
                 self._memory_v2_authoritative = True
+                self._recalled_images = recall_kwargs.get("chat_images", [])
                 return text
             return None
         except Exception as exc:
             self._memory_v2_attempted = True
-            self._sections['memory_v2'] = ''
-            self._section_status['memory_v2'] = {'status': 'error', 'injected': False, 'error_type': type(exc).__name__}
+            self._sections["memory_v2"] = ""
+            self._section_status["memory_v2"] = {
+                "status": "error",
+                "injected": False,
+                "error_type": type(exc).__name__,
+            }
             return None
 
     async def _prepare_social_feed_reminder(self) -> None:
@@ -985,6 +1009,7 @@ class ContextBuilder:
                 entry.update(status)
                 result.sections[sec_name] = entry
         result.stats = {'total_system_chars': len(result.system_content), 'total_system_tokens': estimate_tokens(result.system_content), 'total_dynamic_chars': len(result.dynamic_content), 'total_dynamic_tokens': estimate_tokens(result.dynamic_content), 'messages_count': len(result.formatted_messages), 'context_messages_count': len(result.context_messages), 'tail_messages_count': len(result.tail_messages), 'section_count': len(self._sections), 'section_names': list(self._sections.keys())}
+        result.recalled_images = self._recalled_images
         result.memory_trace_id = str(getattr(self, '_memory_trace_id', '') or '')
         if result.memory_trace_id:
             try:

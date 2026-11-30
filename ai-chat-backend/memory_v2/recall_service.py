@@ -28,10 +28,22 @@ class ShadowRecallExecution:
     result: RecallResult
     evidence: RecallEvidenceBundle
     query_envelope: RecallQueryEnvelope | None = None
+    material_lanes: tuple[str, ...] = ()
+
+    def routing_observation(self) -> dict[str, object]:
+        return {**self.routing.safe_observation(), "material_lanes": list(self.material_lanes),
+                "inferred_time_is_filter": (not self.query.automatic or
+                    bool(self.material_lanes and self.query.date_from and self.routing.date_from == self.query.date_from)),
+                "background_sources": [name for lane, name in
+                    (('concern', 'open_loops'), ('cognition', 'cognition_brief')) if lane in self.material_lanes],
+                "applied_filters": {"date_from": self.query.date_from,
+                                    "date_to": self.query.date_to,
+                                    "sort_mode": self.query.sort_mode},
+                "query_envelope": self.query_envelope.safe_observation() if self.query_envelope else {}}
 
     def safe_observation(self) -> dict[str, object]:
         return {
-            "routing": self.routing.safe_observation(),
+            "routing": self.routing_observation(),
             "query_envelope": (
                 self.query_envelope.safe_observation()
                 if self.query_envelope is not None
@@ -66,7 +78,7 @@ def run_shadow_recall(
 
     routing = route_recall_query(query.text, reference_date=reference_date)
     routed_query = apply_recall_routing_hints(query, routing)
-    result = search_reading(index, routed_query, limit=limit)
+    result = search_reading(index, routed_query, limit=limit, source=source)
     evidence = expand_recall_evidence(
         source,
         result.hits,

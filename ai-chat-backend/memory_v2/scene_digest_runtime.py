@@ -35,7 +35,7 @@ async def _completed_before_day(day='', *, source=None, config=None, verify_form
     if config is None:
         return cutoff
     source = source or ConversationSource(config.authority_db_path, canonical_sessions_only=True)
-    current = await asyncio.to_thread(authority_binding, source, day)
+    current = await asyncio.to_thread(authority_binding, source, day, config.memory_db_path)
     if day in _closed_dates and _closed_dates[day] != current:
         _closed_dates.pop(day, None)
         return cutoff
@@ -62,7 +62,7 @@ async def _remember_closed(active_date):
         if config is None:
             return
         source = ConversationSource(config.authority_db_path, canonical_sessions_only=True)
-        _closed_dates[active_date] = await asyncio.to_thread(authority_binding, source, active_date)
+        _closed_dates[active_date] = await asyncio.to_thread(authority_binding, source, active_date, config.memory_db_path)
         _enqueue(active_date)
     except Exception:
         logger.warning('Scene closed-day evidence unavailable; conservative boundary retained')
@@ -87,14 +87,23 @@ def notify_closed(active_date):
 
 def recovery_dates(source, start):
     """Scan metadata since the explicit rollout date; no historical backfill."""
-    return tuple(day for day in source.list_active_dates() if day >= start)
+    return source.list_active_dates(from_active_date=start)
+
+
+def _read_recovery_dates(authority_db_path, start):
+    # Construction verifies the SQLite schema too: keep the entire read off
+    # asyncio, not just the final query. Connections are owned by this worker.
+    source = ConversationSource(authority_db_path, canonical_sessions_only=True)
+    return recovery_dates(source, start)
 
 
 async def digest_day(source, cache, active_date, *, completed_before="", encoder=None,
-                     max_batches=2):
+                     max_batches=2, replay_config=None, memory_db=None, checkpoint_dirs=()):
     from scene_manager.scene import configured_gap_minutes
     from .experiment import _encode_plan
-    planner = SceneReplayPlanner(source, gap_minutes=configured_gap_minutes())
+    from .source_materials import freeze_active_date
+    freeze_active_date(source, active_date, memory_db=memory_db, checkpoint_dirs=checkpoint_dirs)
+    planner = SceneReplayPlanner(source, replay_config, gap_minutes=configured_gap_minutes())
     boxes = planner.boxes_for_day(active_date, completed_before=completed_before)
     encode = encoder or _encode_plan
     report = {"status": "complete", "encoded_batches": 0, "reused_batches": 0, "deferred_batches": 0,
@@ -108,6 +117,21 @@ async def digest_day(source, cache, active_date, *, completed_before="", encoder
             previous_session = box.session_id
         if not box.closed:
             continue
+        # A daytime text edit leaves the closed-box draft frozen. At formal
+        # day end, strict load/encoding reads the current authoritative text.
+        if not completed_before or active_date >= completed_before:
+            frozen = cache.frozen_box(box, source)
+            if frozen is not None:
+                report['reused_batches'] += len(frozen['encodings'])
+                previous_summaries = [event.summary for encoding in frozen['encodings']
+                                      for event in encoding.events][-3:]
+                if frozen['edited_message_ids'] or frozen['context_edited_message_ids']:
+                    # Keep the display draft, but derive new work from current
+                    # raw context rather than signing stale prose as current.
+                    previous_summaries = []
+                previous_refs = tuple(dict.fromkeys((*previous_refs, *(ref for batch in box.batches
+                                                       for ref in batch.batch_sources))))
+                continue
         for plan in box.batches:
             cached = cache.load(plan, source)
             if cached is not None:
@@ -118,7 +142,8 @@ async def digest_day(source, cache, active_date, *, completed_before="", encoder
             if report["encoded_batches"] >= max_batches:
                 report["status"] = "pending"
                 return report
-            if not cache.claim(plan, now=time.time(), context_sources=previous_refs):
+            from .formal_box_policy import is_version
+            if not is_version(plan.batch.prompt_version) and not cache.claim(plan, now=time.time(), context_sources=previous_refs):
                 report["status"] = "deferred"
                 report['deferred_batches'] += 1
                 # A cooled-down encoding is not a missing source. Keep only
@@ -179,7 +204,17 @@ async def _drain():
             from .online_ingest import _online_lock
             try:
                 async with _online_lock:
-                    _last_report = await digest_day(source, cache, day, completed_before=cutoff)
+                    from .formal_box_policy import for_day
+                    if for_day(day, memory_db_path=config.memory_db_path) and cutoff and day < cutoff:
+                        # The existing ingestion job owns final box assembly.
+                        _last_report = {'status': 'complete', 'encoded_batches': 0, 'reused_batches': 0,
+                                        'formal_owner': 'day_ingestion'}
+                        _retry_dates.discard(day)
+                        continue
+                    _last_report = await digest_day(source, cache, day, completed_before=cutoff,
+                        memory_db=config.memory_db_path,
+                        checkpoint_dirs=((config.resolved_repair_stage_root / '.formal-box-outputs',)
+                                         if hasattr(config, 'resolved_repair_stage_root') else ()))
                     if _last_report['status'] == 'complete' and cutoff and day < cutoff:
                         from .scene_reconstruction import reconstruct_day
                         reconstruction = await reconstruct_day(source, day, completed_before=cutoff,
@@ -248,8 +283,7 @@ async def recover_once():
     config = configuration_from_environment() if start else None
     if config is None:
         return 0
-    source = ConversationSource(config.authority_db_path, canonical_sessions_only=True)
-    dates = recovery_dates(source, start)
+    dates = await asyncio.to_thread(_read_recovery_dates, config.authority_db_path, start)
     if _recovery_started:
         dates = tuple(sorted(set(dates[-2:]) | _retry_dates))
     _recovery_started = True

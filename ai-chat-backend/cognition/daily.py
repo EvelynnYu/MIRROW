@@ -74,6 +74,19 @@ async def run_daily(rows, llm, *, source_date, session_id, progress_cb=None, sta
                               'evidence':evidence, 'other_evidence':other_evidence,
                               'interest_evidence':interest_evidence})
     path = maintenance.folder() / 'daily_runs' / (rid+'.json')
+    from .digestion_prompt import VERSION
+    saved = json.loads(path.read_text('utf-8')) if path.is_file() else None
+    if saved is None or saved.get('book_contract') == VERSION:
+        from .digestion_daily import run as digest_books
+        return await digest_books(
+            rows, path=path, rid=rid, source_date=source_date, session_id=session_id,
+            evidence=evidence, other_evidence=other_evidence,
+            interest_evidence=interest_evidence,
+            source_errors=tuple(error for error in (other_source_error, interest_source_error) if error),
+            status_cb=status_cb, progress_cb=progress_cb,
+        )
+
+    # Existing installations resume an unfinished pre-upgrade run on its original lane receipts.
     completed_lanes = completed_results(path, rid=rid, source_date=source_date, session_id=session_id)
     from .habit_natural_policy import for_daily as habit_policy_for_daily
     habit_policy = habit_policy_for_daily(path, source_date, session_id)

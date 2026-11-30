@@ -50,11 +50,47 @@ def representative_points(hit: RecallHit) -> tuple[ReadingPoint, ...]:
     document = hit.document
     if document.source_layer != "event" or document.recurrence_members:
         return ()
-    nodes = tuple(sorted(document.event_nodes, key=occurrence_key))
+    from .formal_box_policy import VERSION
+    formal = any(node.summary_contract == VERSION for node in document.event_nodes)
+    def chronological(node):
+        if node.summary_contract == VERSION:
+            from .source_time import instant
+            try:
+                return (0, instant(node.reported_at).timestamp(), node.event_id)
+            except ValueError:
+                return (1, node.reported_at, node.event_id)
+        return occurrence_key(node)
+    activity_start = {node.activity_id: min(chronological(n) for n in document.event_nodes
+                      if n.activity_id == node.activity_id)
+                      for node in document.event_nodes if node.activity_id}
+    nodes = tuple(sorted(document.event_nodes, key=lambda n:
+                  (activity_start[n.activity_id][:2], n.activity_id, n.phase_index, n.event_id)
+                  if n.activity_id else (chronological(n)[:2], '', 0, n.event_id)))
     if not nodes:
         return ()
-    known = tuple(node for node in nodes if occurrence_key(node)[0] == 0)
-    unknown = tuple(node for node in nodes if occurrence_key(node)[0] != 0)
+    if document.matched_event_ids:
+        matched = set(document.matched_event_ids)
+        chosen = set(matched)
+        # All phases of a selected same-day activity stay together. Confirmed
+        # cross-day chains supply their first and latest nodes independently.
+        selected_activities = {n.activity_id for n in nodes if n.event_id in matched and n.activity_id}
+        chosen.update(n.event_id for n in nodes if n.activity_id in selected_activities)
+        threads = {n.thread_id for n in nodes if n.event_id in chosen and n.thread_id}
+        for thread in threads:
+            members = [n for n in nodes if n.thread_id == thread]
+            known = sorted((n for n in members if n.summary_contract == VERSION or occurrence_key(n)[0] == 0),
+                           key=chronological)
+            if known:
+                chosen.update((known[0].event_id, known[-1].event_id))
+        # A chain endpoint can itself be one phase of a continuous activity.
+        selected_activities.update(n.activity_id for n in nodes if n.event_id in chosen and n.activity_id)
+        chosen.update(n.event_id for n in nodes if n.activity_id in selected_activities)
+        from .state_changes import latest_progress_nodes
+        chosen.update(latest_progress_nodes(nodes))
+        return tuple(ReadingPoint(document, n, '', 'thread' if n.thread_id else 'record')
+                     for n in nodes if n.event_id in chosen)
+    known = nodes if formal else tuple(node for node in nodes if occurrence_key(node)[0] == 0)
+    unknown = () if formal else tuple(node for node in nodes if occurrence_key(node)[0] != 0)
     match = _match_node(nodes, hit.matched_terms)
     picked: dict[str, str] = {}
     if known:
@@ -85,137 +121,25 @@ def representative_points(hit: RecallHit) -> tuple[ReadingPoint, ...]:
     return tuple(points)
 
 
-class _ReadingIndex(EventRecallIndex):
-    def __init__(self, parent: EventRecallIndex, documents: Sequence[RecallDocument]):
-        super().__init__(parent.db_path, semantic_scorer=parent.semantic_scorer)
-        self.documents = tuple(documents)
-
-    def _load_documents(self):
-        return list(self.documents)
-
-
-def _reading_subjects(document: RecallDocument) -> set[str]:
-    # Recall nodes contain only changes whose current authoritative source has
-    # passed the read-time validator. A speaker is not always the fact subject.
-    return set(document.subject_ids) | {
-        change['subject_id'] for node in document.event_nodes
-        for change in node.state_changes if change.get('subject_id')
-    }
-
-
-def _eligible(document: RecallDocument, seed: RecallDocument, query: RecallQuery) -> bool:
-    # Filter BEFORE the bounded candidate window; another work/subject cannot
-    # occupy all seats and then be discarded after ranking.
-    return bool(
-        document.source_layer == "event" and document.event_nodes
-        and not document.recurrence_members and not document.recurrence_label
-        and _reading_subjects(document) == _reading_subjects(seed)
-        and set(document.source_scope_ids) == set(seed.source_scope_ids)
-        and not set(document.event_ids).intersection(seed.event_ids)
-        and EventRecallIndex._matches_filters(
-            document, replace(query, date_from="", date_to="")
-        )
-        and not set(document.source_message_ids).intersection(seed.source_message_ids)
-    )
-
-
-def enrich_process_reading(index: EventRecallIndex, query: RecallQuery,
-                           result: RecallResult) -> RecallResult:
-    """Check at most two seeds, rank at most 24 candidates each, add one each.
-
-    A second search follows the hit's facts rather than only the original
-    question. Dates that located the seed do not pretend to bound its later
-    developments. Explicit source exclusions and other filters still apply.
-    High-frequency families keep their existing independent-occurrence view.
-    """
-    seeds = [hit for hit in result.hits if hit.document.source_layer == "event"
-             and hit.document.event_nodes and not hit.document.recurrence_members
-             and not hit.document.recurrence_label and not hit.document.reading_companions][:2]
-    if not seeds:
+def search_reading(index: EventRecallIndex, query: RecallQuery, *, limit=5, source=None) -> RecallResult:
+    # Retrieval already searches every box. Unconfirmed similarity is not a
+    # second event-chain expansion; it can be selected as its own result.
+    result = index.search(query, limit=limit)
+    if source is None:
         return result
-    documents = index.load_documents()
-    replacements: dict[str, RecallHit] = {}
-    used: set[str] = set()
-    seed_count = candidate_count = evaluated_count = 0
-    for hit in seeds:
-        seed = hit.document
-        if seed.document_id in used:
+    from types import SimpleNamespace
+    from .source_validation import SourceChanged, nodes_and_proofs, validate_sources
+    service = SimpleNamespace(source=source, index=(index if hasattr(index, 'indexes')
+                              else SimpleNamespace(indexes=(index,))))
+    rejected = set()
+    for hit in result.hits:
+        if hit.document.source_layer != 'event' or not hit.document.event_ids:
             continue
-        seed_count += 1
-        node = _match_node(seed.event_nodes, _query_terms("\n".join((query.text, *query.variants))))
-        eligible = [doc for doc in documents if _eligible(doc, seed, query)]
-        if not eligible:
-            continue
-        candidate_count += len(eligible)
-        terms = tuple(term for term in _query_terms(progress_text(node.summary, node.state_changes))
-                      if term not in {"human", "人类伙伴", "洛临", "临渊", "伙伴", "伙伴"})
-        # Rarity nominates candidates, not event identity: a well-established
-        # matter can itself be frequent. Persisted family metadata is the
-        # independent-occurrence boundary above; similarity never adds an edge.
-        population = (*eligible, seed)
-        texts = {doc.document_id: _normalized("\n".join(doc.summaries)) for doc in population}
-        rare = tuple(term for term in terms if len(term) >= 2 and
-                     sum(term in texts[doc.document_id] for doc in population)
-                     <= max(3, len(population) // 10))
-        eligible = [doc for doc in eligible if
-                    sum(term in texts[doc.document_id] for term in terms) >= 2]
-        if not eligible:
-            continue
-        followup = replace(query, text=progress_text(node.summary, node.state_changes), variants=(), entity_terms=(),
-                           subject_ids=(), date_from="", date_to="", sort_mode="relevance",
-                           context_text='', automatic=False)
-        selector = getattr(index, "candidate_selector", None)
-        if selector is not None:
-            nominated = selector.select(eligible, followup, limit=22)
-        else:
-            # Local lexical nomination bounds embedding/ranking even for a
-            # basic index without the warmed FTS selector.
-            nominated = tuple(sorted(eligible, key=lambda doc: (
-                -sum(term in texts[doc.document_id] for term in rare),
-                -sum(term in texts[doc.document_id] for term in terms),
-                doc.document_id,
-            ))[:22])
-        known_documents = [doc for doc in eligible if
-                           any(occurrence_key(n)[0] == 0 for n in doc.event_nodes)]
-        latest = sorted(known_documents, key=lambda doc: max(
-            occurrence_key(n)[1] for n in doc.event_nodes if occurrence_key(n)[0] == 0
-        ), reverse=True)[:2]
-        candidates = tuple({doc.document_id: doc for doc in (*latest, *nominated)}.values())[:24]
-        ranked = _ReadingIndex(index, candidates).search(followup, limit=24)
-        evaluated_count += ranked.evaluated_count or 0
-        candidates = [item for item in ranked.hits if item.score >= 0.16
-                      and item.document.document_id not in used
-                      and item.document.document_id not in replacements]
-        # Ranking against the seed is nomination only. A temporary companion
-        # must independently concern the current question; persisted thread
-        # nodes above are never subjected to this vocabulary-dependent filter.
-        from .recall_admission import recall_support_level
-        current = _ReadingIndex(index, [item.document for item in candidates]).search(
-            replace(query, date_from='', date_to='', sort_mode='relevance'), limit=24)
-        supported = {item.document.document_id for item in current.hits
-                     if recall_support_level(item) == 'strong'}
-        candidates = [item for item in candidates if item.document.document_id in supported]
-        if not candidates:
-            continue
-        # Latest *occurrence* among sufficiently similar records is useful for
-        # stale-progress checks. It is still labeled candidate, not latest state.
-        sufficiently_related = [item for item in candidates
-                                if item.score >= candidates[0].score * 0.75]
-        known = [item for item in sufficiently_related if
-                 any(occurrence_key(n)[0] == 0 for n in item.document.event_nodes)]
-        companion = max(known, key=lambda item: max(
-            occurrence_key(n)[1] for n in item.document.event_nodes if occurrence_key(n)[0] == 0
-        )) if known else sufficiently_related[0]
-        used.add(companion.document.document_id)
-        replacements[seed.document_id] = replace(hit, document=replace(
-            seed, reading_companions=(companion.document,)))
-    def updated(hit):
-        return replacements.get(hit.document.document_id, hit)
-    return replace(result, hits=tuple(updated(hit) for hit in result.hits),
-                   decisions=tuple(replace(d, hit=updated(d.hit)) for d in result.decisions),
-                   reading_seed_count=seed_count, reading_candidate_count=candidate_count,
-                   reading_evaluated_count=evaluated_count)
-
-
-def search_reading(index: EventRecallIndex, query: RecallQuery, *, limit=5) -> RecallResult:
-    return enrich_process_reading(index, query, index.search(query, limit=limit))
+        try:
+            _, proofs = nodes_and_proofs(service, hit.document)
+            validate_sources(service, hit.document, proofs)
+        except SourceChanged:
+            rejected.add(hit.document.document_id)
+    return replace(result, hits=tuple(h for h in result.hits if h.document.document_id not in rejected),
+                   decisions=tuple(replace(d, decision='eliminated', reason='source_changed')
+                                   if d.hit.document.document_id in rejected else d for d in result.decisions))

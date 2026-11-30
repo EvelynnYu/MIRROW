@@ -42,25 +42,60 @@ def _delete_memory_recall_traces(message_ids: list[str]) -> int:
         logger.warning('Memory V2 trace cleanup pending: %s', type(exc).__name__)
         return 0
 
-def _reconcile_memory_v2_sources(source_ids: list[str], *, mutation: str, revision_material: str='') -> dict[str, object]:
+def _reconcile_memory_v2_sources(
+    source_ids: list[str],
+    *,
+    mutation: str,
+    revision_material: str = "",
+    refresh_read_model: bool = True,
+) -> dict[str, object]:
     """Keep event truth and materialized recall aligned with message authority."""
-    ids = list(dict.fromkeys((str(item) for item in source_ids or [] if str(item))))
+
+    ids = list(dict.fromkeys(str(item) for item in (source_ids or []) if str(item)))
     if not ids:
-        return {'status': 'no_sources', 'source_count': 0, 'invalidated_event_count': 0, 'pending_active_dates': [], 'refresh_status': 'not_requested'}
+        return {
+            "status": "no_sources",
+            "source_count": 0,
+            "invalidated_event_count": 0,
+            "pending_active_dates": [],
+            "refresh_status": "not_requested",
+        }
     try:
         from memory_v2.source_lifecycle import reconcile_memory_v2_source_mutation
-        result = reconcile_memory_v2_source_mutation(ids, mutation=mutation, revision_material=revision_material)
-        if result.get('status') in {'error', 'reconciled_refresh_error'}:
-            logger.warning('Memory V2 source reconciliation quarantined (%s): %s', mutation, result.get('error_type') or 'unknown')
+
+        result = reconcile_memory_v2_source_mutation(
+            ids,
+            mutation=mutation,
+            revision_material=revision_material,
+            refresh_read_model=refresh_read_model,
+        )
+        if result.get("status") in {"error", "reconciled_refresh_error"}:
+            logger.warning(
+                "Memory V2 source reconciliation quarantined (%s): %s",
+                mutation,
+                result.get("error_type") or "unknown",
+            )
         return result
     except Exception as exc:
         try:
             from memory_v2.context_shadow import quarantine_context_shadow_sources
+
             quarantine_context_shadow_sources(ids)
         except Exception:
             pass
-        logger.warning('Memory V2 source reconciliation quarantined (%s): %s', mutation, type(exc).__name__)
-        return {'status': 'error', 'source_count': len(ids), 'invalidated_event_count': 0, 'pending_active_dates': [], 'refresh_status': 'quarantined', 'error_type': type(exc).__name__}
+        logger.warning(
+            "Memory V2 source reconciliation quarantined (%s): %s",
+            mutation,
+            type(exc).__name__,
+        )
+        return {
+            "status": "error",
+            "source_count": len(ids),
+            "invalidated_event_count": 0,
+            "pending_active_dates": [],
+            "refresh_status": "quarantined",
+            "error_type": type(exc).__name__,
+        }
 
 def _message_images(message) -> list:
     """Read image metadata owned by a message and its XHS handoff."""

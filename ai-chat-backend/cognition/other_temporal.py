@@ -20,6 +20,11 @@ def time_receipt(text):
             'as_of': match[1], 'review_after': match[2] or ''}
 
 
+def temporal_blocks(text):
+    """Append boundaries carry their own protocol stamp, including multi-paragraph text."""
+    return re.split(r'\n\n(?=截至 \d{4}-\d{2}-\d{2} 的(?:近期观察|有限认识)(?:（复核日 \d{4}-\d{2}-\d{2}）)?：)', text)
+
+
 def facet_title(facet):
     title = str(facet.get("title") or "").strip()
     period = facet.get("period", "unspecified")
@@ -81,10 +86,14 @@ def retained_facets(old_body, remove_facets):
 
 
 def project_text(text, *, today=None):
-    match = _STAMP.match(text)
-    if match and match[2] and (today or date.today()).isoformat() >= match[2]:
-        return f"截至 {match[1]} 的阶段性认识（已到复核日）：" + text[match.end():]
-    return text
+    # Appended paragraphs keep independent observation/review dates. Projection
+    # changes only their protocol stamps; stored text and all prose stay intact.
+    def project(paragraph):
+        match = _STAMP.match(paragraph)
+        if match and match[2] and (today or date.today()).isoformat() >= match[2]:
+            return f"截至 {match[1]} 的阶段性认识（已到复核日）：" + paragraph[match.end():]
+        return paragraph
+    return '\n\n'.join(project(part) for part in temporal_blocks(text))
 
 
 def companion_titles(selected, facets):

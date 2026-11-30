@@ -20,6 +20,7 @@ from .day_settlement import (
     DaySettlementPlan,
     SettlementEvent,
     SettlementThreadCandidate,
+    day_event_limit,
 )
 from .day_settlement_candidates import (
     DaySettlementCandidatePolicy,
@@ -42,7 +43,7 @@ from .continuation_inventory import freeze_candidate_inventory, ContinuationInve
 
 
 CONTINUITY_THREAD_TYPE = "scene_continuation"
-_SUPPORTED_SCHEMA_VERSIONS = {6, 7, 8, 9, 10, 11, 12, 13}
+_SUPPORTED_SCHEMA_VERSIONS = {6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16}
 _REQUIRED_TABLES = {
     "memory_schema",
     "encoding_batches",
@@ -112,13 +113,14 @@ def _timestamp(value: str) -> datetime:
 class DaySettlementPlanAssembler:
     """Strictly read Memory V2 and construct one bounded settlement plan."""
 
-    def __init__(self, db_path: str | Path):
+    def __init__(self, db_path: str | Path, *, semantic_scorer=None, source=None):
         path = Path(db_path).resolve()
         if not path.is_file():
             raise DaySettlementAssemblyError(
                 f"Memory V2 database does not exist: {path}"
             )
         self.db_path = path
+        self.semantic_scorer, self.source = semantic_scorer, source
         self._verify_schema()
 
     @contextmanager
@@ -250,6 +252,7 @@ class DaySettlementPlanAssembler:
             event_type=str(row["event_type"]),
             subject_id=str(row["subject_id"]),
             summary=str(row["summary"]),
+            summary_contract=str(attributes.get('formal_box_version', '')),
             state_changes=tuple(attributes.get('state_changes', [])),
             reported_at=str(row["reported_at"]),
             sources=source_map.get(event_id, ()),
@@ -276,7 +279,8 @@ class DaySettlementPlanAssembler:
             )
         status_sql = effective_event_status_sql("e")
         day_rows = connection.execute(
-            "SELECT e.* FROM events e JOIN encoding_batches b ON b.id=e.batch_id "
+            "SELECT e.*, b.prompt_version AS encoding_prompt_version "
+            "FROM events e JOIN encoding_batches b ON b.id=e.batch_id "
             "WHERE b.source_namespace=? AND b.active_date=? AND b.status='completed' "
             f"AND {status_sql}='active' ORDER BY e.reported_at, e.id",
             (source_namespace, active_date),
@@ -352,6 +356,9 @@ class DaySettlementPlanAssembler:
     ) -> tuple[SettlementEvent, ...]:
         """One target's repeated matches cannot fill the prior singleton window."""
         ignored = common_settlement_terms((*day_events, *prior_events))
+        from .continuation_content import common_content_terms
+        ignored_content = (common_content_terms((*day_events, *prior_events))
+                           if policy.content_anchor_required else frozenset())
         rankings = []
         for target in day_events:
             matches = []
@@ -361,6 +368,8 @@ class DaySettlementPlanAssembler:
                 screening = screen_settlement_event_pair(
                     earlier, target, intra_day=False, ignored_terms=ignored, allow_long_gap=policy.allow_long_gap,
                     named_reference_support=policy.named_reference_support,
+                    content_anchor_required=policy.content_anchor_required,
+                    ignored_content_terms=ignored_content,
                 )
                 if screening.supported and screening.local_score >= policy.min_local_score:
                     matches.append((screening.local_score, earlier))
@@ -389,6 +398,9 @@ class DaySettlementPlanAssembler:
                 *(event for _, events in histories for event in events),
             )
         )
+        from .continuation_content import common_content_terms
+        ignored_content = (common_content_terms((*day_events, *(e for _, events in histories for e in events)))
+                           if policy.content_anchor_required else frozenset())
         for thread_id, events in histories:
             best: tuple[float, datetime, int] | None = None
             for event_index, event in enumerate(events):
@@ -400,6 +412,8 @@ class DaySettlementPlanAssembler:
                         ignored_terms=ignored_terms,
                         allow_long_gap=policy.allow_long_gap,
                         named_reference_support=policy.named_reference_support,
+                        content_anchor_required=policy.content_anchor_required,
+                        ignored_content_terms=ignored_content,
                     )
                     if (
                         not screening.supported
@@ -439,6 +453,7 @@ class DaySettlementPlanAssembler:
         completed_before_active_date: str,
         source_namespace: str = "mainline",
         candidate_policy: DaySettlementCandidatePolicy | None = None,
+        screen_candidates: bool = True,
     ) -> DaySettlementAssembly:
         """Build one summary-only plan after an explicit active-day cutoff."""
 
@@ -446,10 +461,16 @@ class DaySettlementPlanAssembler:
         if not source_namespace.strip():
             raise DaySettlementAssemblyError("source namespace is required")
         policy = candidate_policy or DaySettlementCandidatePolicy.for_active_date(active_date)
+        coverage_enabled = active_date >= CANDIDATE_COVERAGE_START_ACTIVE_DATE or policy.cover_targets
         from .settlement_candidate_pool import CandidatePool, ASSEMBLER_VERSION as POOL_VERSION
         assembler_version = POOL_VERSION if policy.full_history_inventory else ASSEMBLER_VERSION
+        if policy.semantic_candidates:
+            from .continuation_semantic import ASSEMBLER_VERSION as SEMANTIC_VERSION
+            assembler_version = SEMANTIC_VERSION
 
         with self._connect() as connection:
+            from .repair_batches import current_settlement_version
+            settlement_version = current_settlement_version(connection, active_date, source_namespace)
             batch_rows, all_event_rows, day_rows = self._load_day_rows(
                 connection, source_namespace, active_date
             )
@@ -489,15 +510,28 @@ class DaySettlementPlanAssembler:
                     assembler_version=assembler_version,
                 )
             if len(day_rows) > MAX_DAY_EVENTS:
-                raise DaySettlementAssemblyError(
-                    "completed day exceeds the lightweight event contract"
-                )
+                from .formal_box_policy import FINAL_VERSION
+                if any(row['encoding_prompt_version'] != FINAL_VERSION for row in day_rows):
+                    raise DaySettlementAssemblyError(
+                        "completed day exceeds the lightweight event contract"
+                    )
+
+            if not screen_candidates:
+                source_map, participant_map = self._load_detail_maps(connection, [r['id'] for r in day_rows])
+                events = tuple(self._settlement_event(r, ref_prefix='d', source_map=source_map,
+                    participant_map=participant_map, include_recurrence=coverage_enabled) for r in day_rows)
+                if len(events) > day_event_limit(events):
+                    raise DaySettlementAssemblyError("completed day exceeds the lightweight event contract")
+                return DaySettlementAssembly(active_date, source_namespace, source_digest,
+                    DaySettlementPlan(source_namespace, active_date, source_digest, events,
+                                      settlement_version=settlement_version),
+                    None, len(batch_rows), len(events), 0, 0, assembler_version=assembler_version)
 
             prior_row_groups = self._load_prior_thread_rows(
                 connection, source_namespace, active_date
             )
             prior_event_rows = (self._load_prior_event_rows(connection, source_namespace, active_date)
-                                if active_date >= CANDIDATE_COVERAGE_START_ACTIVE_DATE else [])
+                                if coverage_enabled else [])
             detail_event_ids = [str(row["id"]) for row in day_rows]
             detail_event_ids.extend(
                 str(row["id"])
@@ -514,10 +548,12 @@ class DaySettlementPlanAssembler:
                     ref_prefix="d",
                     source_map=source_map,
                     participant_map=participant_map,
-                    include_recurrence=active_date >= CANDIDATE_COVERAGE_START_ACTIVE_DATE,
+                    include_recurrence=coverage_enabled,
                 )
                 for row in day_rows
             )
+            if len(day_events) > day_event_limit(day_events):
+                raise DaySettlementAssemblyError("completed day exceeds the lightweight event contract")
             histories = tuple(
                 (
                     str(thread_rows[0]["thread_id"]),
@@ -527,7 +563,7 @@ class DaySettlementPlanAssembler:
                             ref_prefix="p",
                             source_map=source_map,
                             participant_map=participant_map,
-                            include_recurrence=active_date >= CANDIDATE_COVERAGE_START_ACTIVE_DATE,
+                            include_recurrence=coverage_enabled,
                         )
                         for row in thread_rows
                     ),
@@ -542,9 +578,10 @@ class DaySettlementPlanAssembler:
         projected_threads = (tuple(SettlementThreadCandidate(_short_ref('t', tid), tid, nodes)
                                    for tid, nodes in histories) if policy.full_history_inventory else
                              self._project_threads(day_events, histories, policy))
-        # Standalone history already has a per-target round-robin projection.
-        # This change repairs the global thread truncation, not that policy.
-        projected_prior_events = self._project_prior_events(day_events, prior_events, policy)
+        # Semantic nomination sees the complete history; provider pages retain
+        # their independent material bounds. Legacy receipts keep the old pool.
+        projected_prior_events = (prior_events if policy.semantic_candidates else
+                                  self._project_prior_events(day_events, prior_events, policy))
         pool_type = CandidatePool if policy.full_history_inventory else DaySettlementPlan
         unscreened_plan = pool_type(
             source_namespace=source_namespace,
@@ -554,11 +591,23 @@ class DaySettlementPlanAssembler:
             prior_threads=projected_threads,
             prior_events=projected_prior_events,
         )
+        semantic_screen, contexts = None, {}
+        if policy.semantic_candidates:
+            from .continuation_semantic import SemanticContinuationScreen, source_contexts
+            try:
+                if self.source is not None:
+                    with self._connect() as connection:
+                        contexts = source_contexts(connection, self.source, day_events)
+                semantic_screen = SemanticContinuationScreen(
+                    (*prior_events, *(e for t in projected_threads for e in t.representative_events)),
+                    self.semantic_scorer, contexts).screen
+            except (ValueError, OSError) as exc:
+                raise DaySettlementAssemblyError('continuation_semantic_preparation_failed') from exc
         try:
             candidate_selection = select_day_settlement_candidates(
-                unscreened_plan, policy
+                unscreened_plan, policy, semantic_screen=semantic_screen
             )
-        except DaySettlementContractError as exc:
+        except (DaySettlementContractError, ValueError) as exc:
             raise DaySettlementAssemblyError(
                 "candidate selection produced an invalid settlement plan"
             ) from exc
@@ -588,11 +637,16 @@ class DaySettlementPlanAssembler:
                 raise DaySettlementAssemblyError(
                     "candidate projection produced an invalid settlement plan"
                 ) from exc
+        plan = replace(plan, settlement_version=settlement_version)
+        used_context = {c.to_day_event_ref for c in plan.continuation_candidates
+                        if 'bound_source_context' in c.signal_codes}
+        if used_context:
+            plan = replace(plan, continuation_source_context={ref: contexts[ref] for ref in sorted(used_context)})
         from .day_settlement_runner import day_settlement_prompt_version
         # Freeze the full screened pool without sending deferred pairs to the
         # provider. Old dates retain their existing receipt/input contract.
         inventory = ()
-        if active_date >= CANDIDATE_COVERAGE_START_ACTIVE_DATE:
+        if coverage_enabled:
             try:
                 with self._connect() as connection:
                     inventory = freeze_candidate_inventory(

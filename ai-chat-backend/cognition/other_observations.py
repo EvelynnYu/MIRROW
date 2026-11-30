@@ -5,7 +5,7 @@ from .entity_names import mentions, names
 from .social_identity import EXTERNAL_PERSON_SOURCES
 
 
-def related(evidence, session_id, source_date):
+def related(evidence, session_id, source_date, *, limit=12):
     text = '\n'.join(e['text'] for e in evidence)
     selected = {'human'} if any(e.get('speaker') == 'human' for e in evidence) else set()
     entities = other_book.entities()
@@ -25,5 +25,5 @@ def related(evidence, session_id, source_date):
             source=[refs[r] for r in item.get('reference_ids',[]) if r in refs]
             if not source: continue
             seen.add(key); result.append({**item,'source_date':state['source_date'],'evidence':source})
-            if len(result)>=12: return result
+            if limit is not None and len(result)>=limit: return result
     return result

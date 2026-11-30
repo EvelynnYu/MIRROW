@@ -3,13 +3,12 @@
 from __future__ import annotations
 
 import os
-from functools import lru_cache
 from dataclasses import dataclass
+from functools import lru_cache
 from pathlib import Path
 from typing import Mapping
 
 from .semantic_candidates import (
-    QueryInstructionEmbedder,
     SQLiteSemanticCandidateIndex,
 )
 
@@ -30,7 +29,7 @@ class LocalSemanticProfile:
     @property
     def model_id(self) -> str:
         return (
-            f"{self.model_name}@{self.revision}+{QUERY_INSTRUCTION_VERSION}"
+            f"{self.model_name}@{self.revision}+{QUERY_INSTRUCTION_VERSION}+full-text-v1"
         )
 
 
@@ -138,7 +137,9 @@ def open_local_semantic_index(
 
     from vector_embedder import VectorEmbedder
 
-    embedder = QueryInstructionEmbedder(
+    from .semantic_text import FullTextEmbedder
+
+    embedder = FullTextEmbedder(
         VectorEmbedder(model_name=str(profile.snapshot_path)),
         profile.query_instruction,
     )

@@ -66,22 +66,40 @@ def cases(request, report, space, snapshot):
     return rows
 
 
-def assess(raw, rows, space):
+class ReviewContractError(ValueError):
+    """A returned reviewer object violates a deterministic output contract."""
+
+    def __init__(self, code, **details):
+        super().__init__(code)
+        self.details = {'code': code, **details}
+
+
+def assess(raw, rows, space, *, full_message_basis=False):
     from wander_manager.flash_structured import parse_json_object
-    value = parse_json_object(raw) if isinstance(raw, str) else raw
+    try:
+        value = parse_json_object(raw) if isinstance(raw, str) else raw
+    except (ValueError, TypeError) as exc:
+        raise ReviewContractError('cycle_review_json') from exc
     checks = value.get('checks') if isinstance(value, dict) else None
     if not isinstance(value, dict) or value.get('contract') != VERSION or not isinstance(checks, list):
-        raise ValueError('cycle_review_contract')
+        raise ReviewContractError('cycle_review_contract')
     by_id = {r['id']: r for r in rows}
     ids = [r.get('id') for r in checks if isinstance(r, dict)]
     if (len(ids) != len(checks) or any(not isinstance(i, str) for i in ids)
             or len(ids) != len(set(ids)) or set(ids) != set(by_id)):
-        raise ValueError('cycle_review_coverage')
+        valid_ids = [i for i in ids if isinstance(i, str)]
+        raise ReviewContractError('cycle_review_coverage',
+            missing_case_ids=sorted(set(by_id)-set(valid_ids)),
+            unexpected_case_ids=sorted(set(valid_ids)-set(by_id)),
+            duplicate_case_ids=sorted({i for i in valid_ids if valid_ids.count(i)>1}))
     result = {}
     for check in checks:
+        check = copy.deepcopy(check)
         row = by_id[check['id']]
+        def reject(code, **details):
+            raise ReviewContractError(code, case_id=row['id'], **details)
         if check.get('checked_statement') != row['statement']:
-            raise ValueError('cycle_review_wrong_scope')
+            reject('cycle_review_wrong_scope')
         verdict, issue = check.get('verdict'), check.get('issue')
         if row['kind'] == 'no_supported_claim':
             if verdict == 'material_insufficient':
@@ -96,24 +114,41 @@ def assess(raw, rows, space):
                         or not isinstance(counter.get('evidence'), list) or not counter['evidence']
                         or any(not isinstance(e, dict) or set(e) != {'n'} or type(e['n']) is not int
                                or not 1 <= e['n'] <= len(space) for e in counter['evidence'])):
-                    raise ValueError('cycle_review_counterexample_invalid')
+                    reject('cycle_review_counterexample_invalid')
             else:
-                raise ValueError('cycle_review_insufficiency_answer')
+                reject('cycle_review_insufficiency_answer')
         if (verdict not in {'supported', 'insufficient', 'contradicted'}
                 or issue not in {'none', 'missing_evidence', 'scope', 'contradiction', 'no_support'}
                 or (verdict == 'supported') != (issue == 'none')
                 or not isinstance(check.get('finding'), str) or not check['finding'].strip()
                 or not isinstance(check.get('basis'), list)):
-            raise ValueError('cycle_review_verdict')
+            reject('cycle_review_verdict')
         if row['kind'] == 'claim' and verdict == 'supported' and not check['basis']:
-            raise ValueError('cycle_review_missing_basis')
-        for ref in check['basis']:
+            reject('cycle_review_missing_basis')
+        resolved_basis = []
+        for basis_index, ref in enumerate(check['basis']):
+            if full_message_basis and isinstance(ref, dict) and set(ref) == {'n'}:
+                n = ref['n']
+                if type(n) is not int or not 1 <= n <= len(space):
+                    reject('cycle_review_bad_basis', basis_index=basis_index)
+                if row['kind'] == 'claim' and verdict == 'supported':
+                    selected = [e for e in row['selected_evidence'] if e['n'] == n]
+                    if not selected:
+                        reject('cycle_review_unselected_basis', basis_index=basis_index, source_number=n)
+                    # Explicit short excerpts remain legal. Selecting their message
+                    # must not silently enlarge the proof to its unselected text.
+                    resolved_basis.extend(copy.deepcopy(selected))
+                    continue
+                ref['quote'] = space[n-1]['text']
+            resolved_basis.append(ref)
+        check['basis'] = resolved_basis
+        for basis_index, ref in enumerate(check['basis']):
             if (not isinstance(ref, dict) or type(ref.get('n')) is not int
                     or not 1 <= ref['n'] <= len(space) or not isinstance(ref.get('quote'), str)
                     or not ref['quote'].strip() or ref['quote'] not in space[ref['n']-1]['text']):
-                raise ValueError('cycle_review_bad_basis')
+                reject('cycle_review_bad_basis', basis_index=basis_index, source_number=ref.get('n') if isinstance(ref, dict) else None)
             if row['kind'] == 'claim' and verdict == 'supported' and not any(
                     e['n'] == ref['n'] and ref['quote'] in e['quote'] for e in row['selected_evidence']):
-                raise ValueError('cycle_review_unselected_basis')
+                reject('cycle_review_unselected_basis', basis_index=basis_index, source_number=ref['n'])
         result[row['id']] = {**copy.deepcopy(check), 'verdict': verdict, 'provider_verdict': check['verdict']}
     return result

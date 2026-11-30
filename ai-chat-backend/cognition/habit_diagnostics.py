@@ -58,6 +58,14 @@ def public_fields(state):
         if review.get('budget') is not None:
             diagnostics['review']['budget'] = {key: review['budget'][key] for key in (
                 'limit_cny', 'known_usage_estimate_cny', 'unknown_attempts', 'unknown_reserve_cny', 'basis')}
+    once = [d for d in state.get('habit_review_decisions', []) if d.get('contract') == 'habit-once-v1']
+    if once:
+        outcomes = Counter(r['result'] for d in once for r in d.get('candidate_results', []))
+        diagnostics['candidate_results'] = {k: outcomes[k] for k in ('supported', 'insufficient', 'contradicted')}
+        diagnostics['candidate_results']['execution_errors'] = sum(len(d.get('execution_errors', [])) for d in once)
+    elif saved.get('candidate_results'):
+        diagnostics['candidate_results'] = {k: saved['candidate_results'].get(k, 0)
+            for k in ('supported', 'insufficient', 'contradicted', 'execution_errors')}
     from .habit_claim_dispositions import summary as disposition_summary
     disposition = disposition_summary(state.get('habit_review_decisions', []))
     if disposition:

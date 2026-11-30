@@ -13,10 +13,24 @@ def unchanged_view(data, current_sources):
             unchanged.add(old['n'])
 
     def available(item):
+        if item.get('theme_bindings'):
+            from .theme_units import available as theme_available
+            return theme_available(item['theme_bindings'], current_sources)
         refs = item.get('references')
         return bool(refs) and all(n in unchanged for n in refs)
 
-    identities = [item for item in data['identities'] if available(item)]
+    identities = []
+    for item in data['identities']:
+        if 'name_bindings' in item:
+            from .theme_units import available as theme_available
+            from .books import SUBJECTS
+            names = {n for n, bindings in item['name_bindings'].items() if any(
+                theme_available([binding], current_sources) for binding in bindings)}
+            identities.append({**item, 'name': item['name'] if item['name'] in names else SUBJECTS[item['subject_id']],
+                'aliases': [n for n in item['aliases'] if n in names],
+                'reading_aliases': [n for n in item.get('reading_aliases', []) if n in names]})
+        elif available(item):
+            identities.append(item)
     capsules = [{**capsule, 'points': [p for p in capsule['points'] if available(p)]}
                 for capsule in data['capsules']]
     point_count = sum(len(c['points']) for c in capsules)

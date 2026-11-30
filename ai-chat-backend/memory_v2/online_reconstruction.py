@@ -6,7 +6,7 @@ from .scene_digest_store import cache_path
 from .scene_regrouping import needs_regroup
 
 
-def reconstruction_recovery_dates(source, settled_dates, receipts, *, cutoff):
+def reconstruction_recovery_dates(source, settled_dates, receipts, *, cutoff, memory_db_path=None):
     start = scene_start_date()
     if not start:
         return set(), set()
@@ -16,6 +16,9 @@ def reconstruction_recovery_dates(source, settled_dates, receipts, *, cutoff):
     pending = set()
     completed = set()
     for day in settled_dates:
+        from .formal_box_policy import for_day
+        if for_day(day, memory_db_path=memory_db_path):
+            continue
         receipt = receipts.get(day, {})
         interrupted = receipt.get('status') == 'attempting'
         failed = (receipt.get('status') == 'error' and

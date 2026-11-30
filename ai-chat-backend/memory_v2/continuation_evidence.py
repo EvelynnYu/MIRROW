@@ -19,7 +19,13 @@ def manifest(connection, events):
             if row is None:
                 raise ValueError('continuation_source_manifest_missing')
             sources.append({**asdict(ref), 'content_digest': row[0]})
-        result.append({'event_ref': event.ref, 'sources': sources})
+        entry = {'event_ref': event.ref, 'sources': sources}
+        row = connection.execute('SELECT attributes_json FROM events WHERE id=?', (event.event_id,)).fetchone()
+        attributes = json.loads(row[0]) if row else {}
+        if attributes.get('source_parts_version'):
+            entry.update(source_parts_version=attributes['source_parts_version'],
+                         owned_source_parts=attributes['owned_source_parts'])
+        result.append(entry)
     return tuple(result)
 
 
@@ -44,14 +50,34 @@ class SourceBoundContinuationModel:
         if len(messages) != len(hashes) or any(digest_text(m.content) != hashes[m.message_id] for m in messages):
             raise ValueError('continuation_source_body_changed')
         numbered = {m.message_id: 's' + str(i) for i, m in enumerate(messages)}
+        by_id = {m.message_id: m for m in messages}
+        event_evidence = []
+        for entry in entries:
+            item = {'event_ref': entry['event_ref'], 'sources': [
+                {'ref': numbered[r['message_id']], 'span_start': r['span_start'], 'span_end': r['span_end']}
+                for r in entry['sources']]}
+            if entry.get('source_parts_version'):
+                from .formal_box_parts import VERSION, locations
+                if entry['source_parts_version'] != VERSION:
+                    raise ValueError('continuation_owned_parts_version')
+                owned, allowed = [], {r['message_id'] for r in entry['sources']}
+                for part in entry['owned_source_parts']:
+                    mid = part['source_message_id']
+                    if mid not in allowed:
+                        raise ValueError('continuation_owned_parts_source')
+                    original = locations('s', by_id[mid].content).get(f's:p{part["source_part"]}')
+                    if original is None or any(part[k] != original[k] for k in original):
+                        raise ValueError('continuation_owned_parts_changed')
+                    owned.append({'ref': numbered[mid], 'span_start': part['span_start'], 'span_end': part['span_end'],
+                                  'text': by_id[mid].content[part['span_start']:part['span_end']]})
+                item['owned_parts'] = owned
+            event_evidence.append(item)
         return {
             'sources': [{'ref': numbered[m.message_id], 'time': m.timestamp, 'active_date': m.active_date,
                          'role': m.role, 'source_kind': m.source_kind, 'event_type': m.event_type,
                          'text': m.content, 'recorded_music': copy.deepcopy(list(m.recorded_music))}
                         for m in messages],
-            'event_evidence': [{'event_ref': e['event_ref'], 'sources': [
-                {'ref': numbered[r['message_id']], 'span_start': r['span_start'], 'span_end': r['span_end']}
-                for r in e['sources']]} for e in entries],
+            'event_evidence': event_evidence,
         }
 
     def prepare(self, kwargs):

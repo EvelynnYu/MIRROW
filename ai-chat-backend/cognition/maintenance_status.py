@@ -10,7 +10,7 @@ def current_lanes(state):
     result['retired_lanes'] = {'wander': lanes['wander']}
     result['lanes'] = {k: v for k, v in lanes.items() if k != 'wander'}
     result['lane_errors'] = {k: v for k, v in state.get('lane_errors', {}).items() if k != 'wander'}
-    current_names = ('world', 'self', 'interest', 'other') if 'self' in lanes or 'other' in lanes else ('world', 'subjective')
+    current_names = ('world', 'self', 'other', 'theory') if 'self' in lanes or 'other' in lanes else ('world', 'subjective', 'theory')
     if state.get('status') == 'error' and lanes['wander'] == 'error' and all(
         lanes.get(name) in {'completed', 'completed_with_rejections', 'no_evidence', 'not_triggered'}
         for name in current_names

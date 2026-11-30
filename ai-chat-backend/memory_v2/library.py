@@ -18,10 +18,21 @@ from .source_validation import (
 
 
 def _documents(service, excluded):
+    from .recall_groups import joined_document
     blocked = set(excluded)
-    return tuple(doc for doc in service.index.load_documents()
-                 if doc.source_layer in {"event", "group"}
-                 and not blocked.intersection(doc.source_message_ids))
+    singles, threads = [], {}
+    for doc in service.index.load_documents():
+        if doc.source_layer not in {"event", "group"}:
+            continue
+        thread = doc.event_nodes[0].thread_id if doc.source_layer == 'event' and doc.event_nodes else ''
+        if thread:
+            threads.setdefault(thread, []).append(doc)
+        elif not blocked.intersection(doc.source_message_ids):
+            singles.append(doc)
+    for members in threads.values():
+        if not any(blocked.intersection(doc.source_message_ids) for doc in members):
+            singles.append(joined_document(members[0], members))
+    return tuple(singles)
 
 
 def _find(documents, memory_id):

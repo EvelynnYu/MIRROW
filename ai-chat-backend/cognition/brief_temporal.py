@@ -30,11 +30,12 @@ def validate(point, sources):
         raise BookError('近期简版需要书页已有的观察截至日期')
     if period == 'recent':
         from .other_facets import split
-        from .other_temporal import time_receipt
+        from .other_temporal import time_receipt, temporal_blocks
         sections = []
         for source in sources:
             overview, facets = split(source['body'])
-            sections.extend([overview, *(text for _, text in facets)])
+            sections.extend(block for text in [overview, *(text for _, text in facets)]
+                            for block in temporal_blocks(text))
         receipts = [receipt for text in sections if (receipt := time_receipt(text))
                     and receipt['as_of'] == dates['as_of']]
         recent = [receipt for receipt in receipts if receipt['period'] == 'recent']

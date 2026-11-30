@@ -19,6 +19,8 @@ from .models import SourceRef
 
 
 DAY_SETTLEMENT_VERSION = "completed-active-day-settlement-v10"
+BOX_DAY_SETTLEMENT_VERSION = "completed-active-day-boxes-v11"
+BOX_DAY_SETTLEMENT_START_DATE = "2026-11-30"
 DAY_SETTLEMENT_SCHEMA_NAME = "memory_v2_completed_active_day_settlement"
 MIN_CONTINUATION_CONFIDENCE = 0.84
 # The known max-day fixture (2026-09-10) produces 64 source-backed events.
@@ -30,7 +32,10 @@ MAX_REPRESENTATIVE_EVENTS_PER_THREAD = 3
 MAX_CONTINUATION_CANDIDATES = 24
 MAX_DAY_COMPACT_ITEMS = 16
 TARGET_DAY_COMPACT_EVENT_REFS = 12
-MAX_DAY_COMPACT_SUMMARY_CHARS = 1400
+MAX_FORMAL_DAY_EVENTS = MAX_DAY_COMPACT_ITEMS * TARGET_DAY_COMPACT_EVENT_REFS
+# Keep the model's request schema stable so saved returns remain reusable.
+REQUEST_DAY_COMPACT_SUMMARY_CHARS = 1400
+MAX_DAY_COMPACT_SUMMARY_CHARS = 2 * REQUEST_DAY_COMPACT_SUMMARY_CHARS
 MAX_THREAD_JUDGMENTS = 24
 
 _REF_PATTERN = re.compile(r"^[a-z][a-z0-9_]{0,63}$")
@@ -55,6 +60,16 @@ _OUTCOME_REASONS = {
     },
 }
 _ALL_REASON_CODES = frozenset().union(*_OUTCOME_REASONS.values())
+
+
+def uses_box_day_settlement(active_date: str) -> bool:
+    """Formal boxes already are the daily factual record after this boundary."""
+
+    return str(active_date) >= BOX_DAY_SETTLEMENT_START_DATE
+
+
+def settlement_version_for_active_date(active_date: str) -> str:
+    return BOX_DAY_SETTLEMENT_VERSION if uses_box_day_settlement(active_date) else DAY_SETTLEMENT_VERSION
 
 
 class DaySettlementContractError(ValueError):
@@ -96,6 +111,7 @@ class SettlementEvent:
     source_scope_ids: Sequence[str] = field(default_factory=tuple)
     recurrence_label: str = ""
     state_changes: Sequence[dict] = field(default_factory=tuple)
+    summary_contract: str = ""
 
 
 @dataclass(frozen=True)
@@ -145,6 +161,7 @@ class DaySettlementPlan:
     )
     settlement_version: str = DAY_SETTLEMENT_VERSION
     prior_events: Sequence[SettlementEvent] = field(default_factory=tuple)
+    continuation_source_context: dict[str, str] = field(default_factory=dict)
 
     def safe_dict(self) -> dict[str, Any]:
         """Return content-free diagnostics suitable for ordinary logs."""
@@ -218,7 +235,8 @@ def _validate_event(event: SettlementEvent, *, label: str) -> None:
         raise DaySettlementContractError(f"{label} requires event, batch, and type identity")
     if not event.subject_id.strip() or not event.summary.strip():
         raise DaySettlementContractError(f"{label} requires subject and summary")
-    if len(event.summary) > 600:
+    from .formal_box_policy import VERSION as FORMAL_BOX_VERSION
+    if len(event.summary) > 600 and event.summary_contract != FORMAL_BOX_VERSION:
         raise DaySettlementContractError(f"{label} summary exceeds 600 characters")
     if event.source_scope_ids:
         raise DaySettlementContractError(f"{label} has invalid source scopes")
@@ -237,8 +255,22 @@ def _validate_event(event: SettlementEvent, *, label: str) -> None:
         seen_sources.add(key)
 
 
+def day_event_limit(events: Sequence[SettlementEvent]) -> int:
+    """Preserve legacy schemas; a selective compact does not cap formal inputs.
+
+    The 16 compact items and 12-ref guidance bound a derived navigation view,
+    which may omit redundant events. They cannot limit the immutable archive
+    supplied to that view. Formal days keep every source-backed event.
+    """
+    if len(events) > MAX_DAY_EVENTS:
+        from .formal_box_policy import VERSION
+        if all(event.summary_contract == VERSION for event in events):
+            return max(MAX_FORMAL_DAY_EVENTS, len(events))
+    return MAX_DAY_EVENTS
+
+
 def validate_day_settlement_plan(plan: DaySettlementPlan) -> None:
-    """Validate a bounded, summary-only settlement input."""
+    """Validate bounded events and any source context used for nomination."""
 
     if not plan.source_namespace.strip() or not plan.settlement_version.strip():
         raise DaySettlementContractError("settlement namespace and version are required")
@@ -248,7 +280,7 @@ def validate_day_settlement_plan(plan: DaySettlementPlan) -> None:
         raise DaySettlementContractError("active_date must be an ISO date") from exc
     if not _DIGEST_PATTERN.fullmatch(plan.source_digest):
         raise DaySettlementContractError("source_digest must be a lowercase SHA-256")
-    if not 1 <= len(plan.day_events) <= MAX_DAY_EVENTS:
+    if not 1 <= len(plan.day_events) <= day_event_limit(plan.day_events):
         raise DaySettlementContractError("completed-day plan has an invalid event count")
     if len(plan.prior_threads) > MAX_PRIOR_THREADS:
         raise DaySettlementContractError("too many prior thread candidates")
@@ -351,6 +383,10 @@ def validate_day_settlement_plan(plan: DaySettlementPlan) -> None:
             raise DaySettlementContractError("continuation candidate edge is duplicated")
         seen_candidate_refs.add(candidate.ref)
         seen_candidate_edges.add(edge)
+    if (not isinstance(plan.continuation_source_context, dict)
+            or any(ref not in day_by_ref or not isinstance(text, str) or not text.strip()
+                   for ref, text in plan.continuation_source_context.items())):
+        raise DaySettlementContractError('invalid continuation source context')
 
 
 def _source_payload(source: SourceRef) -> dict[str, Any]:
@@ -384,6 +420,8 @@ def _event_payload(event: SettlementEvent) -> dict[str, Any]:
     # Unscoped legacy inputs keep their exact receipt digest.
     if event.state_changes:
         payload['state_changes'] = list(event.state_changes)
+    if event.summary_contract:
+        payload['summary_contract'] = event.summary_contract
     if event.source_scope_ids:
         payload["source_scope_ids"] = sorted(set(event.source_scope_ids))
     if event.recurrence_label:
@@ -392,7 +430,7 @@ def _event_payload(event: SettlementEvent) -> dict[str, Any]:
 
 
 def day_settlement_input_payload(plan: DaySettlementPlan) -> dict[str, Any]:
-    """Return the exact summary-and-anchor input; it never contains source bodies."""
+    """Return the exact events and source context, preserving legacy identities."""
 
     validate_day_settlement_plan(plan)
     payload = {
@@ -425,6 +463,8 @@ def day_settlement_input_payload(plan: DaySettlementPlan) -> dict[str, Any]:
     }
     if plan.prior_events:
         payload["prior_events"] = [_event_payload(event) for event in plan.prior_events]
+    if plan.continuation_source_context:
+        payload['continuation_source_context'] = dict(plan.continuation_source_context)
     return payload
 
 
@@ -446,7 +486,7 @@ def resolve_day_settlement_id(plan: DaySettlementPlan) -> str:
     return "day_settlement_" + hashlib.sha256(identity.encode("utf-8")).hexdigest()[:24]
 
 
-def day_settlement_response_schema(*, include_scenes=False) -> dict[str, Any]:
+def day_settlement_response_schema(*, include_scenes=False, day_events=()) -> dict[str, Any]:
     """Closed JSON schema for a future single completed-day model call."""
 
     compact_item = {
@@ -455,13 +495,13 @@ def day_settlement_response_schema(*, include_scenes=False) -> dict[str, Any]:
             "event_refs": {
                 "type": "array",
                 "minItems": 1,
-                "maxItems": MAX_DAY_EVENTS,
+                "maxItems": day_event_limit(day_events),
                 "items": {"type": "string"},
             },
             "summary": {
                 "type": "string",
                 "minLength": 1,
-                "maxLength": MAX_DAY_COMPACT_SUMMARY_CHARS,
+                "maxLength": REQUEST_DAY_COMPACT_SUMMARY_CHARS,
             },
         },
         "required": sorted(_COMPACT_FIELDS),

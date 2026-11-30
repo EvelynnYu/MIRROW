@@ -92,8 +92,6 @@ def pack_pending_rows(rows):
     """Pack only unissued rows. Frozen requests are restored in their own order."""
     selected, threads, day_ids, prior_ids = [], {}, set(), set()
     for row in rows:
-        if len(selected) >= MAX_CONTINUATION_CANDIDATES:
-            break
         context = tuple(json.loads(row['context_event_ids_json']))
         thread_id = row['prior_thread_id'] or ''
         proposed_day = day_ids | {row['to_event_id']}
@@ -117,5 +115,7 @@ def pack_pending_rows(rows):
         if thread_id:
             threads[thread_id] = (row['from_event_id'], merged)
         selected.append(row)
+        if len(selected) == MAX_CONTINUATION_CANDIDATES:
+            break
         day_ids, prior_ids = proposed_day, proposed_prior
     return selected

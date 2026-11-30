@@ -17,6 +17,9 @@ def identity(plan):
         'repair_id': plan.repair_id,
         'authority_digest': plan.authority_digest,
         'baseline_digest': plan.baseline_digest,
+        'retained_batch_ids': list(plan.retained_batch_ids),
+        'retained_event_ids': list(plan.retained_event_ids),
+        'effective_batch_ids': list(plan.effective_batch_ids),
         'batches': [{
             'id': MemoryV2Store.resolve_batch_id(item.batch),
             'digest': item.batch.source_digest,

@@ -490,6 +490,7 @@ def _parse_encoding_with_safe_narrowing(raw_content, shard_plan, messages):
         if not missing_aspects_only and str(exc) not in {
             "aspect source refs must be members of the episode sources",
             "contemporaneous reports require reported_at precision",
+            "behavior_evidence_speaker",
         }:
             raise
         return parse_encoding_output(
@@ -498,6 +499,7 @@ def _parse_encoding_with_safe_narrowing(raw_content, shard_plan, messages):
             messages,
             allow_conservative_aspect_projection=True,
             allow_conservative_time_projection=True,
+            allow_conservative_behavior_projection=True,
         )
 
 
@@ -575,6 +577,12 @@ async def _encode_plan(
     max_requests: int = 1,
     preceding_context: dict[str, Any] | None = None,
 ) -> tuple[dict[str, Any], Any | None]:
+    from .source_materials import freeze_plan
+    freeze_plan(source, plan)
+    from .formal_box_policy import is_version
+    if is_version(plan.batch.prompt_version):
+        from .formal_box_calls import encode_draft
+        return await encode_draft(source, plan, base, preceding_context=preceding_context)
     shard_reports: list[dict[str, Any]] = []
 
     async def encode_shard(shard_plan, messages):
@@ -588,6 +596,8 @@ async def _encode_plan(
         schema = order_schema(schema, shard_plan.batch.prompt_version)
         from .source_updates import schema_for
         schema = schema_for(schema, shard_plan.batch.prompt_version, messages)
+        from .behavior_evidence import schema_for as behavior_schema
+        schema = behavior_schema(schema, shard_plan.batch.prompt_version, messages)
         from .source_notes import enabled as notes_enabled
         if '+scene-digest-v1' in shard_plan.batch.prompt_version and not notes_enabled(shard_plan.batch.prompt_version):
             from .scene_communication import extend_schema, GUIDANCE
@@ -652,7 +662,7 @@ async def _encode_plan(
                 report["status"] = "contract_error"
                 report["error"] = str(exc)
                 actor_error_codes = {
-                    "Human events require at least one Human source row": "human_actor_evidence_missing",
+                    "human events require at least one human source row": "human_actor_evidence_missing",
                     "AI events require at least one AI action source row": "k_actor_evidence_missing",
                 }
                 report["error_code"] = actor_error_codes.get(str(exc), "encoding_contract_rejected")
@@ -710,7 +720,7 @@ async def _encode_plan(
                             'otherwise retain unresolved time with unknown precision and empty time fields '
                             'when no verbatim expression is supported. Preserve each sourced occurrence.'
                         )
-                    if str(exc) == "Human events require at least one Human source row":
+                    if str(exc) == "human events require at least one human source row":
                         prompt[0]["content"] += (
                             " Inspect every episode independently: primary_subject_id=human "
                             "requires a cited source listed as eligible for human above, in that "
@@ -725,7 +735,7 @@ async def _encode_plan(
                             "requires a cited AI or N row, or a typed E event that directly "
                             "records AI's action, in that same episode. An ambient E, a G "
                             "summary, or a U row alone does not establish AI's own act. "
-                            "If a cited U row directly reports Human's occurrence, use "
+                            "If a cited U row directly reports human's occurrence, use "
                             "human as primary subject; otherwise classify unsupported "
                             "rows as non-event instead of inferring AI's act."
                         )
@@ -915,6 +925,8 @@ async def _resolve_encoding_quality(
     repair_schema = order_schema(repair_schema, plan.batch.prompt_version)
     from .source_updates import schema_for
     repair_schema = schema_for(repair_schema, plan.batch.prompt_version, messages)
+    from .behavior_evidence import schema_for as behavior_schema
+    repair_schema = behavior_schema(repair_schema, plan.batch.prompt_version)
     from .source_notes import enabled as notes_enabled
     repair_provider = await _call_flash_once(
         repair_prompt,

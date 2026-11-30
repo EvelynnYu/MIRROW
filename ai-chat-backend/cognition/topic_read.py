@@ -1,4 +1,4 @@
-"""Read existing book themes through the bookshelf, without a second index."""
+"""Read existing understanding themes for deliberate recollection, without a second index."""
 from . import books, topics
 
 

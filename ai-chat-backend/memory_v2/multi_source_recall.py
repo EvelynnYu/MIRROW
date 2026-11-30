@@ -72,7 +72,7 @@ _PERIOD_QUERY_RE = re.compile(
 def _explicit_other_subject_ids(query: RecallQuery) -> set[str]:
     """Return other-book subjects explicitly named by the retrieval query.
 
-    Human is the fixed interlocutor and is always in scope.  Other people are
+    human is the fixed interlocutor and is always in scope.  Other people are
     admitted only by a registered name or alias in the current query envelope;
     recalled event text must never widen this set.
     """
@@ -269,7 +269,7 @@ class MultiSourceRecallIndex(EventRecallIndex):
         source_weights: dict[str, float] | None = None,
         candidate_selector: RecallCandidateSelector | None = None,
         candidate_limit_per_layer: int = 120,
-        max_summary_hits: int = 10,
+        max_summary_hits: int = 20,
         max_conversation_hits: int = 2,
         max_cognition_hits: int = 3,
     ):
@@ -279,8 +279,8 @@ class MultiSourceRecallIndex(EventRecallIndex):
         self.indexes = tuple(indexes)
         if candidate_limit_per_layer < 30:
             raise ValueError("candidate_limit_per_layer must be at least 30")
-        if not 1 <= max_summary_hits <= 10:
-            raise ValueError("max_summary_hits must be within 1..10")
+        if not 1 <= max_summary_hits <= 20:
+            raise ValueError("max_summary_hits must be within 1..20")
         if not 1 <= max_conversation_hits <= 10:
             raise ValueError("max_conversation_hits must be within 1..10")
         if not 1 <= max_cognition_hits <= 5:
@@ -358,6 +358,7 @@ class MultiSourceRecallIndex(EventRecallIndex):
             raise ValueError("recall result limit must be positive")
         expanded_limit = max(30, limit * 6)
         documents = self._load_documents()
+        all_documents = documents
         by_layer = self._documents_by_layer_cache or {}
         candidate_count = sum(len(documents) for documents in by_layer.values())
         evaluated_count = 0
@@ -381,11 +382,15 @@ class MultiSourceRecallIndex(EventRecallIndex):
                 ),
             )
             ranked_documents: Sequence[RecallDocument] = documents
-            if self.candidate_selector is not None:
+            scoped = bool(layer_query.date_from or layer_query.date_to)
+            if scoped:
+                ranked_documents = tuple(doc for doc in documents if self._matches_filters(doc, layer_query))
+            candidate_limit = max(self.candidate_limit_per_layer, expanded_limit * 4)
+            if self.candidate_selector is not None and (not scoped or len(ranked_documents) > candidate_limit):
                 ranked_documents = self.candidate_selector.select(
-                    documents,
+                    ranked_documents,
                     layer_query,
-                    limit=max(self.candidate_limit_per_layer, expanded_limit * 4),
+                    limit=candidate_limit,
                 )
             evaluated_count += len(ranked_documents)
             evaluated_counts_by_layer[layer] = len(ranked_documents)
@@ -479,6 +484,14 @@ class MultiSourceRecallIndex(EventRecallIndex):
         )
         eligible_summary_hits: list = []
         pre_eliminated: dict[tuple[str, str], str] = {}
+        # One unresolved referent warrants one best supporting episode.
+        # Other boxes can still enter on the current message's own evidence.
+        best_antecedent = max((hit for hit in summary_hits
+                               if hit.contextual_reason == 'dated_dialogue_reference'),
+                              key=lambda hit: (hit.semantic_score, hit.context_score), default=None)
+        time_matched = any(hit.contextual_reason == 'dated_time_of_day' for hit in summary_hits)
+        from .recall_occurrence import conflicting_occurrences
+        other_occurrences = conflicting_occurrences(query.text, summary_hits) if query.automatic else set()
         has_current_history = any(
             hit.document.source_layer in {"event", "period", "group", "conversation"}
             for hit in considered_hits
@@ -487,10 +500,23 @@ class MultiSourceRecallIndex(EventRecallIndex):
             layer = hit.document.source_layer
             source_ids = set(hit.document.source_message_ids)
             identity = (layer, hit.document.document_id)
-            if query.automatic:
+            if (time_matched and layer == 'event' and hit.semantic_score is not None
+                    and hit.semantic_score < .40 and not hit.direct_match and not hit.contextual_reason):
+                pre_eliminated[identity] = 'time_matched_episode_preferred'
+                continue
+            if hit.contextual_reason == 'dated_dialogue_reference' and hit is not best_antecedent:
                 from .recall_admission import has_recall_support
-                if not has_recall_support(hit):
-                    pre_eliminated[identity] = 'insufficient_query_support'
+                if not has_recall_support(replace(hit, contextual_reason='')):
+                    pre_eliminated[identity] = 'better_dialogue_reference'
+                    continue
+            if hit.document.document_id in other_occurrences:
+                pre_eliminated[identity] = 'different_numbered_occurrence'
+                continue
+            if query.automatic:
+                from .recall_admission import recall_support_reason
+                level, reason = recall_support_reason(hit)
+                if level == 'none':
+                    pre_eliminated[identity] = reason
                     continue
             if layer == "legacy" and has_current_history:
                 pre_eliminated[identity] = "current_source_preferred_over_legacy"
@@ -508,6 +534,10 @@ class MultiSourceRecallIndex(EventRecallIndex):
             if layer in {"event", "period", "group"}:
                 duplicate = False
                 for previous_layer, previous in episodic_source_sets:
+                    # Separate event nodes can own different parts of one raw
+                    # utterance. Shared raw parents are not duplicate events.
+                    if layer == previous_layer == 'event':
+                        continue
                     intersection = len(source_ids.intersection(previous))
                     if not intersection:
                         continue
@@ -524,19 +554,12 @@ class MultiSourceRecallIndex(EventRecallIndex):
                     episodic_source_sets.append((layer, source_ids))
             eligible_summary_hits.append(hit)
 
-        from .recurrence import compact_candidates
-        compacted = compact_candidates(tuple(enumerate(eligible_summary_hits, 1)))
-        eligible_summary_hits = [hit for _, hit in compacted]
-        if query.automatic:
-            from .recall_admission import tentative_budget_rejections
-            rejected = tentative_budget_rejections(eligible_summary_hits)
-            pre_eliminated.update({identity: 'tentative_recall_budget' for identity in rejected})
-            eligible_summary_hits = [hit for hit in eligible_summary_hits
-                                     if (hit.document.source_layer, hit.document.document_id) not in rejected]
-        projected_by_identity = {(hit.document.source_layer, hit.document.document_id): hit
-                                 for hit in eligible_summary_hits}
-        represented = {member for hit in eligible_summary_hits
-                       for member in hit.document.recurrence_members[1:]}
+        from .recall_groups import group_hits
+        eligible_summary_hits = list(group_hits(eligible_summary_hits, all_documents, query))
+        decisions.extend(RecallDecision(hit, 'eliminated',
+            pre_eliminated[(hit.document.source_layer, hit.document.document_id)])
+            for hit in summary_hits
+            if (hit.document.source_layer, hit.document.document_id) in pre_eliminated)
 
         summary_cap = min(limit, self.max_summary_hits)
         episodic_hits = [
@@ -575,17 +598,14 @@ class MultiSourceRecallIndex(EventRecallIndex):
             if hit.document.source_layer == "cognition":
                 cognition_count += 1
 
-        for hit in summary_hits:
+        for hit in eligible_summary_hits:
             identity = (hit.document.source_layer, hit.document.document_id)
             if identity in chosen:
-                hit = projected_by_identity[identity]
                 selected.append(hit)
                 selected_summary_count += 1
                 decisions.append(RecallDecision(hit, "selected", "selected_top_k"))
                 continue
             reason = pre_eliminated.get(identity)
-            if reason is None and hit.document.source_layer == "event" and hit.document.document_id in represented:
-                reason = "represented_by_recurrence_family"
             if reason is None:
                 if (
                     hit.document.source_layer == "cognition"

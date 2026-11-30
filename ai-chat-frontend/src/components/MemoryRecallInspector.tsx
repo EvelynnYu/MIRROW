@@ -4,6 +4,7 @@ import { getApiBase } from '../config';
 import './MemoryRecallInspector.css';
 
 type RecallCandidate = {
+  detail_available?: boolean;
   rank: number;
   decision: 'selected' | 'eliminated' | string;
   reason: string;
@@ -25,6 +26,9 @@ type RecallCandidate = {
   fuzzy_score?: number;
   semantic_score?: number | null;
   matched_terms?: string[];
+  context_score?: number | null;
+  support_reason?: string;
+  recurrence?: { retrieved_document_count: number; member_document_ids: string[]; count_kind: string } | null;
 };
 
 type EvidenceMessage = {
@@ -41,6 +45,8 @@ type EvidenceMessage = {
 type RecallTrace = {
   trace_id: string;
   created_at: string;
+  finalized_at?: string;
+  candidate_details_deferred?: number;
   mode: string;
   status: string;
   reference_date: string;
@@ -79,6 +85,13 @@ const SOURCE_LABELS: Record<string, string> = {
   period: '时期视图',
 };
 
+const SUPPORT_LABELS: Record<string, string> = {
+  current_lexical: '当前问题的字面匹配',
+  current_semantic: '当前问题的语义匹配',
+  lexical_without_embeddings: '无语义向量时的字面匹配',
+  insufficient_query_support: '关联不足',
+};
+
 const REASON_LABELS: Record<string, string> = {
   selected_top_k: '进入本轮有界结果',
   selected_summary: '作为摘要进入预计投影',
@@ -97,6 +110,7 @@ const REASON_LABELS: Record<string, string> = {
 };
 
 const EVIDENCE_REASON_LABELS: Record<string, string> = {
+  detail_not_requested: '本轮未要求展开原文（不代表材料已足够回答）',
   no_hits: '没有命中',
   direct_summary_sufficient: '摘要直接命中，未展开原文',
   summary_sufficient: '已有相关摘要，原文保持按需',
@@ -155,6 +169,8 @@ export default function MemoryRecallInspector({
   const [note, setNote] = useState('');
   const [submitting, setSubmitting] = useState('');
   const [feedbackStatus, setFeedbackStatus] = useState('');
+  const [detailLoading, setDetailLoading] = useState<number | null>(null);
+  const [detailError, setDetailError] = useState('');
 
   useEffect(() => {
     const controller = new AbortController();
@@ -213,10 +229,31 @@ export default function MemoryRecallInspector({
     }
   };
 
+  const loadCandidateDetail = async (rank: number) => {
+    if (!trace || detailLoading !== null) return;
+    const traceId = trace.trace_id;
+    setDetailLoading(rank);
+    setDetailError('');
+    try {
+      const response = await fetch(`${getApiBase()}/api/memory-v2/traces/${encodeURIComponent(traceId)}/candidates/${rank}`);
+      const body = await response.json().catch(() => ({}));
+      if (!response.ok || !body.candidate) throw new Error(body.detail || '读取候选明细失败');
+      setTrace(previous => previous?.trace_id === traceId ? {
+        ...previous,
+        candidates: previous.candidates.map(candidate => candidate.rank === rank ? body.candidate : candidate),
+      } : previous);
+    } catch (fetchError) {
+      setDetailError(fetchError instanceof Error ? fetchError.message : '读取候选明细失败');
+    } finally {
+      setDetailLoading(null);
+    }
+  };
+
   const groups = trace?.evidence?.groups || [];
   const latestFeedback = trace?.feedback?.length ? trace.feedback[trace.feedback.length - 1] : null;
   const activeSearches = trace?.active_searches || [];
   const queryEnvelope = trace?.routing?.query_envelope as Record<string, unknown> | undefined;
+  const appliedFilters = trace?.routing?.applied_filters as Record<string, unknown> | undefined;
 
   return createPortal(
     <div className="memory-recall-backdrop" role="presentation" onMouseDown={onClose}>
@@ -250,9 +287,10 @@ export default function MemoryRecallInspector({
               <div className="memory-recall-routing">
                 <span>路由：{trace.routing?.needs_history ? '需要历史' : '未判定需要历史'}</span>
                 <span>{trace.routing?.needs_source_detail ? '需要原文细节' : '摘要优先'}</span>
-                <span>排序 {String(trace.routing?.sort_mode || '—')}</span>
-                {Boolean(trace.routing?.date_from || trace.routing?.date_to) && <span>日期 {String(trace.routing?.date_from || '…')} → {String(trace.routing?.date_to || '…')}</span>}
-                {Boolean(queryEnvelope?.used_recent_context) && <span>指代补全：读取近期普通对话 {String(queryEnvelope?.recent_message_count || 0)} 条</span>}
+                <span>排序 {String(appliedFilters?.sort_mode || trace.routing?.sort_mode || '—')}</span>
+                {Boolean(trace.routing?.date_from || trace.routing?.date_to) && <span>日期线索 {String(trace.routing?.date_from || '…')} → {String(trace.routing?.date_to || '…')}{trace.routing?.inferred_time_is_filter === false ? '（未自动作为筛选）' : ''}</span>}
+                {Boolean(appliedFilters) && <span>实际日期筛选 {String(appliedFilters?.date_from || '不限')} → {String(appliedFilters?.date_to || '不限')}</span>}
+                {Boolean(queryEnvelope?.used_recent_context) && <span>候选上下文：读取近期普通对话 {String(queryEnvelope?.recent_message_count || 0)} 条</span>}
                 <span>planner 未启用</span>
               </div>
               {Boolean(trace.metrics?.candidate_counts_by_layer) && (
@@ -264,6 +302,10 @@ export default function MemoryRecallInspector({
               )}
 
               <div className="memory-recall-candidates">
+                {Boolean(trace.candidate_details_deferred) && <p>
+                  本次 {trace.candidate_details_deferred} 条淘汰候选的完整正文分开保存，可按需展开。选中结果保持完整。
+                </p>}
+                {detailError && <p role="status">{detailError}</p>}
                 {trace.candidates.length === 0 && <div className="memory-recall-empty">本轮没有检索到候选。</div>}
                 {trace.candidates.map(candidate => (
                   <details className={`memory-recall-candidate ${candidate.decision}`} key={`${candidate.source_layer}:${candidate.document_id}`} open={candidate.decision === 'selected'}>
@@ -275,12 +317,18 @@ export default function MemoryRecallInspector({
                     </summary>
                     <div className="memory-recall-candidate-body">
                       <p>{summaryFor(candidate)}</p>
+                      {candidate.detail_available && <button type="button" disabled={detailLoading !== null}
+                        onClick={() => void loadCandidateDetail(candidate.rank)}>
+                        {detailLoading === candidate.rank ? '正在读取…' : '读取完整候选明细'}
+                      </button>}
                       <dl>
                         <div><dt>原因</dt><dd>{REASON_LABELS[candidate.reason] || candidate.reason}</dd></div>
                         <div><dt>进入位置</dt><dd>摘要 {candidate.summary_selected ? '是' : '否'} · 原文证据 {candidate.evidence_selected ? '是' : '否'}</dd></div>
                         <div><dt>日期</dt><dd>{candidate.date_from || '未标注'}{candidate.date_to && candidate.date_to !== candidate.date_from ? ` → ${candidate.date_to}` : ''}</dd></div>
                         <div><dt>评分</dt><dd>词法 {score(candidate.lexical_score)} · 模糊 {score(candidate.fuzzy_score)} · 语义 {score(candidate.semantic_score)}</dd></div>
-                        <div><dt>命中词</dt><dd>{candidate.matched_terms?.join('、') || '无显式词项'}</dd></div>
+                        <div><dt>字面重叠</dt><dd>{candidate.matched_terms?.join('、') || '无显式词项'}（仅为文字交集）</dd></div>
+                        <div><dt>准入依据</dt><dd>{candidate.support_reason ? (SUPPORT_LABELS[candidate.support_reason] || candidate.support_reason) : '旧记录未保存'}{candidate.context_score != null ? ` · 语境分 ${score(candidate.context_score)}` : ''}</dd></div>
+                        {candidate.recurrence && <div><dt>同类分组</dt><dd>本次检索 {candidate.recurrence.retrieved_document_count} 份记录，不是行为次数<details><summary>查看分组成员</summary><code>{candidate.recurrence.member_document_ids.join('、')}</code></details></dd></div>}
                         <div><dt>原文来源</dt><dd>{candidate.source_message_ids?.length ? `${candidate.source_message_ids.length + (candidate.omitted_source_message_id_count || 0)} 条可追溯消息` : '没有原始消息锚点'}</dd></div>
                         {Boolean(candidate.source_message_ids?.length) && (
                           <div><dt>技术定位</dt><dd><details className="memory-source-ids"><summary>查看消息 ID</summary><code>{candidate.source_message_ids?.join('、')}{candidate.omitted_source_message_id_count ? `（另有 ${candidate.omitted_source_message_id_count} 个未在诊断卡复制）` : ''}</code></details></dd></div>
@@ -330,7 +378,7 @@ export default function MemoryRecallInspector({
                 <code>Context Builder snapshot</code>
               </div>
               {trace.actual_sections.length === 0 ? (
-                <div className="memory-recall-empty">本轮没有实际注入记忆材料。</div>
+                <div className="memory-recall-empty">{trace.finalized_at ? '本轮没有注入记忆材料。' : '这次记录尚未保存最终注入快照。'}</div>
               ) : trace.actual_sections.map(section => (
                 <details className="memory-actual-section" key={section.name} open>
                   <summary><span>{section.name}</span><small>{section.chars} 字符 · 约 {section.tokens} tokens</small></summary>

@@ -1,5 +1,6 @@
 """Private GET-only diagnostics: no inference or mutation on inspection."""
 from datetime import date
+from typing import Literal
 
 from fastapi import APIRouter, HTTPException, Query, Request, Response
 from context_inspection import require_private_inspection
@@ -13,13 +14,16 @@ router = APIRouter(prefix="/api/habit-radar", tags=["habit-radar-shadow"])
 
 
 @router.get("/frequency")
-def get_frequency(request: Request, response: Response):
+def get_frequency(request: Request, response: Response, source_scope: Literal['radar', 'formal_boxes'] = 'radar'):
     require_private_inspection(request)
     response.headers["Cache-Control"] = "no-store"
     try:
         from memory_v2.day_projection import _configured_paths
         from .frequency import project_signals
         source = ConversationSource(runtime.AUTHORITY_PATH, canonical_sessions_only=True)
+        if source_scope == 'formal_boxes':
+            from .frequency import project_formal_behaviors
+            return project_formal_behaviors(source, _configured_paths())
         store = ShadowStore(runtime.DB_PATH)
         signals = tuple(signal for row in store.days()[:30] for signal in store.signals_for(row["active_date"]))
         return project_signals(signals, source, _configured_paths())

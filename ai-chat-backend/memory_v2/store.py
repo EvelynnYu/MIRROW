@@ -35,7 +35,7 @@ from .periods import (
     PeriodSummaryItemDraft,
     period_input_digest,
 )
-from .schema import DDL, SCHEMA_VERSION
+from .schema import COMPACT_COUNT_CHECK, DDL, SCHEMA_VERSION
 from .continuation_inventory import (
     validate_inventory, persist_inventory, read_inventory, inventory_payload, receipt_sources_current,
     inventory_counts,
@@ -113,6 +113,7 @@ class MemoryV2Store:
         return connection
 
     def initialise(self) -> None:
+        Path(self.db_path).parent.mkdir(parents=True, exist_ok=True)
         now = _now_iso()
         connection = self._connect()
         try:
@@ -136,13 +137,20 @@ class MemoryV2Store:
                     10,
                     11,
                     12,
+                    13,
+                    14,
+                    15,
                     SCHEMA_VERSION,
                 }:
                     raise RuntimeError(
                         f"unsupported Memory V2 schema: {row['schema_version']} "
                         f"(expected 4 through {SCHEMA_VERSION})"
                     )
+            if row is not None:
+                self._migrate_day_settlement_compact_check(connection)
             connection.executescript("BEGIN IMMEDIATE;\n" + DDL)
+            if 'raw_digest' not in {r['name'] for r in connection.execute('PRAGMA table_info(encoding_batch_sources)')}:
+                connection.execute("ALTER TABLE encoding_batch_sources ADD COLUMN raw_digest TEXT NOT NULL DEFAULT ''")
             if row is None:
                 connection.execute(
                     "INSERT INTO memory_schema "
@@ -162,6 +170,47 @@ class MemoryV2Store:
             raise
         finally:
             connection.close()
+
+    @staticmethod
+    def _migrate_day_settlement_compact_check(connection) -> None:
+        """Relax the old CHECK while preserving every child table and receipt identity."""
+        old_checks = ("CHECK (compact_item_count > 0)",
+                      "CHECK (compact_item_count >= 0 AND (compact_item_count > 0 OR "
+                      "settlement_version = 'completed-active-day-boxes-v11'))")
+        sql = "SELECT sql FROM sqlite_master WHERE type='table' AND name='day_settlements'"
+        existing = connection.execute(sql).fetchone()
+        if not existing or not any(check in existing["sql"] for check in old_checks):
+            return
+        connection.execute("PRAGMA foreign_keys=OFF")
+        connection.execute("PRAGMA legacy_alter_table=ON")
+        try:
+            connection.execute("BEGIN IMMEDIATE")
+            row = connection.execute(sql).fetchone()
+            old_check = next((check for check in old_checks if check in row["sql"]), None)
+            if old_check:
+                objects = list(connection.execute("SELECT sql FROM sqlite_master WHERE tbl_name='day_settlements' "
+                                                  "AND type IN ('index','trigger') AND sql IS NOT NULL"))
+                # Create the replacement before dropping the parent. Child FKs, views and external
+                # triggers keep their original target name throughout this transaction.
+                definition = row["sql"][row["sql"].index("("):].replace(old_check, COMPACT_COUNT_CHECK, 1)
+                connection.execute("CREATE TABLE day_settlements_v16 " + definition)
+                cols = [r["name"] for r in connection.execute("PRAGMA table_info(day_settlements)")]
+                names = ",".join('"' + col.replace('"', '""') + '"' for col in cols)
+                connection.execute(f"INSERT INTO day_settlements_v16(rowid,{names}) "
+                                   f"SELECT rowid,{names} FROM day_settlements")
+                connection.execute("DROP TABLE day_settlements")
+                connection.execute("ALTER TABLE day_settlements_v16 RENAME TO day_settlements")
+                for obj in objects:
+                    connection.execute(obj["sql"])
+                if connection.execute("PRAGMA foreign_key_check").fetchone():
+                    raise RuntimeError("day settlement migration foreign key check failed")
+            connection.commit()
+        except Exception:
+            connection.rollback()
+            raise
+        finally:
+            connection.execute("PRAGMA legacy_alter_table=OFF")
+            connection.execute("PRAGMA foreign_keys=ON")
 
     @staticmethod
     def resolve_batch_id(batch: EncodingBatch) -> str:
@@ -1478,6 +1527,9 @@ class MemoryV2Store:
             ).fetchone()
             if row is None or row["status"] != "completed":
                 return None
+            from .uncited_source_revision import load_reviews, reviewed_batch, reviewed_source
+            reviews = load_reviews(connection, batch_id=batch_id) if row["source_digest"] != batch.source_digest else {}
+            row = reviewed_batch(row, reviews)
             expected_batch = {
                 "source_namespace": batch.source_namespace,
                 "session_id": batch.session_id,
@@ -1511,12 +1563,15 @@ class MemoryV2Store:
                     "source_kind": source.source_kind,
                     "source_event_type": source.source_event_type,
                     "content_digest": source.content_digest,
+                    "raw_digest": source.raw_digest,
                     "source_order": index,
                 }
                 for index, source in enumerate(batch_sources)
             ]
+            if reviews:
+                stored_sources = [reviewed_source(stored, reviews) for stored in stored_sources]
             if len(stored_sources) != len(expected_sources) or any(
-                {key: stored[key] for key in expected} != expected
+                {key: dict(stored).get(key, '') for key in expected} != expected
                 for stored, expected in zip(stored_sources, expected_sources)
             ):
                 raise ImmutableConflictError(
@@ -2128,11 +2183,13 @@ class MemoryV2Store:
         from .continuation_replan import persist_replan
         return self._continuation_transaction(lambda connection: persist_replan(connection, settlement_id, assembly, _now_iso()))
 
-    def list_continuation_replan_dates(self, *, source_namespace, before_active_date):
+    def list_continuation_replan_dates(self, *, source_namespace, before_active_date, target_active_dates=None,
+                                       routine_only=False):
         from .continuation_replan import replan_dates
         connection = self._connect()
         try:
-            return replan_dates(connection, source_namespace, before_active_date)
+            return replan_dates(connection, source_namespace, before_active_date,
+                                target_active_dates=target_active_dates, routine_only=routine_only)
         finally:
             connection.close()
 
@@ -2176,19 +2233,19 @@ class MemoryV2Store:
         finally:
             connection.close()
 
-    def list_pending_continuation_dates(self, *, source_namespace, before_active_date, explicit_retry=False):
+    def list_pending_continuation_dates(self, *, source_namespace, before_active_date, explicit_retry=False, target_active_dates=None):
         from .continuation_page_store import pending_dates
         connection = self._connect()
         try:
-            return pending_dates(connection, source_namespace, before_active_date, explicit_retry)
+            return pending_dates(connection, source_namespace, before_active_date, explicit_retry, target_active_dates=target_active_dates)
         finally:
             connection.close()
 
-    def list_continuation_recovery_dates(self, *, source_namespace, before_active_date):
+    def list_continuation_recovery_dates(self, *, source_namespace, before_active_date, target_active_dates=None):
         from .continuation_page_store import recovery_dates
         connection = self._connect()
         try:
-            return recovery_dates(connection, source_namespace, before_active_date)
+            return recovery_dates(connection, source_namespace, before_active_date, target_active_dates=target_active_dates)
         finally:
             connection.close()
 
@@ -2249,6 +2306,10 @@ class MemoryV2Store:
 
         connection = self._connect()
         try:
+            from .day_settlement import DAY_SETTLEMENT_VERSION
+            if settlement_version == DAY_SETTLEMENT_VERSION:
+                from .repair_batches import current_settlement_version
+                settlement_version = current_settlement_version(connection, active_date, source_namespace)
             row = connection.execute(
                 "SELECT * FROM day_settlements WHERE source_namespace=? "
                 "AND active_date=? AND settlement_version=? AND prompt_version=?",
@@ -2273,6 +2334,10 @@ class MemoryV2Store:
     ) -> tuple[str, ...]:
         """Return content-free completed-day watermarks for one contract."""
 
+        from .day_settlement import BOX_DAY_SETTLEMENT_VERSION, DAY_SETTLEMENT_VERSION
+        from .day_settlement_runner import BOX_DAY_SETTLEMENT_PROMPT_VERSION
+        if settlement_version == DAY_SETTLEMENT_VERSION and prompt_version == BOX_DAY_SETTLEMENT_PROMPT_VERSION:
+            settlement_version = BOX_DAY_SETTLEMENT_VERSION
         where = [
             "source_namespace=?",
             "settlement_version=?",
@@ -2294,7 +2359,25 @@ class MemoryV2Store:
                 + " ORDER BY active_date",
                 params,
             ).fetchall()
-            return tuple(str(row["active_date"]) for row in rows)
+            dates = {str(row['active_date']) for row in rows}
+            if settlement_version in (DAY_SETTLEMENT_VERSION, BOX_DAY_SETTLEMENT_VERSION):
+                from .repair_batches import current_settlement_version
+                repaired = (connection.execute('SELECT DISTINCT active_date FROM day_repair_receipts '
+                    'WHERE source_namespace=?', (source_namespace,)).fetchall()
+                    if connection.execute("SELECT 1 FROM sqlite_master WHERE name='day_repair_receipts'").fetchone() else [])
+                for row in repaired:
+                    day = row['active_date']
+                    if before_active_date is not None and day >= before_active_date:
+                        continue
+                    version = current_settlement_version(connection, day, source_namespace)
+                    if version == settlement_version:
+                        continue
+                    dates.discard(day)
+                    if connection.execute('SELECT 1 FROM day_settlements WHERE source_namespace=? '
+                        'AND active_date=? AND settlement_version=? AND prompt_version=?',
+                        (source_namespace, day, version, prompt_version)).fetchone():
+                        dates.add(day)
+            return tuple(sorted(dates))
         finally:
             connection.close()
 
@@ -2811,10 +2894,14 @@ class MemoryV2Store:
         if settlement.candidate_inventory and selected_inventory != candidate_by_ref:
             raise ValueError("continuation inventory does not match the selected candidates")
 
+        from .day_settlement import uses_box_day_settlement
         compact_items = tuple(settlement.compact_items)
-        if not 1 <= len(compact_items) <= 16 or [
-            item.ordinal for item in compact_items
-        ] != list(range(len(compact_items))):
+        if uses_box_day_settlement(settlement.active_date):
+            if compact_items:
+                raise ValueError("box settlement must not write day compact items")
+        elif not 1 <= len(compact_items) <= 16:
+            raise ValueError("day compact item order must be consecutive and bounded")
+        if [item.ordinal for item in compact_items] != list(range(len(compact_items))):
             raise ValueError("day compact item order must be consecutive and bounded")
         compact_event_ids: list[str] = []
         for item in compact_items:
@@ -3340,6 +3427,7 @@ class MemoryV2Store:
             "source_kind": source.source_kind,
             "source_event_type": source.source_event_type,
             "content_digest": source.content_digest,
+            "raw_digest": source.raw_digest,
             "source_order": source_order,
         }
 

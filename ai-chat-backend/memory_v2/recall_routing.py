@@ -120,6 +120,10 @@ def _extract_window(
             continue
         dated.append((match.start(), match.end(), parsed, match.group(0)))
 
+    for match in re.finditer(r"(上|本|这)(?:个)?(?:周|星期|礼拜)([一二三四五六日天])", text):
+        start, _ = _week_window(reference_date, previous=match[1] == "上")
+        offset = "一二三四五六日".index(match[2].replace("天", "日"))
+        dated.append((match.start(), match.end(), start + timedelta(days=offset), match[0]))
     dated.sort(key=lambda item: (item[0], item[1]))
     if dated:
         if len(dated) >= 2:
@@ -182,6 +186,10 @@ def apply_recall_routing_hints(
 ) -> RecallQuery:
     """Fill unset deterministic fields without weakening explicit caller filters."""
 
+    if query.automatic:
+        # A date in ordinary speech is not an explicit archive filter. Keep
+        # caller-supplied constraints; inferred windows remain diagnostic hints.
+        return query
     caller_has_date_filter = bool(query.date_from or query.date_to)
     return replace(
         query,

@@ -3,7 +3,10 @@
 from __future__ import annotations
 
 
-SCHEMA_VERSION = 13
+SCHEMA_VERSION = 16
+COMPACT_COUNT_CHECK = """CHECK (compact_item_count >= 0 AND (
+    compact_item_count > 0 OR settlement_version = 'completed-active-day-boxes-v11'
+    OR settlement_version GLOB 'completed-active-day-boxes-v11+day-repair-v2-*'))"""
 
 
 DDL = """
@@ -59,6 +62,7 @@ CREATE TABLE IF NOT EXISTS encoding_batch_sources (
     source_event_type TEXT NOT NULL DEFAULT '',
     content_digest TEXT NOT NULL,
     source_order INTEGER NOT NULL CHECK (source_order >= 0),
+    raw_digest TEXT NOT NULL DEFAULT '',
     PRIMARY KEY (batch_id, message_id),
     UNIQUE (batch_id, message_row_id),
     UNIQUE (batch_id, source_order)
@@ -244,7 +248,7 @@ CREATE TABLE IF NOT EXISTS day_settlements (
     ),
     day_event_count INTEGER NOT NULL CHECK (day_event_count > 0),
     candidate_count INTEGER NOT NULL CHECK (candidate_count >= 0),
-    compact_item_count INTEGER NOT NULL CHECK (compact_item_count > 0),
+    compact_item_count INTEGER NOT NULL """ + COMPACT_COUNT_CHECK + """,
     judgment_count INTEGER NOT NULL CHECK (judgment_count >= 0),
     accepted_continuation_count INTEGER NOT NULL CHECK (
         accepted_continuation_count >= 0
@@ -550,6 +554,18 @@ CREATE TABLE IF NOT EXISTS day_repair_receipts (
     created_at TEXT NOT NULL,
     UNIQUE (source_namespace, active_date, authority_digest, baseline_digest)
 );
+
+CREATE TABLE IF NOT EXISTS day_repair_batches (
+    repair_id TEXT NOT NULL REFERENCES day_repair_receipts(id),
+    batch_id TEXT NOT NULL REFERENCES encoding_batches(id),
+    batch_order INTEGER NOT NULL CHECK (batch_order >= 0),
+    PRIMARY KEY (repair_id,batch_id),
+    UNIQUE (repair_id,batch_order)
+);
+CREATE TRIGGER IF NOT EXISTS day_repair_batches_no_update
+BEFORE UPDATE ON day_repair_batches BEGIN SELECT RAISE(ABORT, 'immutable repair membership'); END;
+CREATE TRIGGER IF NOT EXISTS day_repair_batches_no_delete
+BEFORE DELETE ON day_repair_batches BEGIN SELECT RAISE(ABORT, 'immutable repair membership'); END;
 
 CREATE INDEX IF NOT EXISTS idx_batches_active_date
     ON encoding_batches(active_date, from_message_row_id);

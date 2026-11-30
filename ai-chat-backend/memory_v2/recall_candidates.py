@@ -15,6 +15,7 @@ from pathlib import Path
 from typing import Sequence
 
 from .recall import EventRecallIndex, RecallDocument, RecallQuery
+from .recall_occurrence import occurrence_terms
 from .recurrence import diversify_ranked_documents
 
 
@@ -40,6 +41,8 @@ def _fts_tokens(value: str) -> tuple[str, ...]:
             seen.add(clean)
             tokens.append(clean)
 
+    for token in occurrence_terms(value):
+        add(token)
     for token in _LATIN_RE.findall(value):
         add(token)
     for run in _HAN_RUN_RE.findall(value):
@@ -103,7 +106,8 @@ class SQLiteFTSCandidateSelector:
 
     @staticmethod
     def _documents_revision(documents: Sequence[RecallDocument]) -> str:
-        digest = hashlib.sha256()
+        # Refresh old token rows through the normal atomic synchronize path.
+        digest = hashlib.sha256(b'fts-terms-v2\0')
         for document in sorted(documents, key=_document_key):
             digest.update(_document_key(document).encode("utf-8"))
             digest.update(b"\0")

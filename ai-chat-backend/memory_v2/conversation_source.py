@@ -11,11 +11,22 @@ from pathlib import Path
 from typing import Iterator, Sequence
 
 from .models import BatchSourceRef, EncodingBatch, SourceRef, digest_batch_sources
+from .source_time import instant
 from .source_projection import (SOURCE_PROJECTION_START_ACTIVE_DATE,
                                 SOURCE_SCOPE_START_ACTIVE_DATE, memory_source_content)
 
 
 DEFAULT_MEMORY_ROLES = ("user", "assistant", "notification", "system", "event")
+
+
+def _dialogue_timestamp(value):
+    # Older delivered turns have a local clock without an offset.
+    try:
+        return instant(value).timestamp()
+    except (ValueError, OverflowError):
+        return None
+
+
 AMBIENT_OBSERVATION_EVENT = "ambient_listening_observation"
 _REQUIRED_COLUMNS = {
     "id",
@@ -93,6 +104,8 @@ class ConversationMessage:
     source_scope_ids: tuple[str, ...] = ()
     personal_account_start: int | None = None
     personal_account_ranges: tuple[tuple[int, int], ...] = ()
+    raw_digest: str = ''
+    committed_schedule: str = ''
 
     @property
     def source_kind(self) -> str:
@@ -135,6 +148,7 @@ class ConversationMessage:
             source_ts=self.timestamp,
             source_role=self.role,
             content_digest=digest_text(self.content),
+            raw_digest=self.raw_digest,
             source_kind=self.source_kind,
             source_event_type=self.event_type,
         )
@@ -227,7 +241,7 @@ class ConversationSource:
     def _row_to_message(row: sqlite3.Row) -> ConversationMessage:
         values = dict(row)
         projected = memory_source_content(values)
-        from .source_projection import memory_source_action_actors, recorded_music_occurrences
+        from .source_projection import committed_schedule_text, memory_source_action_actors, recorded_music_occurrences
         from .source_scope import source_scope_ids
         from workshop.context import is_technical_status
         from .workshop_resource_source import resource_subject
@@ -240,6 +254,7 @@ class ConversationSource:
             timestamp=str(row["timestamp"] or ""),
             role=str(row["role"] or ""),
             content=projected if projected is not None else "",
+            committed_schedule=committed_schedule_text(values, projected),
             message_id=str(row["message_id"] or ""),
             is_wander=bool(row["is_wander"]),
             is_sentinel=bool(row["is_sentinel"]),
@@ -261,8 +276,12 @@ class ConversationSource:
         )
 
     def _accepted_rows(self, rows: Sequence[sqlite3.Row]) -> list[ConversationMessage]:
-        messages = [self._row_to_message(row) for row in rows]
+        messages = self._material_rows(rows)
         return [message for message in messages if self._accept_message(message)]
+
+    def _material_rows(self, rows):
+        from .source_materials import read_materials
+        return read_materials(self, rows)
 
     def read_active_date(
         self,
@@ -313,13 +332,14 @@ class ConversationSource:
         *,
         max_user_turns: int = 2,
         max_messages: int = 6,
+        include_delivered: bool = False,
     ) -> list[ConversationMessage]:
         """Read a bounded suffix of ordinary dialogue before one message.
 
         The stored active date and session are taken from the anchor row.  No
         wall-clock or timestamp-derived day inference is performed here.
-        Proactive assistant output is excluded because it is not reliable
-        antecedent material for pronouns in Human's current utterance.
+        For private chat, the preceding visible assistant turn can also be the
+        antecedent. Read its spoken content, never projected tool receipts.
         """
 
         clean_id = str(message_id or "").strip()
@@ -341,23 +361,32 @@ class ConversationSource:
                 str(anchor["session_id"] or "")
             ):
                 return []
+            ordinary = "is_wander = 0 AND is_sentinel = 0 AND is_reminder = 0"
+            connection.create_function("dialogue_time", 1, _dialogue_timestamp, deterministic=True)
+            cutoff = _dialogue_timestamp(anchor["timestamp"])
+            dialogue = (f"({ordinary} OR (role='assistant' AND trim(content)<>'' AND "
+                        "trim(coalesce(event_type,''))<>''))") if include_delivered else ordinary
             rows = connection.execute(
                 f"SELECT {columns} FROM conversation_messages "
                 "WHERE session_id = ? AND active_date = ? "
                 f"AND role IN ('user', 'assistant') AND {self._nonempty_condition} "
-                "AND is_wander = 0 AND is_sentinel = 0 AND is_reminder = 0 "
-                "AND (julianday(timestamp) < julianday(?) OR "
-                "(julianday(timestamp) = julianday(?) AND id < ?)) "
-                "ORDER BY julianday(timestamp) DESC, id DESC LIMIT 24",
+                f"AND {dialogue} "
+                "AND (dialogue_time(timestamp), id) < (?, ?) "
+                "ORDER BY dialogue_time(timestamp) DESC, id DESC LIMIT 24",
                 (
                     str(anchor["session_id"] or ""),
                     str(anchor["active_date"] or ""),
-                    str(anchor["timestamp"] or ""),
-                    str(anchor["timestamp"] or ""),
+                    cutoff,
                     int(anchor["id"]),
                 ),
             ).fetchall()
         messages = list(reversed(self._accepted_rows(rows)))
+        if include_delivered and messages:
+            from dataclasses import replace
+            raw = {row['message_id']: row['content'] for row in rows}
+            last = messages[-1].message_id
+            messages = [replace(m, content=raw[m.message_id]) for m in messages
+                        if m.source_kind == 'chat' or m.message_id == last]
         suffix: list[ConversationMessage] = []
         user_turns = 0
         for message in reversed(messages):
@@ -370,45 +399,58 @@ class ConversationSource:
                 break
         return list(reversed(suffix))
 
+    def previous_dialogue_day(self, session_id, before_day):
+        with self._connect() as db:
+            row = db.execute("SELECT MAX(active_date) FROM conversation_messages WHERE "
+                             "session_id=? AND active_date<? AND role='user' AND trim(content)<>''",
+                             (session_id, before_day)).fetchone()
+        return row[0] or ""
+
     def list_active_dates(
         self,
         *,
+        from_active_date: str | None = None,
         before_active_date: str | None = None,
         roles: Sequence[str] = DEFAULT_MEMORY_ROLES,
     ) -> tuple[str, ...]:
         """List non-empty stored active days with bounded notice validation.
 
         Canonical-session filtering remains identical to the row readers.  The
-        optional cutoff is strict: a day equal to the cutoff is still active
-        and therefore absent from the result.
+        lower bound is inclusive; the optional upper cutoff is strict. Bounds
+        apply in SQL to every source kind, before loading or projecting bodies.
         """
 
         clean_roles = self._normalise_roles(roles)
         placeholders = ", ".join("?" for _ in clean_roles)
         where = [f"role IN ({placeholders})", self._nonempty_condition]
         params: list[str] = list(clean_roles)
+        date_where: list[str] = []
+        date_params: list[str] = []
+        if from_active_date is not None:
+            date_where.append("active_date >= ?")
+            date_params.append(str(from_active_date))
         if before_active_date is not None:
-            where.append("active_date < ?")
-            params.append(str(before_active_date))
+            date_where.append("active_date < ?")
+            date_params.append(str(before_active_date))
+        where.extend(date_where)
+        params.extend(date_params)
         base_query = (
             "SELECT DISTINCT active_date, session_id, role, event_type "
             "FROM conversation_messages "
             f"WHERE {' AND '.join(where)} AND role NOT IN ('notification', 'event') "
-            "AND (role!='system' OR (event_type='group_chat_summary' "
-            "AND active_date>=? AND content NOT LIKE '%----------群聊摘要----------%')) "
+            "AND role!='system' "
             "ORDER BY active_date, session_id"
         )
         with self._connect() as connection:
             base_rows = connection.execute(
-                base_query, (*params, SOURCE_PROJECTION_START_ACTIVE_DATE)
+                base_query, params
             ).fetchall()
             notice_rows = []
             if "notification" in clean_roles:
                 notice_where = ["role='notification'", "active_date>=?", self._nonempty_condition]
                 notice_params: list[str] = [SOURCE_PROJECTION_START_ACTIVE_DATE]
-                if before_active_date is not None:
-                    notice_where.append("active_date<?")
-                    notice_params.append(str(before_active_date))
+                notice_where.extend(date_where)
+                notice_params.extend(date_params)
                 notice_rows = connection.execute(
                     f"SELECT {self._fields} FROM conversation_messages "
                     f"WHERE {' AND '.join(notice_where)}",
@@ -417,22 +459,18 @@ class ConversationSource:
             event_rows = []
             if "event" in clean_roles:
                 event_where = ["role='event'", self._nonempty_condition]
-                event_params: list[str] = []
-                if before_active_date is not None:
-                    event_where.append("active_date<?")
-                    event_params.append(str(before_active_date))
+                event_where.extend(date_where)
                 event_rows = connection.execute(
                     f"SELECT {self._fields} FROM conversation_messages "
                     f"WHERE {' AND '.join(event_where)}",
-                    event_params,
+                    date_params,
                 ).fetchall()
             ambient_rows = connection.execute(
                 "SELECT DISTINCT active_date, session_id, role, event_type "
                 "FROM conversation_messages WHERE role='notification' "
                 "AND event_type=? AND trim(content)<>''"
-                + (" AND active_date<?" if before_active_date is not None else ""),
-                (AMBIENT_OBSERVATION_EVENT, str(before_active_date))
-                if before_active_date is not None else (AMBIENT_OBSERVATION_EVENT,),
+                + (" AND " + " AND ".join(date_where) if date_where else ""),
+                (AMBIENT_OBSERVATION_EVENT, *date_params),
             ).fetchall() if "notification" in clean_roles else []
         accepted = {
             str(row["active_date"] or "")
@@ -498,7 +536,7 @@ class ConversationSource:
             rows = connection.execute(query, message_ids).fetchall()
         by_id = {
             message.message_id: message
-            for message in (self._row_to_message(row) for row in rows)
+            for message in self._material_rows(rows)
             if self._accept_message(message)
         }
         return [by_id[message_id] for message_id in message_ids if message_id in by_id]
@@ -545,7 +583,7 @@ class ConversationSource:
                 raise ConversationSourceError(
                     "message ID is not unique in conversation authority"
                 )
-            anchor = self._row_to_message(anchor_rows[0])
+            anchor = self._material_rows(anchor_rows)[0]
             if not self._accept_message(anchor):
                 return []
             common = (
@@ -572,10 +610,8 @@ class ConversationSource:
                 "ORDER BY timestamp, id LIMIT ?",
                 (*common, after),
             ).fetchall()
-        previous = [message for row in reversed(previous_rows)
-                    if self._accept_message(message := self._row_to_message(row))]
-        following = [message for row in next_rows
-                     if self._accept_message(message := self._row_to_message(row))]
+        previous = self._accepted_rows(list(reversed(previous_rows)))
+        following = self._accepted_rows(next_rows)
         return [*previous, anchor, *following]
 
     def validate_batch(

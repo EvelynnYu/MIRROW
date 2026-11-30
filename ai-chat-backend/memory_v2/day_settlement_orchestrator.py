@@ -121,15 +121,20 @@ async def settle_completed_day(
     model_call: DaySettlementModelCall,
     source_namespace: str = "mainline",
     max_output_tokens: int = DEFAULT_DAY_SETTLEMENT_MAX_OUTPUT_TOKENS,
+    source=None,
+    semantic_scorer=None,
 ) -> DaySettlementOrchestrationResult:
     """Resume, run at most once, and atomically commit one completed active day."""
 
     async with _lock_for(store, source_namespace, active_date):
+        from .day_settlement_candidates import DaySettlementCandidatePolicy
+        policy = DaySettlementCandidatePolicy.for_active_date(active_date)
         try:
             assembly = DaySettlementPlanAssembler(store.db_path).assemble(
                 active_date=active_date,
                 completed_before_active_date=completed_before_active_date,
                 source_namespace=source_namespace,
+                screen_candidates=not policy.semantic_candidates,
             )
         except DaySettlementAssemblyError as exc:
             return DaySettlementOrchestrationResult(
@@ -207,31 +212,49 @@ async def settle_completed_day(
                 remaining_in_budget_count=coverage["unjudged_candidate_count"],
             )
 
-        from .day_settlement_checkpoint import DaySettlementCheckpoint, CheckpointError, CheckpointedDayCall
+        if policy.semantic_candidates:
+            from .continuation_runtime import assemble_candidates
+            try:
+                assembly = await asyncio.to_thread(assemble_candidates, store.db_path, active_date=active_date,
+                    completed_before_active_date=completed_before_active_date, source_namespace=source_namespace,
+                    source=source, semantic_scorer=semantic_scorer)
+            except DaySettlementAssemblyError as exc:
+                return DaySettlementOrchestrationResult(status='assembly_error', active_date=active_date,
+                    source_namespace=source_namespace, error_code=type(exc).__name__)
+            plan = assembly.plan
+            settlement_id = resolve_day_settlement_id(plan)
+            input_digest = day_settlement_input_digest(plan)
+            execution_digest = day_settlement_execution_digest(plan)
+
         calls = 0
-        try:
-            checkpoint = DaySettlementCheckpoint(store.db_path, assembly, max_output_tokens)
-            run_result = checkpoint.load()
-            if run_result is None:
-                # If output persistence fails or the process stops, this marker
-                # prevents an unknown paid result from becoming a cache miss.
-                durable_call = CheckpointedDayCall(checkpoint, model_call)
-                run_result = await run_day_settlement(
-                    assembly, model_call=durable_call, max_output_tokens=max_output_tokens,
-                )
-                calls = durable_call.calls
-                if durable_call.persistence_error is not None:
-                    raise CheckpointError('checkpoint_return_not_saved') from durable_call.persistence_error
-                # The run receipt describes the original generation. `calls`
-                # separately reports this invocation, including zero-call replay.
-                if run_result.status == "completed" and run_result.parsed is not None:
-                    checkpoint.save_validated(run_result)
-        except (OSError, CheckpointError) as exc:
-            return DaySettlementOrchestrationResult(
-                status="checkpoint_error", active_date=active_date, source_namespace=source_namespace,
-                source_digest=plan.source_digest, settlement_id=settlement_id,
-                execution_digest=execution_digest, model_call_count=calls, error_code=type(exc).__name__,
+        from .day_settlement import uses_box_day_settlement
+        if uses_box_day_settlement(plan.active_date):
+            # Formal boxes are already published. This receipt has no provider
+            # return to checkpoint and cannot create an unknown paid call.
+            run_result = await run_day_settlement(
+                assembly, model_call=model_call, max_output_tokens=max_output_tokens,
             )
+        else:
+            from .day_settlement_checkpoint import DaySettlementCheckpoint, CheckpointError, CheckpointedDayCall
+            try:
+                checkpoint = DaySettlementCheckpoint(store.db_path, assembly, max_output_tokens)
+                run_result = checkpoint.load()
+                if run_result is None:
+                    durable_call = CheckpointedDayCall(checkpoint, model_call)
+                    run_result = await run_day_settlement(
+                        assembly, model_call=durable_call, max_output_tokens=max_output_tokens,
+                    )
+                    calls = durable_call.calls
+                    if durable_call.persistence_error is not None:
+                        raise CheckpointError('checkpoint_return_not_saved') from durable_call.persistence_error
+                    if run_result.status == "completed" and run_result.parsed is not None:
+                        checkpoint.save_validated(run_result)
+            except (OSError, CheckpointError) as exc:
+                return DaySettlementOrchestrationResult(
+                    status="checkpoint_error", active_date=active_date, source_namespace=source_namespace,
+                    source_digest=plan.source_digest, settlement_id=settlement_id,
+                    execution_digest=execution_digest, model_call_count=calls, error_code=type(exc).__name__,
+                )
         if run_result.status != "completed" or run_result.parsed is None:
             return DaySettlementOrchestrationResult(
                 status=run_result.status,

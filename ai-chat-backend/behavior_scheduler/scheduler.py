@@ -546,7 +546,7 @@ class BehaviorScheduler:
             _log_context_scheduler(f'MOBILE_RELAY ← no matching future for {rid} (可能已超时清理)')
 
     @main_route_scope
-    async def process_message(self, user_message: str, conversation_history: List[Dict]=None, system_prompt: str=None, night_mode_enabled: bool=False, platform: str='pc', session_id: str='', images: Optional[List[str]]=None, message_id: str='', turn_id: str='', raw_user_message: Optional[str]=None, inspection_call_id: str='') -> SchedulerResult:
+    async def process_message(self, user_message: str, conversation_history: List[Dict]=None, system_prompt: str=None, night_mode_enabled: bool=False, platform: str='pc', session_id: str='', images: Optional[List[str]]=None, message_id: str='', turn_id: str='', raw_user_message: Optional[str]=None, inspection_call_id: str='', retained_images=None) -> SchedulerResult:
         """
         处理用户消息，Pro 生成 NL → 关键词预筛 → Flash 提取意图+参数 → 执行。
 
@@ -571,6 +571,8 @@ class BehaviorScheduler:
         protected_texts_token = set_request_protected_texts([system_prompt or '', *(item.get('content') for item in conversation_history or [] if isinstance(item, dict) and (item.get('role') == 'system' or item.get('name') in {'mirrow_inner_record', 'mirrow_inner_snapshot'}))])
         from context_inspection import bind_build, reset_build
         inspection_token = bind_build(inspection_call_id)
+        from .execution_context import set_request_visual_transport, reset_request_visual_transport
+        visual_transport_token = set_request_visual_transport(self.use_agent_tools and bool(self.agent_tools_adapter))
         affect_sidecar_token = _AFFECT_SIDECAR_CONTEXT.set([])
         affect_attempt_token = _AFFECT_PROVIDER_ATTEMPT.set(0)
         affect_provider_ok_token = _AFFECT_PROVIDER_OK.set(False)
@@ -580,13 +582,14 @@ class BehaviorScheduler:
             self._current_user_message_id = str(message_id or '')
             self._last_push_message_id = ''
             if self.use_agent_tools and self.agent_tools_adapter:
-                return await self._process_with_agent_tools(user_message, conversation_history, system_prompt, night_mode_enabled, platform, session_id, images, message_id=message_id)
+                return await self._process_with_agent_tools(user_message, conversation_history, system_prompt, night_mode_enabled, platform, session_id, images, message_id=message_id, retained_images=retained_images)
             return await self._process_legacy(user_message, conversation_history, system_prompt, session_id=session_id)
         finally:
             _AFFECT_PROVIDER_OK.reset(affect_provider_ok_token)
             _AFFECT_PROVIDER_ATTEMPT.reset(affect_attempt_token)
             _AFFECT_SIDECAR_CONTEXT.reset(affect_sidecar_token)
             reset_build(inspection_token)
+            reset_request_visual_transport(visual_transport_token)
             reset_request_identity(request_identity_tokens)
             reset_request_protected_texts(protected_texts_token)
             reset_request_user_message(user_message_token)
@@ -1036,7 +1039,7 @@ class BehaviorScheduler:
         intents = cls._detect_direct_intents(user_message)
         return intents[0] if intents else None
 
-    async def _process_with_agent_tools(self, user_message: str, conversation_history: List[Dict]=None, system_prompt: str=None, night_mode_enabled: bool=False, platform: str='pc', session_id: str='', images: Optional[List[str]]=None, message_id: str='') -> SchedulerResult:
+    async def _process_with_agent_tools(self, user_message: str, conversation_history: List[Dict]=None, system_prompt: str=None, night_mode_enabled: bool=False, platform: str='pc', session_id: str='', images: Optional[List[str]]=None, message_id: str='', retained_images=None) -> SchedulerResult:
         """
         处理用户消息，Pro 生成 NL → Flash 提取意图 → 执行工具。
 
@@ -1057,9 +1060,13 @@ class BehaviorScheduler:
         intermediate_messages: List[Dict[str, str]] = []
         last_round_reasoning: Optional[str] = None
         image_description: Optional[str] = None
-        _vision_active = bool(images)
+        _vision_active = bool(images or retained_images)
         _vision_image_parts: List[Dict] = []
         _vision_sources: List[Dict[str, str]] = []
+        for previous in retained_images or ():
+            key, label = previous["source_key"], previous["label"]
+            _vision_sources.append({"key": key, "label": label})
+            _vision_image_parts.extend(_vision_parts(previous["image_url"], key, label))
         if images:
             for _idx, _img in enumerate(images, 1):
                 _img_url = _img if isinstance(_img, str) and _img.startswith('data:') else f'data:image/jpeg;base64,{_img}'
@@ -1081,7 +1088,7 @@ class BehaviorScheduler:
         direct_intents = self._detect_direct_intents(user_message)
         _turn_user_committed = False
         _has_model_pretool = any((self.tools.get(intent.get('tool')) is not None and self.tools[intent['tool']].get_result_delivery(**intent.get('parameters') or {}) != 'ui_only' for intent in direct_intents))
-        if _has_model_pretool and (not images):
+        if _has_model_pretool and not _vision_active:
             messages.append({'role': 'user', 'content': build_request_user_content(user_message)})
             _turn_user_committed = True
         for direct_intent in direct_intents:

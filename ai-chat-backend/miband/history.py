@@ -1,6 +1,8 @@
 """History projection for AI's explicit band actions; never infer that a note was read."""
 import json
 
+NOTE_BODY_PREFIX = '当时提交的纸条正文（历史内容）：'
+
 
 def action_fact(call):
     if not isinstance(call, dict) or call.get('tool') != 'band_touch':
@@ -21,5 +23,5 @@ def action_fact(call):
     fact = f'AI曾请求{description}；{status}。'
     note = params.get('note')
     if action == 'note' and isinstance(note, str):
-        fact += '当时提交的纸条正文（历史内容）：' + json.dumps(note[:80], ensure_ascii=False) + '。'
+        fact += NOTE_BODY_PREFIX + json.dumps(note[:80], ensure_ascii=False) + '。'
     return fact

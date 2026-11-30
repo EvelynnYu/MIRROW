@@ -3,7 +3,7 @@ import json
 from .habit_diagnostics import FIELDS as HABIT_FIELDS
 
 COMPLETED = {'completed', 'completed_with_rejections', 'no_evidence', 'not_triggered'}
-FIELDS = ('status', 'items', 'rejected_proposal_count', 'discarded_review_count',
+FIELDS = ('status', 'items', 'accepted_change_count', 'pending_changes', 'rejected_proposal_count', 'discarded_review_count',
           'rejected_topic_annotation_count', 'reference_review', *HABIT_FIELDS)
 
 

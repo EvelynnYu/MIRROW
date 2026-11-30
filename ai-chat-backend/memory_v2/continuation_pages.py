@@ -22,7 +22,7 @@ from .day_settlement_checkpoint import _digest as _request_digest
 
 PAGE_PROMPT_VERSION = "continuation-page-prompt-v6"
 # v4 withholds heuristic ranking cues from semantic judgment. Saved outputs
-# retain their original pair mehuman and remain resumable without a new call.
+# retain their original pair meaning and remain resumable without a new call.
 COMPATIBLE_PAGE_PROMPT_VERSIONS = ("continuation-page-prompt-v2", "continuation-page-prompt-v3", "continuation-page-prompt-v4", "continuation-page-prompt-v5", PAGE_PROMPT_VERSION)
 _LOCKS: dict[tuple, asyncio.Lock] = {}
 
@@ -61,7 +61,8 @@ class ContinuationPagesResult:
         result['coverage'] = ('complete' if self.status == 'complete' else
                               'partial' if self.status == 'pending' else
                               'not_run' if self.status in {'disabled', 'skipped'} else 'attention_required')
-        result['deferred_reason'] = ('review_budget' if self.error_code == 'review_budget_required'
+        result['deferred_reason'] = ('reserve_only' if self.error_code == 'reserve_only' else
+                                     'review_budget' if self.error_code == 'review_budget_required'
                                      else 'page_budget') if self.status == 'pending' else ''
         return result
 
@@ -83,7 +84,8 @@ def pending_rows(connection, settlement_id):
                   if revision_tables(connection) else "")
     reuse_check = " AND u.candidate_ref IS NULL " if reuse_join else " "
     return connection.execute(
-        "SELECT c.* FROM day_continuation_candidates c "
+        "SELECT c.*, e.active_date AS match_active_date FROM day_continuation_candidates c "
+        "JOIN events e ON e.id=c.match_event_id "
         "LEFT JOIN day_thread_judgments d ON d.settlement_id=c.settlement_id AND d.candidate_ref=c.candidate_ref "
         "LEFT JOIN continuation_page_judgments p ON p.settlement_id=c.settlement_id AND p.candidate_ref=c.candidate_ref "
         + reuse_join + "WHERE c.settlement_id=? AND d.id IS NULL AND p.candidate_ref IS NULL " + reuse_check
@@ -188,6 +190,10 @@ def page_messages(page):
            "as well as the matched older node. If these supplied source units leave a back-reference unresolved, "
            "return unknown. An event summary is derived evidence and cannot override its original source. "
            if page.prompt_version == PAGE_PROMPT_VERSION else "")
+        + ("When event_evidence has owned_parts, those parts describe that event; the full source message "
+           "also contains surrounding context and may describe other events. "
+           if page.prompt_version == PAGE_PROMPT_VERSION
+              and any(e.get('source_parts_version') for e in page.source_manifest) else "")
         + "There is no day-summary task in this call. "
         "Each judgment includes candidate_ref, outcome, confidence (0..1), and 1..3 distinct reason_codes. "
         "Choose reasons allowed for that outcome: " + json.dumps(
@@ -213,6 +219,9 @@ async def run_continuation_pages(store, *, settlement_id, model_call, max_model_
                 return ContinuationPagesResult("needs_replan", settlement_id, calls, committed, judgments,
                                                error_code=type(exc).__name__)
             if page is None:
+                if remaining and not attention:
+                    return ContinuationPagesResult("pending", settlement_id, calls, committed, judgments,
+                                                   remaining, "reserve_only")
                 return ContinuationPagesResult("attention_required" if attention else "complete", settlement_id,
                                                calls, committed, judgments, remaining)
             if saved_output is None and calls >= max_model_calls:
@@ -269,8 +278,10 @@ async def run_continuation_pages(store, *, settlement_id, model_call, max_model_
                         if str(exc) == 'review_budget_required':
                             return ContinuationPagesResult('pending', settlement_id, count, committed,
                                                            judgments, remaining, 'review_budget_required')
+                        from .continuation_review_transport import PUBLIC_ERRORS, ReviewTransportError
+                        reason = str(exc) if isinstance(exc, ReviewTransportError) and str(exc) in PUBLIC_ERRORS else type(exc).__name__
                         return ContinuationPagesResult('review_pending', settlement_id, count, committed,
-                                                       judgments, remaining, type(exc).__name__)
+                                                       judgments, remaining, reason)
                     calls += getattr(model_call, 'review_call_count', 0) - review_calls_before
                 store.commit_continuation_page(page, parsed, initial_judgments=initial_judgments)
                 committed += 1

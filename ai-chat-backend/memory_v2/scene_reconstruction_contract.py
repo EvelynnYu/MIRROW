@@ -9,7 +9,8 @@ VERSION = 'scene-reconstruction-v1'
 
 
 def identity(kind, refs, extra=()):
-    body = [VERSION, kind, [asdict(ref) for ref in refs], extra]
+    from .models import batch_source_payload
+    body = [VERSION, kind, [batch_source_payload(ref) for ref in refs], extra]
     return sha256(json.dumps(body, ensure_ascii=False, sort_keys=True).encode()).hexdigest()
 
 

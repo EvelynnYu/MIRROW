@@ -4,7 +4,7 @@ from __future__ import annotations
 
 import hashlib
 import json
-from dataclasses import dataclass, field
+from dataclasses import asdict, dataclass, field
 from typing import Any, Mapping, Sequence
 
 
@@ -44,6 +44,15 @@ class BatchSourceRef:
     content_digest: str
     source_kind: str = "chat"
     source_event_type: str = ""
+    raw_digest: str = ""
+
+
+def batch_source_payload(source: BatchSourceRef) -> dict:
+    """Preserve legacy checkpoint identities with no recorded raw revision."""
+    value = asdict(source)
+    if not source.raw_digest:
+        value.pop('raw_digest')
+    return value
 
 
 def digest_batch_sources(sources: Sequence[BatchSourceRef]) -> str:
@@ -59,6 +68,7 @@ def digest_batch_sources(sources: Sequence[BatchSourceRef]) -> str:
             "content_digest": source.content_digest,
             "source_kind": source.source_kind,
             "source_event_type": source.source_event_type,
+            **({'raw_digest': source.raw_digest} if source.raw_digest else {}),
         }
         for source in sources
     ]

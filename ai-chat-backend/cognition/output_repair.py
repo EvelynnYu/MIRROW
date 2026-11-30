@@ -66,7 +66,8 @@ def captured_attempt(prompt, captured):
     return attempt
 
 
-async def run(prompt, llm, validate, *, binding=None, checkpoint_date=None, captured=None):
+async def run(prompt, llm, validate, *, binding=None, checkpoint_date=None, captured=None, latest_first=False,
+              retry_syntax=True):
     """Save before validation; repeat invocations reuse outputs and the two-attempt limit.
 
     Provider/network routing retains its own policy. Only explicitly typed output
@@ -97,8 +98,12 @@ async def run(prompt, llm, validate, *, binding=None, checkpoint_date=None, capt
             return validate(copy.deepcopy(attempt['raw'])), None
         except (ContractError, json.JSONDecodeError, IncompleteOutputError) as exc:
             if not isinstance(exc, ContractError):
+                issues = ([{'parser_message': exc.msg, 'line': exc.lineno,
+                            'column': exc.colno, 'offset': exc.pos}]
+                          if isinstance(exc, json.JSONDecodeError) else [])
                 exc = ContractError('output_truncated' if isinstance(exc, IncompleteOutputError) else 'invalid_json',
-                                    '输出未完成' if isinstance(exc, IncompleteOutputError) else '输出不是完整 JSON 对象')
+                                    '输出未完成' if isinstance(exc, IncompleteOutputError) else '输出不是完整 JSON 对象',
+                                    issues=issues)
             exc.stage = prompt.stage
             attempt.update(status='invalid', error=diagnostic(exc))
             save()
@@ -109,7 +114,8 @@ async def run(prompt, llm, validate, *, binding=None, checkpoint_date=None, capt
     error = None
     raw = None
     # Revalidation also restores a domain validator's good-item locks on resume.
-    for attempt in state['attempts']:
+    saved_attempts = reversed(state['attempts']) if latest_first else state['attempts']
+    for attempt in saved_attempts:
         if (attempt['status'] in {'started', 'result_unknown', 'transport_error'}
                 and 'raw' not in attempt):
             exc = ContractError('output_result_unknown', '上次调用中断且未保存结果，需核查后恢复')
@@ -122,6 +128,8 @@ async def run(prompt, llm, validate, *, binding=None, checkpoint_date=None, capt
                 return result
 
     while sum(a['status'] != 'not_dispatched' for a in state['attempts']) < 2:
+        if not retry_syntax and error and error.code in ('invalid_json', 'output_truncated'):
+            raise error
         request = repair_prompt(prompt, raw, error) if error else prompt
         # The existing transport helper must not add its own second attempt.
         request.output_attempt_limit = 1
@@ -131,7 +139,8 @@ async def run(prompt, llm, validate, *, binding=None, checkpoint_date=None, capt
         try:
             raw = await llm(request)
         except (json.JSONDecodeError, IncompleteOutputError) as exc:
-            raw = getattr(exc, 'response', {}).get('content', '')
+            response = getattr(exc, 'response', {})
+            raw = response if not retry_syntax and 'content' in response else response.get('content', '')
             attempt['incomplete'] = isinstance(exc, IncompleteOutputError)
             if getattr(exc, 'routing_phase', None):
                 attempt['routing_phase'] = list(exc.routing_phase)
@@ -140,6 +149,9 @@ async def run(prompt, llm, validate, *, binding=None, checkpoint_date=None, capt
         except Exception as exc:
             attempt.update(status='not_dispatched' if not_dispatched(exc) else 'result_unknown',
                            error_type=type(exc).__name__)
+            if isinstance(getattr(exc, 'routing_failure', None), dict):
+                attempt['routing_failure'] = dict(exc.routing_failure)
+                attempt['request_dispatched'] = getattr(exc, 'request_dispatched', None)
             save()
             raise
         attempt.update(status='returned', raw=raw)

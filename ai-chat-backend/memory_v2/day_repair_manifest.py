@@ -277,6 +277,9 @@ def build_day_repair_stage_manifest(
             "repair_id": plan.repair_id,
             "authority_digest": plan.authority_digest,
             "baseline_digest": plan.baseline_digest,
+            "effective_batch_ids": plan.effective_batch_ids,
+            "retained_batch_ids": plan.retained_batch_ids,
+            "retained_event_ids": plan.retained_event_ids,
             "tables": {
                 "encoding_batches": batch_rows,
                 "encoding_batch_sources": batch_source_rows,

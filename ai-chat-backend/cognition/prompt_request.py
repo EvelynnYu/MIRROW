@@ -27,7 +27,7 @@ def compact_review(payload):
     entries, candidates = {}, []
     for candidate in payload['candidates']:
         key = str(candidate['entry_index'])
-        shared = {name: candidate[name] for name in _SHARED_ENTRY_FIELDS}
+        shared = {name: candidate[name] for name in _SHARED_ENTRY_FIELDS if name in candidate}
         if key in entries and entries[key] != shared:
             raise ValueError('inconsistent_review_entry')
         entries[key] = shared
@@ -76,7 +76,7 @@ class CognitionPrompt(str):
             contract += _REVIEW_JOIN
         # Stable source records lead; date, book revisions and candidates follow.
         keys = ('messages', 'evidence', 'memory', 'historical_observations',
-                'books', 'entities', 'entries')
+                'books', 'theory', 'entities', 'entries')
         ordered = {key: payload[key] for key in keys if key in payload}
         ordered.update({key: value for key, value in payload.items() if key not in ordered})
         if self.shared_material_keys:
@@ -100,7 +100,7 @@ class CognitionPrompt(str):
     def transport_metadata(self):
         mode, messages = self.wire()
         payload = json.loads(self.payload_json)
-        sources = {key: payload[key] for key in ('messages', 'evidence', 'memory', 'historical_observations')
+        sources = {key: payload[key] for key in ('messages', 'evidence', 'memory', 'historical_observations', 'historical_evidence_bundles')
                    if key in payload}
         return {'material_prompt_mode': mode,
                 'cognition_request_hash': digest(json.dumps(messages, ensure_ascii=False)),

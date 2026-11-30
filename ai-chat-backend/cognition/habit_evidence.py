@@ -24,7 +24,7 @@ def _leads(source_date, session_id, *, source=None, store=None, review_days=5, w
            memory_paths=None):
     """Complete validated statements in the review window, never radar summaries.
 
-This collector currently observes only Human. Other entities retain their
+This collector currently observes only the configured human partner. Other entities retain their
 normal attributed interaction and third-party-account evidence lanes.
 """
     from habit_radar.aggregation import material_windows

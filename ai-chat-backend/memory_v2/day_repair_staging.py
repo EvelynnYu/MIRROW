@@ -211,7 +211,13 @@ def _map_events(
     db_path: Path,
     previous_event_ids: Sequence[str],
     new_event_ids: Sequence[str],
+    *, inherit_by_overlap: bool = True,
 ) -> tuple[DayRepairEventReplacement, ...]:
+    # Repartitioning changes event identity; shared raw messages do not prove
+    # that a new child inherits the old mixed box's cross-day relationship.
+    if not inherit_by_overlap:
+        return tuple(DayRepairEventReplacement(previous_event_id=eid, disposition="retracted")
+                     for eid in previous_event_ids)
     previous_rows = _event_rows(db_path, previous_event_ids)
     new_rows = _event_rows(db_path, new_event_ids)
     sources = _source_sets(db_path, (*previous_event_ids, *new_event_ids))
@@ -451,6 +457,8 @@ def _same_plan(expected: DayRepairPlan, current: DayRepairPlan) -> bool:
         and current.baseline_digest == expected.baseline_digest
         and current.previous_event_ids == expected.previous_event_ids
         and current.invalid_event_ids == expected.invalid_event_ids
+        and current.effective_batch_ids == expected.effective_batch_ids
+        and current.retained_event_ids == expected.retained_event_ids
     )
 
 
@@ -462,6 +470,8 @@ async def execute_day_repair_staging(
     stage_root: str | Path,
     max_requests_per_batch: int = 2,
     batch_encoder: BatchEncoder = _default_batch_encoder,
+    model_call=None,
+    contract_repair: bool = False,
 ) -> DayRepairStagingResult:
     """Run the event-level repair only inside a new staging copy."""
 
@@ -484,6 +494,7 @@ async def execute_day_repair_staging(
     ).plan(
         active_date=plan.active_date,
         completed_before_active_date=plan.completed_before_active_date,
+        formal_box_upgrade=plan.formal_box_upgrade,
     )
     if not _same_plan(plan, current):
         return DayRepairStagingResult(
@@ -492,6 +503,9 @@ async def execute_day_repair_staging(
             active_date=plan.active_date,
         )
 
+    from .source_materials import freeze_active_date
+    freeze_active_date(source, plan.active_date, memory_db=memory_path,
+                       checkpoint_dirs=(root / '.formal-box-outputs',))
     root.mkdir(parents=True, exist_ok=True)
     stage_dir = root / plan.repair_id
     stage_db_path = stage_dir / "memory_v2.db"
@@ -515,13 +529,34 @@ async def execute_day_repair_staging(
     phase = "copy"
     encoding_status = ""
     completed_batch_count = 0
-    reused_batch_count = 0
+    reused_batch_count = len(plan.retained_batch_ids)
     encoding_diagnostics = ()
     try:
         if not resume:
             _copy_sqlite(memory_path, stage_db_path)
             mark(stage_dir, plan, 'encode')
         stage_store = MemoryV2Store(stage_db_path)
+        from .formal_box_policy import for_day
+        if plan.replay_day.batches and plan.replay_day.batches[0].batch.prompt_version.startswith('formal-box-'):
+            from .formal_box_day import compile_day
+            from .scene_planner import planner_for_ingest
+            repair_config = replace(plan.base_replay_config,
+                                    encoder_version=plan.replay_day.batches[0].batch.encoder_version)
+            formal_planner = planner_for_ingest(source, repair_config, memory_db_path=memory_path,
+                formal_dates=(plan.active_date,) if plan.formal_box_upgrade else ())
+            compiled = await compile_day(source, formal_planner, plan.replay_day, stage_store,
+                completed_before=plan.completed_before_active_date,
+                directory=root / '.formal-box-outputs', source_repair=True, model_call=model_call,
+                contract_repair=contract_repair,
+                authority_day=formal_planner.plan_active_date(plan.active_date))
+            request_count += compiled['request_count']
+            prompt_tokens += int(compiled['usage'].get('prompt_tokens') or 0)
+            completion_tokens += int(compiled['usage'].get('completion_tokens') or 0)
+            if compiled['status'] not in {'complete', 'cached'}:
+                from .online_recovery import safe_encoding_diagnostics
+                encoding_diagnostics = tuple(safe_encoding_diagnostics({'encoding_reports': compiled['reports']}))
+                phase = 'encode'
+                raise RuntimeError('formal_box_repair_incomplete')
         for batch_number, batch in enumerate(plan.replay_day.batches, 1):
             phase = "encode"
             encoding_status = ""
@@ -529,7 +564,7 @@ async def execute_day_repair_staging(
                 batch.batch, batch_sources=batch.batch_sources,
                 batch_source_validator=source.validate_batch_sources)
             if cached is not None:
-                if not source.validate_refs(tuple(ref for event in cached for ref in event.sources)):
+                if cached and not source.validate_refs(tuple(ref for event in cached for ref in event.sources)):
                     raise ValueError('cached encoding sources no longer match')
                 new_event_ids.extend(event.event_id for event in cached)
                 completed_batch_count += 1
@@ -571,6 +606,7 @@ async def execute_day_repair_staging(
         ).plan(
             active_date=plan.active_date,
             completed_before_active_date=plan.completed_before_active_date,
+            formal_box_upgrade=plan.formal_box_upgrade,
         )
         if not _same_plan(plan, current):
             raise RuntimeError("repair plan changed during staging")
@@ -579,7 +615,8 @@ async def execute_day_repair_staging(
         # Projection mutations must not destroy the paid, validated encodings.
         freeze_encoding(stage_dir, plan)
         replacements = _map_events(
-            stage_db_path, plan.previous_event_ids, new_event_ids
+            stage_db_path, plan.previous_event_ids, new_event_ids,
+            inherit_by_overlap=not plan.formal_box_upgrade,
         )
         _apply_event_replacements(stage_store, plan, replacements)
         phase = "projection"
@@ -589,7 +626,7 @@ async def execute_day_repair_staging(
             _thread_projections(stage_db_path, replacements),
         )
         _validate_stage_projection(
-            stage_db_path, plan.previous_event_ids, new_event_ids
+            stage_db_path, plan.previous_event_ids, new_event_ids,
         )
         phase = "manifest"
         manifest = build_day_repair_stage_manifest(stage_db_path, plan)

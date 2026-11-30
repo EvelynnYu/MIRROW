@@ -17,7 +17,27 @@ class ContinuationReviewError(RuntimeError):
     pass
 
 
-async def review(store, plan, judgments, *, source, provider=None, allow_call=True, usage=None, max_calls=1):
+def restore_clipped_review_ref(body, proposed, candidates):
+    """A single missing final character can be recovered from the frozen page."""
+    rows = body.get('thread_judgments') if isinstance(body, dict) else None
+    if not isinstance(rows, list) or len(rows) != len(proposed):
+        return body
+    refs = [row.get('candidate_ref') if isinstance(row, dict) else None for row in rows]
+    if any(not isinstance(ref, str) for ref in refs) or len(set(refs)) != len(refs):
+        return body
+    missing, extra = proposed - set(refs), set(refs) - proposed
+    if len(missing) != 1 or len(extra) != 1:
+        return body
+    full, clipped = missing.pop(), extra.pop()
+    if (len(full) != len(clipped) + 1 or not full.startswith(clipped) or
+            [c.ref for c in candidates if c.ref.startswith(clipped)] != [full]):
+        return body
+    return {**body, 'thread_judgments': [
+        {**row, 'candidate_ref': full} if ref == clipped else row for ref, row in zip(refs, rows)]}
+
+
+async def review(store, plan, judgments, *, source, provider=None, allow_call=True, usage=None, max_calls=1,
+                 recovery=None):
     proposed = {j.candidate_ref for j in judgments if j.outcome == 'continue'}
     if not proposed:
         return judgments
@@ -89,7 +109,8 @@ async def review(store, plan, judgments, *, source, provider=None, allow_call=Tr
                 if any(fresh[key] != frozen.get(key) for key in ('sources', 'event_evidence')):
                     raise ContinuationReviewError('continuation_sources_changed_before_review')
             return await transport_request(folder, kwargs, primary=selected, backup=backup,
-                max_calls=max_calls if allow_call else 0, usage=usage, preflight=preflight)
+                max_calls=max_calls if allow_call else 0, usage=usage, preflight=preflight,
+                **({'recovery': recovery} if recovery is not None else {}))
         if not allow_call:
             raise ContinuationReviewError('review_budget_required')
         state = {'identity': identity, 'status': 'started'}
@@ -112,7 +133,10 @@ async def review(store, plan, judgments, *, source, provider=None, allow_call=Tr
     if isinstance(raw, str):
         from wander_manager.flash_structured import parse_json_object
         raw = parse_json_object(raw)
-    parsed = parse_continuation_judgments(selected_plan, raw)
+    from .day_settlement_runner import _normalize_inconsistent_thread_judgments
+    normalized, _ = _normalize_inconsistent_thread_judgments(raw)
+    normalized = restore_clipped_review_ref(normalized, proposed, plan.continuation_candidates)
+    parsed = parse_continuation_judgments(selected_plan, normalized)
     if {j.candidate_ref for j in parsed} != proposed:
         raise ContinuationReviewError('review_coverage_incomplete')
     replacements = {j.candidate_ref: j for j in parsed}

@@ -81,15 +81,22 @@ async def run_day_repair(
     completed_before_active_date: str,
     max_requests_per_batch: int = 2,
     batch_encoder: BatchEncoder | None = None,
+    formal_box_upgrade: bool = False,
+    model_call=None,
+    contract_repair: bool = False,
 ) -> DayRepairRunResult:
     """Stage, promote, and clean one repair without refreshing read models."""
 
     memory_path = Path(memory_db_path).resolve()
     root = Path(stage_root).resolve()
+    from .source_materials import freeze_active_date
+    freeze_active_date(source, active_date, memory_db=memory_path,
+                       checkpoint_dirs=(root / '.formal-box-outputs',))
     planner = DayRepairPlanner(source, memory_path)
     plan = planner.plan(
         active_date=active_date,
         completed_before_active_date=completed_before_active_date,
+        formal_box_upgrade=formal_box_upgrade,
     )
     if not plan.ready:
         return DayRepairRunResult(
@@ -98,6 +105,8 @@ async def run_day_repair(
             repair_id=plan.repair_id,
         )
     staging_kwargs: dict[str, Any] = {}
+    from .store import MemoryV2Store
+    MemoryV2Store(memory_path)  # Upgrade only after actual repair work is selected.
     if batch_encoder is not None:
         staging_kwargs["batch_encoder"] = batch_encoder
     staged = await execute_day_repair_staging(
@@ -106,6 +115,8 @@ async def run_day_repair(
         memory_db_path=memory_path,
         stage_root=root,
         max_requests_per_batch=max_requests_per_batch,
+        model_call=model_call,
+        contract_repair=contract_repair,
         **staging_kwargs,
     )
     if not staged.staged:

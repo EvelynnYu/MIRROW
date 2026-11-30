@@ -457,16 +457,42 @@ async def _memory_v2_completed_before_active_date(closed_active_date: str='') ->
     now = datetime.now(pytz.timezone(TIMEZONE))
     return conservative_completed_before_active_date(now, active_topic_dates=active_topic_dates, explicitly_closed_active_date=closed_active_date)
 
-async def _run_memory_v2_online_ingest(trigger: str, *, closed_active_date: str='', after_tasks: tuple=(), activation=None) -> dict:
+async def _run_memory_v2_online_ingest(
+    trigger: str, *, closed_active_date: str = "", after_tasks: tuple = (), activation=None,
+) -> dict:
     """Run one body-free, bounded completed-day catch-up pass."""
+
     from memory_v2.online_ingest import ingest_completed_days_from_environment
+
     if after_tasks:
         await asyncio.gather(*(asyncio.shield(task) for task in after_tasks), return_exceptions=True)
-        _stamp_progress('memory_v2_online_ingest')
+        _stamp_progress("memory_v2_online_ingest")
     cutoff = await _memory_v2_completed_before_active_date(closed_active_date)
-    result = await ingest_completed_days_from_environment(completed_before_active_date=cutoff, trigger=trigger, on_work_started=activation.start if activation is not None else None, on_continuation_started=activation.start_continuation if activation is not None else None)
+    target = closed_active_date or (datetime.fromisoformat(cutoff) - timedelta(days=1)).date().isoformat()
+    result = await ingest_completed_days_from_environment(
+        completed_before_active_date=cutoff,
+        trigger=trigger,
+        target_active_dates=None if trigger == 'startup' else ((target,) if target < cutoff else ()),
+        on_work_started=activation.start if activation is not None else None,
+        on_continuation_started=activation.start_continuation if activation is not None else None,
+    )
     safe = result.safe_dict()
-    logger.info('Memory V2 online ingest: status=%s trigger=%s cutoff=%s candidates=%s repair_candidates=%s processed=%s repaired=%s ingested=%s requests=%s events=%s refresh=%s', safe['status'], safe['trigger'], safe['completed_before_active_date'], safe['candidate_count'], safe['repair_candidate_count'], safe['processed_count'], safe['repaired_count'], safe['ingested_count'], safe['request_count'], safe['event_count'], safe['refresh_status'])
+    logger.info(
+        "Memory V2 online ingest: status=%s trigger=%s cutoff=%s "
+        "candidates=%s repair_candidates=%s processed=%s repaired=%s "
+        "ingested=%s requests=%s events=%s refresh=%s",
+        safe["status"],
+        safe["trigger"],
+        safe["completed_before_active_date"],
+        safe["candidate_count"],
+        safe["repair_candidate_count"],
+        safe["processed_count"],
+        safe["repaired_count"],
+        safe["ingested_count"],
+        safe["request_count"],
+        safe["event_count"],
+        safe["refresh_status"],
+    )
     return safe
 
 def _schedule_memory_v2_online_ingest(trigger: str, *, closed_active_date: str='', after_tasks: tuple=()) -> bool:
@@ -2219,6 +2245,7 @@ async def chat(request: Request, message: Optional[str]=Form(None), model: str=F
             _first_topic_session_id = session_id
         inject_yesterday = True
     context_result = None
+    fallback_recalled_images = []
     if use_memory and get_context_scheduler() is not None:
         try:
             from chat_context_prefetch import prefetch_chat_context_inputs
@@ -2226,7 +2253,7 @@ async def chat(request: Request, message: Optional[str]=Form(None), model: str=F
             if voice_prosody:
                 from voice_manager.voice_cochlea import set_current_prosody
                 set_current_prosody(voice_prosody)
-            context_result = await asyncio.wait_for(get_context_scheduler().schedule_context(user_message=final_content_for_memory, persona=system_prompt or '', user_profile=user_profile, force_retrieve=False, session_id=session_id or '', is_new_topic=is_new_topic, inject_yesterday=inject_yesterday, away_duration_seconds=private_away_sec, away_reason=(away_info['away_reason'] if away_info else '') + _activity_interrupt_text or None, night_mode=night_mode, phone_browse_mode=phone_browse_mode, music_cochlea=music_mode, time_awareness_hint=time_hint, current_message_id=user_message_id, is_wander_active=False), timeout=30.0)
+            context_result = await asyncio.wait_for(get_context_scheduler().schedule_context(user_message=final_content_for_memory, private_chat_turn=True, persona=system_prompt or '', user_profile=user_profile, force_retrieve=False, session_id=session_id or '', is_new_topic=is_new_topic, inject_yesterday=inject_yesterday, away_duration_seconds=private_away_sec, away_reason=(away_info['away_reason'] if away_info else '') + _activity_interrupt_text or None, night_mode=night_mode, phone_browse_mode=phone_browse_mode, music_cochlea=music_mode, time_awareness_hint=time_hint, current_message_id=user_message_id, is_wander_active=False), timeout=30.0)
             messages = list(context_result.formatted_messages)
             memory_used = len(context_result.memories) > 0
             logger.debug(f'Context scheduler success: {len(context_result.memories)} memories, {len(messages)} messages')
@@ -2248,7 +2275,7 @@ async def chat(request: Request, message: Optional[str]=Form(None), model: str=F
             messages.append(Message(role='system', content=system_prompt))
         if use_memory and get_context_scheduler() is None:
             from memory_v2.context_shadow import recall_context_from_environment
-            observation, memory_text = await asyncio.to_thread(recall_context_from_environment, final_content_for_memory, reference_date=datetime.now().date(), session_id=session_id)
+            observation, memory_text = await asyncio.to_thread(recall_context_from_environment, final_content_for_memory, reference_date=datetime.now().date(), session_id=session_id, current_message_id=user_message_id or '', chat_images=fallback_recalled_images)
             if memory_text:
                 messages.append(Message(role='system', content=memory_text))
                 memory_used = True
@@ -2287,7 +2314,7 @@ async def chat(request: Request, message: Optional[str]=Form(None), model: str=F
             _sop_lock_owned = True
             scheduler_message_id = user_message_id or getattr(user_msg, 'id', '') or f'user_{now_iso()}'
             try:
-                scheduler_result = await behavior_scheduler.process_message(user_message=text_for_llm or final_content_for_memory, conversation_history=conv_history, system_prompt=system_prompt_for_scheduler, night_mode_enabled=night_mode, platform=_request_platform.get(), session_id=session_id, images=image_data_urls if image_data_urls else None, message_id=scheduler_message_id, turn_id=scheduler_message_id, inspection_call_id=getattr(context_result, 'call_id', ''), raw_user_message=final_content_for_memory)
+                scheduler_result = await behavior_scheduler.process_message(user_message=text_for_llm or final_content_for_memory, conversation_history=conv_history, system_prompt=system_prompt_for_scheduler, night_mode_enabled=night_mode, platform=_request_platform.get(), session_id=session_id, images=image_data_urls if image_data_urls else None, retained_images=getattr(context_result, "recalled_images", fallback_recalled_images), message_id=scheduler_message_id, turn_id=scheduler_message_id, inspection_call_id=getattr(context_result, 'call_id', ''), raw_user_message=final_content_for_memory)
             except Exception:
                 _turn_guard.fail(_http_turn_claim)
                 raise
@@ -2598,7 +2625,7 @@ async def websocket_behavior_chat(websocket: WebSocket):
                         if voice_prosody:
                             from voice_manager.voice_cochlea import set_current_prosody as _set_vp
                             _set_vp(voice_prosody)
-                        context_result = await asyncio.wait_for(get_context_scheduler().schedule_context(user_message=final_message, persona=system_prompt or '', user_profile=user_profile, force_retrieve=False, session_id=session_id or '', is_new_topic=is_new_topic, inject_yesterday=inject_ws_yesterday, away_duration_seconds=ws_private_away_sec, away_reason=(away_info['away_reason'] if away_info else '') + _ws_activity_interrupt_text or None, night_mode=night_mode, phone_browse_mode=phone_browse_mode, music_cochlea=music_mode, time_awareness_hint=ws_time_hint, current_message_id=user_message_id, is_wander_active=False), timeout=30.0)
+                        context_result = await asyncio.wait_for(get_context_scheduler().schedule_context(user_message=final_message, private_chat_turn=True, persona=system_prompt or '', user_profile=user_profile, force_retrieve=False, session_id=session_id or '', is_new_topic=is_new_topic, inject_yesterday=inject_ws_yesterday, away_duration_seconds=ws_private_away_sec, away_reason=(away_info['away_reason'] if away_info else '') + _ws_activity_interrupt_text or None, night_mode=night_mode, phone_browse_mode=phone_browse_mode, music_cochlea=music_mode, time_awareness_hint=ws_time_hint, current_message_id=user_message_id, is_wander_active=False), timeout=30.0)
                     except asyncio.TimeoutError:
                         logger.warning('WebSocket 上下文调度超时，使用降级上下文')
                         if system_prompt:
@@ -2674,7 +2701,7 @@ async def websocket_behavior_chat(websocket: WebSocket):
                 await _sop_lock.acquire()
                 scheduler_message_id = user_message_id or getattr(ws_user_msg, 'id', '') or f'user_{now_iso()}'
                 try:
-                    result = await behavior_scheduler.process_message(user_message=user_msg_for_llm, conversation_history=conversation_history, system_prompt=system_prompt, night_mode_enabled=night_mode, platform=_request_platform.get(), session_id=session_id, images=ws_image_data_urls if ws_image_data_urls else None, message_id=scheduler_message_id, turn_id=scheduler_message_id, inspection_call_id=getattr(context_result, 'call_id', ''), raw_user_message=final_message)
+                    result = await behavior_scheduler.process_message(user_message=user_msg_for_llm, conversation_history=conversation_history, system_prompt=system_prompt, night_mode_enabled=night_mode, platform=_request_platform.get(), session_id=session_id, images=ws_image_data_urls if ws_image_data_urls else None, retained_images=getattr(context_result, "recalled_images", ()), message_id=scheduler_message_id, turn_id=scheduler_message_id, inspection_call_id=getattr(context_result, 'call_id', ''), raw_user_message=final_message)
                     try:
                         await status_callback('reply_finalizing', {'session_id': session_id, 'user_message_id': user_message_id})
                     except Exception:

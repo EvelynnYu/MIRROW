@@ -87,3 +87,17 @@ def get_request_identity() -> tuple[str, str, str]:
         _request_message_id.get(),
         _request_turn_id.get(),
     )
+
+
+_request_visual_transport: ContextVar[bool] = ContextVar('behavior_visual_transport', default=False)
+
+def set_request_visual_transport(enabled: bool) -> Token:
+    return _request_visual_transport.set(bool(enabled))
+
+
+def reset_request_visual_transport(token: Token) -> None:
+    _request_visual_transport.reset(token)
+
+
+def has_request_visual_transport() -> bool:
+    return _request_visual_transport.get()

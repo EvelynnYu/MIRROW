@@ -34,6 +34,57 @@ def event_revision(row):
     return _digest({key: row.get(key) for key in EVENT_FIELDS})
 
 
+def stored_views(connection, event_rows, authority_path):
+    """Use the same encoded-source proof for every event reader."""
+    sources = {event['id']: [dict(row) for row in connection.execute(
+        'SELECT s.*, b.content_digest AS encoded_digest FROM event_sources s '
+        'JOIN events e ON e.id=s.event_id LEFT JOIN encoding_batch_sources b '
+        'ON b.batch_id=e.batch_id AND b.message_id=s.message_id WHERE s.event_id=? '
+        'ORDER BY s.source_order', (event['id'],))] for event in event_rows}
+    return EventSourceReviews(authority_path).prepare(event_rows, sources), sources
+
+
+def compact_review_patches(connection, settlement_id, authority_source):
+    """Locate explicit day excerpts; replacement prose comes from the verified event."""
+    if not getattr(authority_source, 'db_path', None):
+        return {}
+    reviews = EventSourceReviews(authority_source.db_path)
+    try:
+        ids = {r['event_id'] for r in reviews._read() if isinstance(r, dict)
+               and isinstance(r.get('compact_excerpt'), dict)
+               and r['compact_excerpt'].get('settlement_id') == settlement_id}
+        if not ids:
+            return {}
+        rows = connection.execute('SELECT * FROM events WHERE id IN (' +
+                                  ','.join('?' for _ in ids) + ')', tuple(ids)).fetchall()
+        views, _ = stored_views(connection, rows, authority_source.db_path)
+        return {eid: (v['compact_excerpt'], v['summary']) for eid, v in views.items()
+                if v.get('compact_excerpt', {}).get('settlement_id') == settlement_id}
+    except (AttributeError, KeyError, OSError, TypeError, ValueError, sqlite3.Error):
+        return {}
+
+
+def apply_compact_excerpts(summary, order, event_ids, patches):
+    edits = []
+    for eid in event_ids:
+        if eid not in patches:
+            continue
+        item, replacement = patches[eid]
+        old = item.get('excerpt')
+        if (item.get('item_order') == order and isinstance(old, str) and old and summary.count(old) == 1
+                and hashlib.sha256(summary.encode('utf8')).hexdigest() == item.get('paragraph_sha256')):
+            start = summary.index(old)
+            edits.append((start, start + len(old), replacement))
+    end = len(summary)
+    result = summary
+    for start, stop, replacement in sorted(edits, reverse=True):
+        if stop > end:
+            return summary
+        result = result[:start] + replacement + result[stop:]
+        end = start
+    return result
+
+
 def read_raw_rows(path, ids):
     """Only quote-bearing row fields; reasoning, images and credentials excluded."""
     ids = tuple(dict.fromkeys(ids))
@@ -95,8 +146,7 @@ class EventSourceReviews:
         self._file_digest = hashlib.sha256(raw).hexdigest()
         data = json.loads(raw)
         if (not isinstance(data, dict) or type(data.get('version')) is not int or data.get('version') != VERSION
-                or data.get('enabled') is not True or not isinstance(data.get('entries'), list)
-                or len(data['entries']) > 500):
+                or data.get('enabled') is not True or not isinstance(data.get('entries'), list)):
             raise ValueError('review_contract_invalid')
         return data['entries']
 
@@ -112,6 +162,9 @@ class EventSourceReviews:
                           for p in e['sources']) for e in entries):
                 return {}
             events = {row['id']: dict(row) for row in event_rows}
+            entries = [entry for entry in entries if entry['event_id'] in events]
+            if not entries:
+                return {}
             ids = [p['message_id'] for e in entries for p in e.get('sources', [])]
             raw_rows = read_raw_rows(self.authority_path, ids)
             from .conversation_source import ConversationSource, digest_text
@@ -158,6 +211,11 @@ class EventSourceReviews:
                        for mid, _, quote in versions):
                     continue
                 attributes = json.loads(event['attributes_json'] or '{}')
+                if 'topic' in entry:
+                    topic = entry['topic']
+                    if not isinstance(topic, str) or not topic.strip():
+                        continue
+                    attributes['topic'] = topic.strip()
                 from .recurrence import validated_label
                 label = validated_label(entry.get('recurrence_label'), entry.get('recurrence_confidence'))
                 if label:
@@ -182,9 +240,11 @@ class EventSourceReviews:
                                     'occurrence_key': str(overview['activity_id']) + ':' + str(node['node_id']),
                                     'discussion_key': eid, 'source_message_id': mid,
                                     'source_date': row['active_date'], 'temporal_status': 'occurred'})
-                if music:
+                if music and not attributes.get('source_parts_version'):
                     attributes['recorded_music'] = music
                 result[eid] = {'summary': summary.strip(), 'attributes': attributes, 'sources': versions}
+                if isinstance(entry.get('compact_excerpt'), dict):
+                    result[eid]['compact_excerpt'] = entry['compact_excerpt']
             except (ValueError, TypeError, KeyError, AttributeError):
                 continue
         return result

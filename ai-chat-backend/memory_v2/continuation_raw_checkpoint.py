@@ -139,7 +139,7 @@ def restore_returned(store, settlement_id, model):
     return restored
 
 
-def returned_dates(connection, source_namespace, before_active_date):
+def returned_dates(connection, source_namespace, before_active_date, *, target_active_dates=None):
     """Read-only nominations, not proof of valid output and never a paid grant."""
     db_path = next((r[2] for r in connection.execute('PRAGMA database_list') if r[1] == 'main'), '')
     if not db_path:
@@ -148,15 +148,18 @@ def returned_dates(connection, source_namespace, before_active_date):
     folder = path.with_name('.' + path.name + '.continuation-outputs')
     if not folder.is_dir():
         return ()
+    from .repair_batches import current_settlement_clause
     rows = connection.execute(f"""SELECT s.active_date,r.id,r.input_digest FROM day_settlements s
         JOIN continuation_page_requests r ON r.settlement_id=s.id
         LEFT JOIN {output_relation(connection)} o ON o.page_id=r.id
         LEFT JOIN continuation_page_commits c ON c.page_id=r.id
         LEFT JOIN continuation_page_blocks b ON b.page_id=r.id
         WHERE s.source_namespace=? AND s.active_date<? AND c.page_id IS NULL AND b.page_id IS NULL
-          AND (o.page_id IS NULL OR o.status!='validated')""", (source_namespace, before_active_date))
+          AND (o.page_id IS NULL OR o.status!='validated') AND {current_settlement_clause(connection)}""", (source_namespace, before_active_date))
     dates = set()
     for row in rows:
+        if target_active_dates is not None and row['active_date'] not in target_active_dates:
+            continue
         try:
             value = json.loads((folder / (row['id'] + '.json')).read_text('utf8'))
             if (value.get('status') == 'returned' and value.get('raw_digest') == _digest(value.get('raw_output'))

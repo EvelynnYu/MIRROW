@@ -15,6 +15,16 @@ from context_builder.text_utils import build_tool_history_fact, strip_internal_h
 logger = logging.getLogger(__name__)
 _WEEKDAYS_CN = ['星期一', '星期二', '星期三', '星期四', '星期五', '星期六', '星期日']
 
+def build_random_remembrance(**_kwargs) -> str:
+    """One older record surfacing on its own; material for the planning turn."""
+    try:
+        from .random_remembrance import draw, render
+        return render(draw())
+    except Exception:
+        logger.debug("random remembrance unavailable", exc_info=True)
+        return ""
+
+
 def build_time_section() -> str:
     """构建时间上下文（工作日/休息日 + 日期时间）。"""
     now = datetime.now()
@@ -1108,3 +1118,5 @@ def build_last_user_message_ago() -> list:
         return [{'role': 'system', 'content': f'距人类伙伴最后一条消息：{_fmt_last_msg_ago(sec)}', '_ts': '9999', '_section': 'last_user_message_ago'}]
     except Exception:
         return []
+
+_INGREDIENTS['random_remembrance'] = build_random_remembrance

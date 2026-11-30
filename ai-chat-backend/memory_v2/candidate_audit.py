@@ -17,11 +17,12 @@ from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any, Iterable, Mapping, Sequence
 
+from .day_settlement import MAX_DAY_COMPACT_SUMMARY_CHARS
 from .day_settlement_candidates import is_long_gap_without_back_reference
 from .day_settlement_lineage import effective_event_thread_status_sql
 from .models import BatchSourceRef, digest_batch_sources
 from .schema import SCHEMA_VERSION
-from .source_projection import memory_source_content
+from .conversation_source import ConversationSource
 
 
 AUDIT_VERSION = "memory-v2-candidate-audit-v2"
@@ -346,15 +347,18 @@ def audit_candidate(
         ):
             raw_by_row[int(row["id"])] = row
 
+        source_reader = ConversationSource(conversation_path)
+        materials = {message.row_id: message for message in source_reader._material_rows(list(raw_by_row.values()))}
         batch_source_mismatches: list[str] = []
         sources_by_batch: dict[str, list[BatchSourceRef]] = {}
+        from .uncited_source_revision import load_reviews, reviewed_source
+        reviews = load_reviews(memory)
         for source in memory.execute(
-            "SELECT batch_id, message_row_id, message_id, session_id, active_date, "
-            "calendar_date, source_ts, source_role, source_kind, source_event_type, "
-            "content_digest, source_order FROM encoding_batch_sources "
+            "SELECT * FROM encoding_batch_sources "
             "ORDER BY batch_id, source_order"
         ):
             batch_id = str(source["batch_id"])
+            current = reviewed_source(source, reviews)
             raw = raw_by_row.get(int(source["message_row_id"]))
             if raw is None or any(
                 (
@@ -367,8 +371,9 @@ def audit_candidate(
                     _source_kind(raw) != str(source["source_kind"]),
                     str(raw["event_type"] or "")
                     != str(source["source_event_type"] or ""),
-                    _digest_text(memory_source_content(dict(raw)) or "")
-                    != str(source["content_digest"]),
+                    materials[int(raw['id'])].raw_digest != dict(current).get('raw_digest', ''),
+                    _digest_text(materials[int(raw['id'])].content)
+                    != str(current["content_digest"]),
                 )
             ):
                 batch_source_mismatches.append(
@@ -384,6 +389,7 @@ def audit_candidate(
                     source_ts=str(source["source_ts"]),
                     source_role=str(source["source_role"]),
                     content_digest=str(source["content_digest"]),
+                    raw_digest=dict(source).get('raw_digest', ''),
                     source_kind=str(source["source_kind"]),
                     source_event_type=str(source["source_event_type"]),
                 )
@@ -473,7 +479,7 @@ def audit_candidate(
                 elif start is None or end is None:
                     mismatch = True
                 else:
-                    content = memory_source_content(dict(raw)) or ""
+                    content = materials[int(raw['id'])].content
                     start_int, end_int = int(start), int(end)
                     mismatch = mismatch or not (0 <= start_int < end_int <= len(content))
                     if not mismatch:
@@ -610,7 +616,7 @@ def audit_candidate(
                 for event_id in event_ids
             ):
                 compact_day_mismatches.append(str(item["id"]))
-            if not str(item["summary"]).strip() or len(str(item["summary"])) > 1400:
+            if not str(item["summary"]).strip() or len(str(item["summary"])) > MAX_DAY_COMPACT_SUMMARY_CHARS:
                 compact_over_limit.append(str(item["id"]))
             summary = str(item["summary"])
             if len(summary) > 450:

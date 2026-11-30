@@ -26,11 +26,9 @@ def corrected_source_ids(day, memory_paths=None, *, authority_path=None):
                 WHERE e.active_date=? AND s.status IN ('superseded','retracted')''', (day,))
             ids.update(row[0] for row in rows)
             if authority_path is not None:
-                from .source_reviews import EventSourceReviews
+                from .source_reviews import stored_views
                 events = [dict(r) for r in db.execute('SELECT * FROM events WHERE active_date=?', (day,))]
-                sources = {e['id']: [dict(r) for r in db.execute('SELECT * FROM event_sources WHERE event_id=?', (e['id'],))]
-                           for e in events}
-                reviewed = EventSourceReviews(authority_path).prepare(events, sources)
+                reviewed, sources = stored_views(db, events, authority_path)
                 for event in events:
                     view = reviewed.get(event['id'])
                     if view and view['summary'] != event['summary']:

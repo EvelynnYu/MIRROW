@@ -11,6 +11,14 @@ class ReviewTransportError(RuntimeError):
     pass
 
 
+PUBLIC_ERRORS = frozenset('''review_attempt_busy review_backup_duplicates_primary
+review_sources_changed_requires_explicit_recovery review_output_changed
+review_result_requires_attention review_budget_required review_source_changed_before_request
+review_sources_exhausted review_provider_timeout review_provider_connection_error
+review_provider_http_error review_recovery_identity_invalid review_recovery_original_changed
+review_recovery_requires_failed_attempt'''.split())
+
+
 def source_identity(source):
     result = {'station': {k: source['station'][k] for k in ('base_url', 'protocol')},
             'model': {k: source['model'].get(k) for k in
@@ -28,19 +36,20 @@ def backup_eligible(provider):
 
 
 async def request(folder, kwargs, *, primary, backup=None, max_calls=1, usage=None,
-                  preflight=lambda: None, invoke=None):
+                  preflight=lambda: None, invoke=None, recovery=None):
     from backup_files import backup_lock, BackupError
     folder.mkdir(parents=True, exist_ok=True)
     lock_name = 'review-' + _digest(kwargs['messages']) + '.lock'
     try:
         with backup_lock(folder, lock_name):
             return await _request(folder, kwargs, primary=primary, backup=backup,
-                                  max_calls=max_calls, usage=usage, preflight=preflight, invoke=invoke)
+                                  max_calls=max_calls, usage=usage, preflight=preflight, invoke=invoke,
+                                  recovery=recovery)
     except BackupError as exc:
         raise ReviewTransportError('review_attempt_busy') from exc
 
 
-async def _request(folder, kwargs, *, primary, backup, max_calls, usage, preflight, invoke):
+async def _request(folder, kwargs, *, primary, backup, max_calls, usage, preflight, invoke, recovery=None):
     if type(max_calls) is not int or max_calls < 0:
         raise ValueError('invalid_review_call_budget')
     sources = [primary] + ([backup] if backup is not None else [])
@@ -50,6 +59,9 @@ async def _request(folder, kwargs, *, primary, backup, max_calls, usage, preflig
     identity = {'version': 'occurrence-review-transport-v1', 'messages': wire}
     path = folder / ('transport-' + _digest(identity) + '.json')
     pins = [_digest(source_identity(s)) for s in sources]
+    if recovery is not None:
+        from .continuation_review_recovery import recovery_record
+        path, identity = recovery_record(folder, path, identity, pins, recovery)
     state = json.loads(path.read_text('utf-8')) if path.exists() else {
         'identity': identity, 'sources': pins, 'attempts': []}
     if state.get('identity') != identity or state.get('sources') != pins:
@@ -104,7 +116,9 @@ async def _request(folder, kwargs, *, primary, backup, max_calls, usage, preflig
             if result.status == 'ok':
                 return result.raw_content
             if not backup_eligible(provider):
-                raise ReviewTransportError('review_provider_' + result.status)
+                # Exact provider failure is retained above. This public state
+                # has no automatic retry path, including returned bad output.
+                raise ReviewTransportError('review_result_requires_attention')
         except BaseException:
             # Unknown exceptions/cancellation leave the reserved started marker.
             # A saved structured provider failure remains eligible as recorded.

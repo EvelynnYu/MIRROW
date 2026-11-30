@@ -1,7 +1,7 @@
 """Exact review coverage, not a semantic entailment or personality rule.
 
 Every changed theme is accounted for by source-bound assertions or explicit
-verbatim retention. The reviewer still decides mehuman, scope and duration.
+verbatim retention. The reviewer still decides meaning, scope and duration.
 """
 import re
 
@@ -74,9 +74,9 @@ def retained_parts(assertion, section, before, unit):
 
 
 def retained_removed(finding, unit):
-    """Pure structural moves preserve every removed body's mehumanful text.
+    """Pure structural moves preserve every removed body's meaningful text.
 
-    New-mehuman revisions stay with semantic review. This check is only a
+    New-meaning revisions stay with semantic review. This check is only a
     lossless-transfer contract, not a rule deciding which belief remains valid.
     """
     if unit.get('facet') != '__restructure__' or finding.get('grounds'):

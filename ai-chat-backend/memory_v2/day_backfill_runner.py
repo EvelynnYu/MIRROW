@@ -97,7 +97,23 @@ async def run_backfill_day(
         _resolve_encoding_quality,
     )
 
+    from .source_materials import freeze_active_date
+    freeze_active_date(source, active_date, memory_db=work_db_path)
+    from .scene_planner import planner_for_ingest
+    from .formal_box_policy import published_dates
+    if active_date in published_dates(work_db_path, planner.config.source_namespace):
+        planner = planner_for_ingest(source, planner.config, memory_db_path=work_db_path)
     day = planner.plan_active_date(active_date)
+    from .day_source_coverage import inspect_day_source_coverage
+    from .day_repair import day_authority_digest
+    repaired = False
+    if work_db_path is not None and Path(work_db_path).is_file():
+        coverage = inspect_day_source_coverage(work_db_path, day,
+            source_namespace=planner.config.source_namespace, authority_digest=day_authority_digest(day))
+        repaired = coverage.repaired_complete
+        if repaired:
+            from .repair_batches import effective_day
+            day = effective_day(work_db_path, source, day, namespace=planner.config.source_namespace)
     if type(max_continuation_pages) is not int or max_continuation_pages < 0:
         raise ValueError("max_continuation_pages_must_be_nonnegative")
     settlement_cutoff = completed_before_active_date or _completed_before(active_date)
@@ -136,12 +152,32 @@ async def run_backfill_day(
         else:
             resolved_work_db = Path(work_db_path)
         store = MemoryV2Store(resolved_work_db)
+        from .formal_box_policy import for_day
+        formal = for_day(active_date, memory_db_path=resolved_work_db)
+        if formal and not repaired:
+            from .formal_box_day import compile_day
+            compiled = await compile_day(source, planner, day, store, completed_before=settlement_cutoff)
+            encoding_reports.extend(compiled['reports'])
+            if compiled['status'] not in {'complete', 'cached'}:
+                return {**base, 'status': 'formal_box_' + compiled['status'],
+                        'error': 'formal_box_assembly_incomplete', 'temporary_commit_valid': False,
+                        'request_count': compiled['request_count'], 'encoding_request_count': compiled['request_count'],
+                        'settlement_request_count': 0, 'usage': compiled['usage'],
+                        'encoding_reports': encoding_reports, 'settlement_report': empty_settlement}
         for batch_index, plan in enumerate(day.batches, start=1):
             cached_events = store.load_completed_events(
                 plan.batch,
                 batch_sources=plan.batch_sources,
                 batch_source_validator=source.validate_batch_sources,
             )
+            if repaired and cached_events is None:
+                raise ValueError('repaired_day_lost_verified_batch')
+            if formal and not repaired and cached_events is None:
+                return {**base, 'status': 'formal_box_source_changed',
+                        'temporary_commit_valid': False, 'request_count': compiled['request_count'],
+                        'encoding_request_count': compiled['request_count'], 'settlement_request_count': 0,
+                        'usage': compiled['usage'], 'encoding_reports': encoding_reports,
+                        'settlement_report': empty_settlement}
             if cached_events is None:
                 from .scene_digest_store import SceneDigestStore, cache_path
                 pending = SceneDigestStore(cache_path(source)).load(plan, source)
@@ -151,6 +187,8 @@ async def run_backfill_day(
             if cached_events is not None:
                 parsed = ParsedEncoding(events=cached_events)
                 parsed_batches.append(parsed)
+                if formal:
+                    continue  # Formal assembly has its own saved output reports.
                 cached_quality = assess_encoding_quality(parsed, plan).safe_dict()
                 if repair_quality and cached_quality["review_required"]:
                     encoding_reports.append(
@@ -247,12 +285,13 @@ async def run_backfill_day(
         encoding_usage = _combined_usage(
             *(item.get("usage", {}) for item in encoding_reports)
         )
-        adapter = FlashDaySettlementModelAdapter()
+        adapter = FlashDaySettlementModelAdapter(authority_source=source)
         settlement = await settle_completed_day(
             store,
             active_date=active_date,
             completed_before_active_date=settlement_cutoff,
             model_call=adapter,
+            source=source,
         )
         settlement_report = settlement.safe_dict()
         settlement_usage = adapter.safe_usage()
@@ -324,16 +363,16 @@ async def run_backfill_day(
     from .scene_reconstruction import reconstruct_day
     from .scene_planner import SceneReplayPlanner, scene_start_date
     reconstruction = {'status': 'skipped', 'request_count': 0}
-    if scene_start_date() and active_date >= scene_start_date():
+    if not formal and scene_start_date() and active_date >= scene_start_date():
         from .scene_digest_store import SceneDigestStore, cache_path
         from scene_manager.scene import configured_gap_minutes
         cache = SceneDigestStore(cache_path(source), create=True)
         closed = SceneReplayPlanner(source, gap_minutes=configured_gap_minutes()).boxes_for_day(
             active_date, completed_before=settlement_cutoff)
-        encodings = {plan.batch.batch_id: parsed for plan, parsed in zip(day.batches, parsed_batches)}
+        encodings = {plan.batch.source_digest: parsed for plan, parsed in zip(day.batches, parsed_batches)}
         for box in closed:
             for plan in box.batches:
-                parsed = encodings.get(plan.batch.batch_id)
+                parsed = encodings.get(plan.batch.source_digest)
                 if parsed is not None and cache.load(plan, source) is None:
                     cache.save(box, plan, parsed, {'request_count': 0, 'reused_canonical': True}, source)
         reconstruction = await reconstruct_day(source, active_date,

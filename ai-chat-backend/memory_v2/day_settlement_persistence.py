@@ -11,6 +11,7 @@ from .day_settlement import (
     day_settlement_input_digest,
     resolve_day_settlement_id,
     validate_day_settlement_plan,
+    uses_box_day_settlement,
 )
 from .day_settlement_assembler import DaySettlementAssembly
 from .day_settlement_runner import (
@@ -90,7 +91,7 @@ def prepare_day_settlement_draft(
         or run_result.source_digest != plan.source_digest
         or run_result.execution_digest != expected_execution_digest
         or run_result.prompt_version != day_settlement_prompt_version(plan.active_date)
-        or run_result.model_call_count != 1
+        or run_result.model_call_count != (0 if uses_box_day_settlement(plan.active_date) else 1)
     ):
         raise DaySettlementPersistenceError(
             "run identity does not match its frozen day-settlement assembly"
@@ -115,6 +116,8 @@ def prepare_day_settlement_draft(
         )
         for item in run_result.parsed.day_compact
     )
+    if uses_box_day_settlement(plan.active_date) and compact_items:
+        raise DaySettlementPersistenceError("box settlement must not write a daily compact")
 
     judgments: list[DayThreadJudgmentDraft] = []
     result_judgments: list[dict[str, object]] = []

@@ -97,7 +97,7 @@ class DaySettlementCheckpoint:
             "inventory_digest": _digest(inventory_payload(assembly.candidate_inventory)),
             "request_digest": _digest(build_day_settlement_messages(plan)),
             "schema_digest": _digest(day_settlement_response_schema(
-                include_scenes=_include_legacy_scene_groups(plan.active_date))),
+                include_scenes=_include_legacy_scene_groups(plan.active_date), day_events=plan.day_events)),
             "max_output_tokens": max_output_tokens,
         }
         db_path = Path(db_path)

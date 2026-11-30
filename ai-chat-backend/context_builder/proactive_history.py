@@ -2,7 +2,7 @@
 
 Only WANDER_PUSH/SENTINEL_PUSH/REMINDER_PUSH use this module.  FULL_CHAT keeps
 the existing complete-yesterday path.  There is no model call here: the
-Memory V2 day compacts are the factual skeleton while
+Memory V2 boxes for the day are the factual timeline while
 ``conversation_messages`` remains the authoritative source for every raw
 excerpt.  Pre-V2 days retain the structured-diary fallback.
 """
@@ -10,7 +10,10 @@ excerpt.  Pre-V2 days retain the structured-diary fallback.
 from __future__ import annotations
 
 import re
-from datetime import datetime
+from datetime import datetime, timezone
+from zoneinfo import ZoneInfo
+from time_utils import TIMEZONE
+from memory_v2.source_time import instant
 from typing import Any, Dict, Iterable, List, Optional, Sequence, Set
 
 from diary_structured import structured_data_is_usable
@@ -29,17 +32,14 @@ MESSAGE_MAX_CHARS = 700
 
 def _parse_ts(value: Any) -> Optional[datetime]:
     try:
-        text = str(value or "").replace("Z", "+00:00")
-        return datetime.fromisoformat(text)
+        return instant(value).astimezone(ZoneInfo(TIMEZONE))
     except (TypeError, ValueError):
         return None
 
 
 def _timestamp_label(value: Any) -> str:
-    text = str(value or "")
-    if "T" in text:
-        return text[11:16]
-    return text[:16]
+    stamp = _parse_ts(value)
+    return stamp.strftime("%H:%M") if stamp else str(value or "")[:16]
 
 
 def _message_id(message: Dict[str, Any]) -> str:
@@ -80,7 +80,8 @@ def _normalise_messages(messages: Iterable[Dict[str, Any]]) -> List[Dict[str, An
             continue
         seen.add(key)
         result.append(item)
-    result.sort(key=lambda item: (_parse_ts(item.get("timestamp")) or datetime.min, _message_id(item)))
+    result.sort(key=lambda item: (_parse_ts(item.get("timestamp")) or datetime.min.replace(tzinfo=timezone.utc),
+                                  _message_id(item)))
     return result
 
 
@@ -208,8 +209,10 @@ def build_compact_yesterday_context(
         valid_message_ids = {_message_id(message) for message in raw_messages if _message_id(message)}
         timeline_source = "memory_v2"
         try:
-            from memory_v2.day_projection import load_day_compact_projection
-            day_projection = load_day_compact_projection(target_date)
+            from memory_v2.day_boxes import box_label, day_materials, load_day_boxes
+            from memory_v2.conversation_source import ConversationSource
+            day_projection = load_day_boxes(target_date,
+                authority_source=ConversationSource(chronicle.db_path, canonical_sessions_only=True))
         except Exception:
             day_projection = None
         if day_projection:
@@ -247,7 +250,19 @@ def build_compact_yesterday_context(
             timeline.append(item)
         if not timeline:
             return None
-        timeline_text = _timeline_text(timeline)
+        if day_projection:
+            selected = [row for row in day_projection['items'] if valid_message_ids.intersection(row['message_ids'])]
+            timeline_text = '\n'.join(item.text for item in day_materials(target_date, selected))
+            if len(timeline_text) > TIMELINE_MAX_CHARS:
+                from .cross_day_selection import select_summary_items
+                titles = [dict(row, summary=box_label(row)) for row in selected]
+                kept, blocks, note = select_summary_items(titles, budget=TIMELINE_MAX_CHARS,
+                    label=lambda row: _parse_ts(row['start_ts']).strftime('%Y-%m-%d %H:%M'))
+                visible = {row['order'] for row in kept}
+                timeline = [entry for row, entry in zip(selected, timeline, strict=True) if row['order'] in visible]
+                timeline_text = '\n'.join(filter(None, [note, *(blocks[row['order']] for row in kept)]))
+        else:
+            timeline_text = _timeline_text(timeline)
         scene_text, scene_ids = _last_continuous_scene(raw_messages)
         related = _related_text(timeline, raw_messages, context_query, scene_ids)
         parts = [timeline_text]

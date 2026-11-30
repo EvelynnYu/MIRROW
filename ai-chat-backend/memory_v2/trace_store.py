@@ -20,9 +20,9 @@ from pathlib import Path
 from typing import Any, Mapping, Sequence
 
 
-TRACE_SCHEMA_VERSION = 3
-TRACE_PIPELINE_VERSION = "memory-v2-context-support-v6"
-TRACE_PROJECTION_VERSION = "memory-v2-attributed-recollection-v6"
+TRACE_SCHEMA_VERSION = 4
+TRACE_PIPELINE_VERSION = "memory-v2-dialogue-evidence-v8"
+TRACE_PROJECTION_VERSION = "memory-v2-source-representatives-v7"
 TRACE_INDEX_VERSION = "memory-v2-recall-two-lane-v3"
 TRACE_FEEDBACK_LABELS = frozenset(
     {"accurate", "missed", "wrong_or_crossed", "too_much"}
@@ -93,6 +93,14 @@ ON memory_recall_traces(assistant_message_id);
 
 CREATE INDEX IF NOT EXISTS idx_memory_recall_traces_user
 ON memory_recall_traces(user_message_id);
+
+CREATE TABLE IF NOT EXISTS memory_recall_candidate_details (
+    trace_id TEXT NOT NULL,
+    rank INTEGER NOT NULL,
+    candidate_json TEXT NOT NULL,
+    PRIMARY KEY(trace_id, rank),
+    FOREIGN KEY(trace_id) REFERENCES memory_recall_traces(trace_id) ON DELETE CASCADE
+);
 
 CREATE TABLE IF NOT EXISTS memory_recall_feedback (
     feedback_id TEXT PRIMARY KEY,
@@ -191,11 +199,11 @@ def _redact(value: Any) -> Any:
         return value
 
 
-def _json_text(value: Any) -> str:
+def _json_text(value: Any, *, max_chars: int | None = _MAX_JSON_CHARS) -> str:
     encoded = json.dumps(
         _redact(value), ensure_ascii=False, separators=(",", ":"), default=str
     )
-    if len(encoded) > _MAX_JSON_CHARS:
+    if max_chars is not None and len(encoded) > max_chars:
         raise ValueError("memory recall diagnostic payload exceeds its local bound")
     return encoded
 
@@ -237,7 +245,7 @@ class MemoryRecallTraceStore:
                     "VALUES (1, ?, ?, ?)",
                     (TRACE_SCHEMA_VERSION, now, now),
                 )
-            elif int(row["schema_version"]) in {1, 2}:
+            elif int(row["schema_version"]) in {1, 2, 3}:
                 columns = {
                     str(item["name"])
                     for item in connection.execute(
@@ -275,6 +283,12 @@ class MemoryRecallTraceStore:
         index_version: str = TRACE_INDEX_VERSION,
         projection_version: str = TRACE_PROJECTION_VERSION,
     ) -> str:
+        from .trace_candidates import split_candidate_details
+
+        # These are already bounded by recall's candidate/projection policies.
+        # A diagnostic display budget must not discard the adopted material.
+        candidate_rows, details = split_candidate_details(
+            _redact(list(candidates)), max_chars=_MAX_JSON_CHARS)
         trace_id = uuid.uuid4().hex
         with closing(self._connect()) as connection, connection:
             connection.execute(
@@ -298,10 +312,14 @@ class MemoryRecallTraceStore:
                     str(projection_version or TRACE_PROJECTION_VERSION),
                     _json_text(metrics or {}),
                     _json_text(routing or {}),
-                    _json_text(list(candidates)),
-                    _json_text(evidence or {}),
+                    _json_text(candidate_rows, max_chars=None),
+                    _json_text(evidence or {}, max_chars=None),
                     str(_redact(expected_projection_text or "")),
                 ),
+            )
+            connection.executemany(
+                "INSERT INTO memory_recall_candidate_details (trace_id, rank, candidate_json) VALUES (?, ?, ?)",
+                ((trace_id, rank, _json_text(detail, max_chars=None)) for rank, detail in details),
             )
         return trace_id
 
@@ -314,7 +332,7 @@ class MemoryRecallTraceStore:
     ) -> bool:
         if not trace_id:
             return False
-        sections_json = _json_text(list(actual_sections))
+        sections_json = _json_text(list(actual_sections), max_chars=None)
         injected_text = str(_redact(actual_injected_text or ""))
         with closing(self._connect()) as connection, connection:
             row = connection.execute(
@@ -553,6 +571,14 @@ class MemoryRecallTraceStore:
             binding_rows = self._binding_rows(connection, str(row["trace_id"]))
         return self._public_row(row, feedback_rows, search_rows, binding_rows)
 
+    def get_candidate_detail(self, trace_id: str, rank: int) -> dict[str, Any] | None:
+        with closing(self._connect()) as connection:
+            row = connection.execute(
+                "SELECT candidate_json FROM memory_recall_candidate_details WHERE trace_id=? AND rank=?",
+                (str(trace_id), int(rank)),
+            ).fetchone()
+        return _decode_json(row['candidate_json'], None) if row else None
+
     def get_by_trace_id(self, trace_id: str) -> dict[str, Any] | None:
         with closing(self._connect()) as connection, connection:
             row = connection.execute(
@@ -627,6 +653,7 @@ class MemoryRecallTraceStore:
         search_rows: Sequence[sqlite3.Row] = (),
         binding_rows: Sequence[sqlite3.Row] = (),
     ) -> dict[str, Any]:
+        candidates = _decode_json(row["candidates_json"], [])
         return {
             "trace_id": row["trace_id"],
             "created_at": row["created_at"],
@@ -643,7 +670,8 @@ class MemoryRecallTraceStore:
             "projection_version": row["projection_version"],
             "metrics": _decode_json(row["metrics_json"], {}),
             "routing": _decode_json(row["routing_json"], {}),
-            "candidates": _decode_json(row["candidates_json"], []),
+            "candidates": candidates,
+            "candidate_details_deferred": sum(bool(item.get('detail_available')) for item in candidates),
             "evidence": _decode_json(row["evidence_json"], {}),
             "expected_projection_text": row["expected_projection_text"],
             "actual_sections": _decode_json(row["actual_sections_json"], []),

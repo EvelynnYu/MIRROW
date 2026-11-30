@@ -186,6 +186,16 @@ def _assessment(state, citation_audit=False):
 
 
 def component_key(requests, report, evidence, *, citation_audit=False):
+    if (len(requests) == 1 and report['outcome'] == 'insufficient'
+            and not requests[0].get('baseline_targets')):
+        # Scoped cycles also review unbound discovery insufficiency. The legacy
+        # reviewer excludes it, so its empty wire cannot identify an operator hold.
+        from . import books, habit_local_contract as local
+        request = requests[0]
+        return _digest({'version':'habit-unbound-insufficiency-hold-v1',
+            'request':{**request,'id':'component'}, 'report':{**report,'id':'component'},
+            'evidence':[e for e in evidence if e['id'] in request['reference_ids']],
+            'targets':local.choices(request,{d:books.catalog(d) for d in books.DOMAINS})})
     if citation_audit:
         from .habit_evidence_audit import VERSION as version
         _, _, wire = _wire(requests, [report], evidence, True)
@@ -198,7 +208,9 @@ def component_key(requests, report, evidence, *, citation_audit=False):
 
 
 def operator_held(request, report, evidence):
-    if not eligible_report(request,report):return False
+    unbound = (request.get('entailment_contract') == VERSION and report['outcome'] == 'insufficient'
+               and not request.get('baseline_targets'))
+    if not eligible_report(request,report) and not unbound:return False
     key=component_key([request],report,evidence)
     folder=maintenance.folder()/'habit_claim_outputs'
     if (folder/('hold-'+key+'.json')).exists():return True

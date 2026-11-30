@@ -17,7 +17,8 @@ MAX_NEW_CALLS = 4
 MAX_OUTPUT = 4096
 
 
-def component(request, space, snapshot, proposals, *, source_date, run_id, canonical_payload=False):
+def component(request, space, snapshot, proposals, *, source_date, run_id, canonical_payload=False,
+              extraction_contract=None):
     known = {e['id']: e for e in space}
     required = set(request['reference_ids'])
     if not required <= known.keys():
@@ -36,7 +37,7 @@ def component(request, space, snapshot, proposals, *, source_date, run_id, canon
     payload = {'source_date': source_date, 'messages': model_materials(selected),
         'habit_review_requests': habit_review.model_requests([request], n_of, local=True, snapshot=snapshot),
         'existing_proposals': numbered_references(relevant, n_of, {e['id']: e['text'] for e in selected})}
-    prompt = CognitionPrompt(habit_review.extraction_contract([request]) +
+    prompt = CognitionPrompt((extraction_contract if extraction_contract is not None else habit_review.extraction_contract([request])) +
         '\n本次只生成所列请求的 habit_reviews；existing_proposals 是已生成提议，本阶段不生成提议或批准。',
         payload, stage='habit_extract', source_date=source_date, run_id=run_id,
         canonical_payload=canonical_payload)
@@ -58,11 +59,12 @@ class Transport:
         messages = prompt_schema_messages(self.source,
             with_current_model(prompt.wire()[1], self.source['model']['model']), json_mode=True, response_format=None)
         messages, _ = prepare(messages)
-        body = build_request(self.source, messages, temperature=1.0, max_tokens=MAX_OUTPUT,
+        max_output = getattr(self, 'max_output', MAX_OUTPUT)
+        body = build_request(self.source, messages, temperature=1.0, max_tokens=max_output,
                              json_mode=True, enable_thinking=None, response_format=None)[1]
         return {'provider_bytes': len(json.dumps(body, ensure_ascii=False, separators=(',', ':')).encode()),
                 'provider_hash': _digest(body), 'source_pin': _digest(source_identity(self.source)),
-                'source_id': self.source['model']['id'], 'max_output_requested': MAX_OUTPUT}
+                'source_id': self.source['model']['id'], 'max_output_requested': max_output}
 
     async def __call__(self, prompt, measured):
         if self.measure(prompt) != measured:

@@ -162,6 +162,8 @@ def _same_plan(expected: DayRepairPlan, current: DayRepairPlan) -> bool:
         and current.baseline_digest == expected.baseline_digest
         and current.previous_event_ids == expected.previous_event_ids
         and current.invalid_event_ids == expected.invalid_event_ids
+        and current.effective_batch_ids == expected.effective_batch_ids
+        and current.retained_event_ids == expected.retained_event_ids
     )
 
 
@@ -191,7 +193,8 @@ def _baseline_digest(
 
 def _authority_digest(source: ConversationSource, plan: DayRepairPlan) -> str:
     from .scene_planner import planner_for_ingest
-    day = planner_for_ingest(source, plan.base_replay_config).plan_active_date(
+    day = planner_for_ingest(source, plan.base_replay_config, formal_dates=(plan.active_date,)
+        if (plan.formal_box_upgrade or plan.repair_encoder_version.endswith('+formal-box-v1')) else ()).plan_active_date(
         plan.active_date
     )
     return day_authority_digest(day)
@@ -422,6 +425,7 @@ def promote_day_repair(
         ).plan(
             active_date=plan.active_date,
             completed_before_active_date=plan.completed_before_active_date,
+            formal_box_upgrade=plan.formal_box_upgrade,
         ),
     ):
         return _result("stale_plan", plan, staging)
@@ -467,6 +471,8 @@ def promote_day_repair(
         if _authority_digest(source, plan) != plan.authority_digest:
             raise DayRepairPromotionError("conversation authority changed during promotion")
         _insert_receipt(connection, expected_receipt)
+        connection.executemany('INSERT INTO day_repair_batches(repair_id,batch_id,batch_order) VALUES (?,?,?)',
+            [(plan.repair_id, bid, index) for index, bid in enumerate(plan.effective_batch_ids)])
         connection.commit()
         return _result("promoted", plan, staging)
     except Exception as exc:

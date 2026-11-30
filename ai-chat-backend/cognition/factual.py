@@ -35,6 +35,17 @@ from .topics import CONTRACT as TOPIC_CONTRACT
 EXTRACTION += '\n' + TOPIC_CONTRACT + '\n每项 proposals 可以附 topics；分类随完整修订正文保存。'
 REVIEW += '\n核对 topics 分类和范围与正文一致；同对象同主题优先修订原件，相关事实与主观理解保留各自性质。\n对新建条目，与现行 books 核对名称、别名或关键词相关的旧条目。确实回答不同问题时可返回 distinct_topic:true、related_entries_checked:[核对过的完整旧条目名]；这些字段仅证明主题不同，不代替事实、主体和来源审核。相同认识换一种说法时不确认 novel。'
 
+TOPIC_REVISION_CONTRACT = 'factual-topic-revision-v1'
+
+
+def extraction_contract(version=None):
+    if version is None:
+        return EXTRACTION
+    if version != TOPIC_REVISION_CONTRACT:
+        raise ValueError('factual_topic_contract_unknown')
+    return EXTRACTION + ('\n修订已分类旧页时，topics 随完整新正文重新给出，保留仍成立的类型、领域、'
+        'habit_dimensions 和适用条件；确实撤销全部分类时显式给 topics:[]。省略字段不表示撤销分类。')
+
 
 def auto_reason(p, review, plan, snapshot):
     def verified_device(ref):

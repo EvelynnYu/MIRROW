@@ -5,6 +5,10 @@ from hashlib import sha256
 
 def select_impression(hit, seen):
     document = hit.document
+    if hit.contextual_reason == 'dated_box_focus':
+        # A question about a particular time and fact already has its dated box.
+        # A diary impression can share a source message with another topic.
+        return replace(hit, document=replace(document, display_text='')), ()
     if document.source_layer != 'event' or document.recurrence_members or document.recurrence_samples:
         return hit, ()
     fragments = tuple((item.identity, item.text) for item in document.recollections)

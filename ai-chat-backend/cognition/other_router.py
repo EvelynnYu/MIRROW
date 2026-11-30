@@ -1,4 +1,4 @@
-"""AI's other-book editor and non-mutating migration/context previews."""
+"""助手's other-book editor and non-mutating migration/context previews."""
 from fastapi import APIRouter, HTTPException
 
 from . import books, other_book, other_legacy
@@ -52,4 +52,4 @@ async def preview(data: dict):
     return {"owner_id": "k", "interlocutor_ids": selected, "preview_only": True,
             "core": safe_call(other_legacy.core_context, interlocutor_ids=selected, user_profile=legacy_profile, include_profile=True),
             "dynamic": safe_call(other_book.context, interlocutor_ids=selected, user_message=str(data.get("query", ""))),
-            "note": "仅模拟选材，不改变当前聊天对象；会客室尚未接入。未知实体不会回退成人类伙伴。"}
+            "note": "仅模拟选材，不改变当前聊天对象；未知实体不会回退成人类伙伴。"}

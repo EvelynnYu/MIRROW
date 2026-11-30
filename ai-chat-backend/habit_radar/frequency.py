@@ -24,6 +24,21 @@ class FrequencyEvidence:
     behavior_type: str = ""
     binding_basis: str = ""
     quote: str = ""
+    span_start: int | None = None
+    span_end: int | None = None
+
+
+def occurrence_days(rows):
+    """Index one actor and behavior by the active day of each witnessed action."""
+    days = defaultdict(list)
+    owners = {}
+    for row in sorted(rows, key=lambda r: r.source_date):
+        if not row.source_date or not row.occurrence_key or row.temporal_status != 'occurred':
+            continue
+        day = owners.setdefault(row.occurrence_key, row.source_date)
+        if day == row.source_date:
+            days[day].append(row)
+    return dict(days)
 
 
 def matching_behavior(signal, event_type, attributes):
@@ -44,7 +59,7 @@ def matching_behavior(signal, event_type, attributes):
     return event_type, 'legacy_event_anchor'
 
 
-def count_frequencies(evidence):
+def count_frequencies(evidence, *, active_day_frequency=False):
     grouped = defaultdict(list)
     for item in evidence:
         grouped[item.subject_id, item.pattern_key].append(item)
@@ -70,6 +85,10 @@ def count_frequencies(evidence):
                        "source_window_start": dates[0] if dates else "",
                        "source_window_end": dates[-1] if dates else "",
                        "count_scope": "recorded_sources_not_actual_life_totals"})
+        if active_day_frequency:
+            days = occurrence_days(rows)
+            result[-1].update(recorded_days=len(days), multiple_occurrence_days=[
+                day for day, entries in days.items() if len({r.occurrence_key for r in entries}) > 1])
     return result
 
 
@@ -94,31 +113,45 @@ such events are the same habit. A later semantic review may refine patterns.
             try:
                 with closing(sqlite3.connect(path.as_uri() + "?mode=ro", uri=True)) as db:
                     db.row_factory = sqlite3.Row
-                    rows = db.execute("""SELECT e.id,e.event_type,e.attributes_json,te.thread_id
+                    rows = db.execute("""SELECT e.id,e.subject_id,e.event_type,e.attributes_json,te.thread_id
                         FROM events e JOIN event_sources s ON s.event_id=e.id
                         JOIN encoding_batch_sources bs ON bs.batch_id=e.batch_id
                           AND bs.message_id=s.message_id
                         LEFT JOIN thread_events te ON te.event_id=e.id AND COALESCE((SELECT ts.status
                          FROM event_thread_status_log ts WHERE ts.thread_id=te.thread_id
                          ORDER BY ts.created_at DESC,ts.id DESC LIMIT 1),'active')='active'
-                        WHERE s.message_id=? AND bs.content_digest=? AND e.subject_id='human'
+                        WHERE s.message_id=? AND bs.content_digest=?
                         AND COALESCE((SELECT st.status FROM event_status_log st WHERE st.event_id=e.id
                           ORDER BY st.created_at DESC,st.id DESC LIMIT 1),'active')='active'""",
                         (signal.source_message_id,
                          current[signal.source_message_id].as_batch_source_ref().content_digest)).fetchall()
                 for row in rows:
                     attributes = json.loads(row["attributes_json"] or "{}")
-                    behavior = matching_behavior(signal, row['event_type'], attributes)
+                    from memory_v2.behavior_evidence import match as match_evidence, VERSION, FORMAL_VERSION
+                    formal = attributes.get('behavior_evidence_version') == FORMAL_VERSION
+                    typed = attributes.get('behavior_evidence_version') in {VERSION, FORMAL_VERSION}
+                    status = signal.temporal_status
+                    if typed:
+                        match = match_evidence(signal, attributes, current[signal.source_message_id])
+                        if match is None:
+                            continue
+                        behavior = (match[0], 'source_bound_behavior')
+                        # Both independent interpretations must support occurrence.
+                        status = match[1] if status in {'occurred', 'recollection'} else status
+                    else:
+                        if row['subject_id'] != 'human':
+                            continue
+                        behavior = matching_behavior(signal, row['event_type'], attributes)
                     if behavior is None or behavior[0] in {'plan', 'preference', 'request', 'reflection'}:
                         continue
-                    if not row["thread_id"] and attributes.get("temporal_basis") == "unresolved":
+                    if not typed and not row["thread_id"] and attributes.get("temporal_basis") == "unresolved":
                         continue
-                    if signal.temporal_status == "recollection" and not row["thread_id"]:
+                    if (status == "recollection" or signal.temporal_status == "recollection") and (formal or not row["thread_id"]):
                         continue
                     namespace = sha256(str(path).encode('utf8')).hexdigest()[:16]
-                    identity = ('thread:' + row['thread_id'] if row['thread_id']
+                    identity = ('thread:' + row['thread_id'] if row['thread_id'] and not formal
                                 else 'event:' + row['id'])
-                    matches[namespace, identity, behavior[0]].add(behavior[1])
+                    matches[namespace, identity, behavior[0], status].add(behavior[1])
             except (sqlite3.Error, ValueError, OSError):
                 continue
         anchor = next(iter(matches)) if len(matches) == 1 else None
@@ -138,7 +171,7 @@ such events are the same habit. A later semantic review may refine patterns.
         result.append(FrequencyEvidence(
             "human", signal.dimension + ":" + (anchor[2] if anchor else "unresolved"),
             ":".join(anchor[:2]) if anchor else "", str(discussion), signal.source_message_id,
-            signal.source_calendar_date, signal.temporal_status,
+            signal.source_calendar_date, anchor[3] if anchor else signal.temporal_status,
             signal.source_content_digest, signal.behavior_subject, signal.behavior_type,
             '+'.join(sorted(matches[anchor])) if anchor else 'unresolved', signal.quote,
         ))
@@ -151,3 +184,54 @@ def project_signals(signals, source, memory_paths):
     return {"groups": count_frequencies(result), "stale_reasons": stale,
             "semantics": "coarse_event_categories_not_verified_habit_patterns",
             "discussion_unit": "scene_when_available_otherwise_source_day"}
+
+
+def project_formal_behaviors(source, memory_paths, *, active_dates=None, hours=None, include_examples=False):
+    """Count source-backed occurrences, not retrieval hits or whole chains."""
+    from memory_v2.formal_box_policy import for_day, published_dates
+    from memory_v2.formal_box_view import load_day_events
+    from .formal_frequency import formal_evidence
+    evidence, complete, unavailable = [], [], []
+    occasions = {}
+    migrated = set().union(*(published_dates(path) for path in memory_paths))
+    for day in sorted(set(active_dates if active_dates is not None else source.list_active_dates())):
+        if not for_day(day) and day not in migrated:
+            continue
+        events = load_day_events(source, day, memory_paths)
+        if events is None:
+            unavailable.append(day)
+            continue
+        complete.append(day)
+        rows = formal_evidence(source, events)
+        if hours is not None:
+            from time_utils import TIMEZONE, parse_ts
+            from zoneinfo import ZoneInfo
+            zone = ZoneInfo(TIMEZONE)
+            allowed = {ref.message_id for event in events for ref in event.sources
+                       if parse_ts(ref.source_ts).astimezone(zone).hour in hours}
+            rows = [item for item in rows if item.source_message_id in allowed]
+        if include_examples:
+            occasions.update({event.event_id: event.attributes['formal_occasion_topic'] for event in events
+                              if event.attributes.get('formal_occasion_topic')})
+        evidence.extend(rows)
+    activities = [item for item in evidence if item.binding_basis == 'completed_activity_receipt']
+    behaviors = [item for item in evidence if item.binding_basis != 'completed_activity_receipt']
+    groups = count_frequencies(behaviors, active_day_frequency=True)
+    if include_examples:
+        shared = defaultdict(lambda: defaultdict(set))
+        for item in behaviors:
+            if item.occurrence_key and item.discussion_key in occasions:
+                key = item.subject_id, item.pattern_key
+                shared[key][item.occurrence_key].add(item.discussion_key)
+        for group in groups:
+            instances = shared[group['subject_id'], group['pattern_key']].values()
+            boxes = max(instances, key=len, default=set())
+            if len(boxes) > 1 and len({occasions[bid] for bid in boxes}) == 1:
+                group['shared_example'] = {'topic': occasions[next(iter(boxes))], 'event_ids': sorted(boxes)}
+    return {'groups': groups, 'activity_groups': count_frequencies(activities),
+            'complete_dates': complete,
+            'unavailable_dates': unavailable, 'semantics': 'source_bound_formal_behavior_labels',
+            'discussion_unit': 'formal_box', 'frequency_unit': 'distinct_occurrence_active_day',
+            'count_unit': 'shared_source_occurrence_or_execution_receipt',
+            'activity_semantics': 'completed_activity_instances; not additive to behavior groups',
+            'historical_unencoded_dates_included': False}

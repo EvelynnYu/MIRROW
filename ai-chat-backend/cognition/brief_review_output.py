@@ -31,7 +31,10 @@ def validator(result, review_input):
         identities = {c['index'] for c in candidates if c['kind'] == 'identity_name'}
         checks = parsed.get('selection_checks')
         if isinstance(checks, list):
-            # These fields have no mehuman for an identity. Ignore only known
+            for check in checks:
+                if isinstance(check, dict) and isinstance(check.get('resident_kind'), str):
+                    check['resident_kind'] = check['resident_kind'].strip()
+            # These fields have no meaning for an identity. Ignore only known
             # identity indices; never invent missing decisions or point checks.
             parsed['selection_checks'] = [check for check in checks if not (
                 isinstance(check, dict) and type(check.get('index')) is int

@@ -7,8 +7,9 @@ from contextvars import ContextVar
 from functools import wraps
 from datetime import datetime
 from . import books
-from .brief_contract import CONTRACT, VERSION, fingerprint, material, validate, review_material, reviewed
-from .brief_selection import REVIEW, review_material as selection_review_material, source_material
+from .brief_contract import fingerprint, material, validate, review_material, reviewed
+from .brief_selection import review_material as selection_review_material, source_material
+from .theme_brief import VERSION, CONTRACT, REVIEW
 from .prompt_request import CognitionPrompt
 from .brief_temporal import render as render_temporal
 from .profile_scopes import LABELS, TASK_SCOPES, empty_capsules
@@ -17,6 +18,7 @@ logger = logging.getLogger(__name__)
 _cached = {}
 _dirty_roots = set()
 _current_sources = {}
+_source_checks = {}
 _guard = threading.RLock()
 _compile_lock = asyncio.Lock()
 _loop = None
@@ -29,12 +31,12 @@ _batch_depth = ContextVar('cognition_brief_batch_depth', default=0)
 _batch_attempted = ContextVar('cognition_brief_batch_attempted', default=False)
 # These formats share identities/capsules; new contracts still require a new
 # compilation. A verified, unchanged prior view can bridge that compilation.
-_READABLE_VERSIONS = {'cognition-brief-v7', 'cognition-brief-v8', 'cognition-brief-v9', 'cognition-brief-v10', 'cognition-brief-v11', 'cognition-brief-v12', 'cognition-brief-v13', 'cognition-brief-v14', 'cognition-brief-v15', 'cognition-brief-v16', 'cognition-brief-v17', 'cognition-brief-v18', 'cognition-brief-v19', 'cognition-brief-v20', 'cognition-brief-v21', VERSION}
+_READABLE_VERSIONS = {'cognition-brief-v7', 'cognition-brief-v8', 'cognition-brief-v9', 'cognition-brief-v10', 'cognition-brief-v11', 'cognition-brief-v12', 'cognition-brief-v13', 'cognition-brief-v14', 'cognition-brief-v15', 'cognition-brief-v16', 'cognition-brief-v17', 'cognition-brief-v18', 'cognition-brief-v19', 'cognition-brief-v20', 'cognition-brief-v21', 'cognition-brief-v22', VERSION}
 
 
 def source_refs(rows):
-    return [{key: row.get(key) for key in
-             ('n', 'domain', 'name', 'entry_id', 'revision', 'subject_id', 'basis')} for row in rows]
+    from .theme_units import source_refs as theme_refs
+    return theme_refs(rows)
 
 
 def path():
@@ -43,6 +45,66 @@ def path():
 
 def snapshot():
     return {domain: books.catalog(domain) for domain in ('self', 'other', 'world')}
+
+
+def _source_stamp():
+    from .read_contract import directory_stamp
+    return tuple((domain, directory_stamp(books.folder(domain)))
+                 for domain in ('self', 'other', 'world'))
+
+
+def _remember_source_check(rows, stamp):
+    from .read_contract import expiry_time
+    now = datetime.now().astimezone().timestamp()
+    deadlines = []
+    for row in rows:
+        if row.get('expires_at'):
+            try:
+                value = expiry_time(row['expires_at']).timestamp()
+                if value > now:
+                    deadlines.append(value)
+            except (ValueError, TypeError):
+                pass
+    _source_checks[str(books.ROOT)] = (stamp, min(deadlines, default=None))
+
+
+def _observe_source_changes(data):
+    """Stat local source files; re-read bodies only after a change or expiry.
+
+    Direct edits and other processes share this boundary without a new signal
+    file or a model refresh in the reply path.
+    """
+    root = str(books.ROOT)
+    stamp = _source_stamp()
+    with _guard:
+        prior = _source_checks.get(root)
+        current = _current_sources.get(root)
+        if current is not None and prior and prior[0] == stamp and (prior[1] is None or datetime.now().astimezone().timestamp() < prior[1]):
+            # Another process can publish a compiled view without editing books.
+            if data.get('sources') == current:
+                _dirty_roots.discard(root)
+            else:
+                _dirty_roots.add(root)
+            return
+    with _guard:
+        _dirty_roots.add(root)
+        _current_sources.pop(root, None)
+        _source_checks[root] = (stamp, None)
+    try:
+        rows = material(snapshot())
+        if _source_stamp() != stamp:
+            with _guard:
+                _source_checks.pop(root, None)
+            return  # A later read rechecks; do not serve a known mixed snapshot.
+        with _guard:
+            _current_sources[root] = source_refs(rows)
+            _remember_source_check(rows, stamp)
+            if data.get('sources') == _current_sources[root]:
+                _dirty_roots.discard(root)
+    except (OSError, ValueError, TypeError):
+        with _guard:
+            _source_checks.pop(root, None)
+        logger.warning('Cognition brief source check unavailable')
 
 
 def invalidate():
@@ -55,9 +117,15 @@ def invalidate():
     # compilation, including when compilation fails.
     try:
         with books.LOCK:
-            current = source_refs(material(snapshot()))
+            stamp = _source_stamp()
+            rows = material(snapshot())
+            current = source_refs(rows)
             with _guard:
-                _current_sources[str(books.ROOT)] = current
+                if _source_stamp() == stamp:
+                    _remember_source_check(rows, stamp)
+                    _current_sources[str(books.ROOT)] = current
+                else:
+                    _source_checks.pop(str(books.ROOT), None)
     except Exception:
         logger.warning('Cognition brief source check unavailable')
     if not _batch_depth.get():
@@ -105,7 +173,7 @@ def _read():
 
 
 def read_context(task='writing', *, subject_ids=None, covered_self_book=()):
-    """No LLM, embeddings or catalog scans in the reply path."""
+    """No LLM/embeddings; source bodies are re-read only when changed or expired."""
     if task not in TASK_SCOPES:
         raise ValueError('未知认知简版消费范围')
     subjects = set(('k', 'human') if subject_ids is None else subject_ids)
@@ -117,6 +185,10 @@ def read_context(task='writing', *, subject_ids=None, covered_self_book=()):
         return '认知简版：当前读取不可用。'
     if not data:
         return '认知简版：尚未建立。'
+    try:
+        _observe_source_changes(data)
+    except OSError:
+        return '认知简版：来源暂时无法核对。'
     with _guard:
         pending = str(books.ROOT) in _dirty_roots
         current = _current_sources.get(str(books.ROOT))
@@ -164,14 +236,36 @@ def read_context(task='writing', *, subject_ids=None, covered_self_book=()):
     return '\n\n'.join(rows)
 
 
-async def refresh(llm, *, source_date='', force=False):
+async def refresh(llm, *, source_date='', force=False, contract=None):
+    if contract not in (None, VERSION, 'cognition-brief-v22'):
+        raise books.BookError('未知简版编译合同')
+    legacy = contract == 'cognition-brief-v22'
+    version, extraction, review = VERSION, CONTRACT, REVIEW
+    if legacy:
+        from .brief_contract import VERSION as version, CONTRACT as extraction
+        from .brief_selection import REVIEW as review
     async with _compile_lock:
         root = books.ROOT
         with books.LOCK:
+            stamp = _source_stamp()
             rows = material(snapshot())
+            with _guard:
+                if _source_stamp() == stamp:
+                    _remember_source_check(rows, stamp)
+                else:
+                    _source_checks.pop(str(root), None)
         revision = fingerprint(rows)
         try:
-            result = await _refresh_locked(llm, root, rows, revision, source_date=source_date, force=force)
+            compiler = _refresh_legacy_locked if legacy else _refresh_locked
+            result = await compiler(llm, root, rows, revision, source_date=source_date, force=force)
+            pending = result.get('pending_theme_count', 0)
+            if not legacy and 0 < pending < result.get('changed_theme_count', 0):
+                # One bounded continuation uses the published theme cache.
+                # Daily callers and startup share the same partial-result path.
+                with books.LOCK:
+                    if fingerprint(material(snapshot())) != revision:
+                        raise books.RevisionConflict('简版补漏前来源已变化')
+                result = await compiler(llm, root, rows, revision, source_date=source_date, force=False)
         except BaseException:
             # A notification for the same failed source is not a new recovery
             # request. Explicit refresh remains available and resumes its candidate.
@@ -179,7 +273,7 @@ async def refresh(llm, *, source_date='', force=False):
             from . import brief_checkpoint
             try:
                 brief_checkpoint.record_failure(root, brief_checkpoint.binding(
-                    VERSION, revision, source_refs(rows), CONTRACT, REVIEW))
+                    version, revision, source_refs(rows), extraction, review))
             except (OSError, books.BookError, ValueError):
                 logger.warning('Cognition brief failure marker unavailable; candidate retained')
             raise
@@ -187,13 +281,50 @@ async def refresh(llm, *, source_date='', force=False):
         from . import brief_checkpoint
         try:
             brief_checkpoint.record_failure(root, brief_checkpoint.binding(
-                VERSION, revision, source_refs(rows), CONTRACT, REVIEW), clear=True)
+                version, revision, source_refs(rows), extraction, review), clear=True)
         except (OSError, books.BookError, ValueError):
             logger.warning('Cognition brief failure marker cleanup unavailable')
         return result
 
 
 async def _refresh_locked(llm, root, rows, revision, *, source_date, force):
+    from .theme_brief import compile as compile_themes
+    if _batch_depth.get():
+        _batch_attempted.set(True)
+    previous = _read()
+    if (not force and previous and previous.get('version') == VERSION and previous.get('source_revision') == revision
+            and not previous.get('pending_theme_count')):
+        with _guard:
+            _current_sources[str(root)] = source_refs(rows)
+            _dirty_roots.discard(str(root))
+        return {'status': 'cached', 'source_revision': revision}
+    data = await compile_themes(llm, rows, previous, root=root, source_date=source_date, force=force)
+    if not any(c['points'] for c in data['capsules']) and (data['rejected_point_count'] or
+            (rows and previous and any(c['points'] for c in previous['capsules']))):
+        return {'status': 'completed_with_rejections', 'reason': 'no_approved_points',
+                'rejected_point_count': data['rejected_point_count'], 'source_revision': revision}
+    with books.LOCK:
+        if books.ROOT != root or fingerprint(material(snapshot())) != revision:
+            raise books.RevisionConflict('认知简版生成期间来源已变化')
+        data['source_revision'] = revision
+        books.atomic_text(path(), json.dumps(data, ensure_ascii=False))
+        with _guard:
+            _cached.pop(str(path()), None)
+            _current_sources[str(root)] = source_refs(rows)
+            _dirty_roots.discard(str(root))
+    return {'status': 'completed_with_rejections' if data['rejected_point_count'] or data['pending_theme_count'] else 'completed',
+            'source_revision': revision, 'source_count': len(rows),
+            'chars': len(read_context('writing')),
+            **{k: data[k] for k in ('rejected_point_count', 'budget_omitted_point_count',
+                                  'changed_theme_count', 'reused_theme_count', 'pending_theme_count')}}
+
+
+async def _refresh_legacy_locked(llm, root, rows, revision, *, source_date, force):
+    # Retained for explicit old-output recovery; normal refresh uses theme summaries.
+    from .brief_contract import VERSION, CONTRACT
+    from .brief_selection import REVIEW
+    def source_refs(rows):
+        return [{key: row.get(key) for key in ('n', 'domain', 'name', 'entry_id', 'revision', 'subject_id', 'basis')} for row in rows]
     if _batch_depth.get():
         _batch_attempted.set(True)
     previous = _read()
@@ -257,7 +388,8 @@ async def _refresh_locked(llm, root, rows, revision, *, source_date, force):
             result, semantic_rejections = await validated_output(CognitionPrompt(
                 REVIEW, selection_review_material(review_input), stage='brief_review', source_date=source_date,
                 preferred_thinking=False), llm, validator(result, review_input),
-                binding={'candidate_generation': generation_id, 'version': VERSION}, checkpoint_date='')
+                binding={'candidate_generation': generation_id, 'version': VERSION}, checkpoint_date='',
+                latest_first=True)
             rejected_count += semantic_rejections
             if (any(candidate['kind'] == 'point' for candidate in review_input['candidates'])
                     and not any(c['points'] for c in result['capsules'])):

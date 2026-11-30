@@ -8,7 +8,7 @@ state; older material remains available through Memory V2 recall.
 
 from __future__ import annotations
 
-from datetime import datetime
+from datetime import date, datetime, timedelta
 from typing import Any, Dict, Iterable, List, Optional
 from zoneinfo import ZoneInfo
 
@@ -90,7 +90,18 @@ def _message_line(message: Dict[str, Any], *, cap: int = 0) -> str:
     return f"{_local_hhmm(message.get('timestamp'))} {speaker}：{content}"
 
 
-def _render_messages(messages: Iterable[Dict[str, Any]], *, cap: int = 0) -> str:
+def _diary_date(active_date: str, text: str) -> str:
+    label = _human_date(active_date)
+    if any(word in text for word in ("明天", "明早", "明晚", "明儿")):
+        try:
+            following = date.fromisoformat(active_date) + timedelta(days=1)
+        except ValueError:
+            return label
+        return f"{label}的日记，这一天的次日是{following.month}月{following.day}日"
+    return label
+
+
+def _render_messages(messages: Iterable[Dict[str, Any]], *, cap: int = 0, active_date: str = "") -> str:
     lines, previous_date = [], ''
     for message in messages:
         line = _message_line(message, cap=cap)
@@ -98,7 +109,10 @@ def _render_messages(messages: Iterable[Dict[str, Any]], *, cap: int = 0) -> str
             continue
         source_date = local_source_clock(message.get('timestamp'))[:10]
         if source_date and source_date != previous_date:
-            lines.append(f'[{source_date}]')
+            label = source_date
+            if active_date and source_date > active_date:
+                label += f'，这段对话接续自{_human_date(active_date)}'
+            lines.append(f'[{label}]')
             previous_date = source_date
         lines.append(line)
     return "\n".join(lines)
@@ -159,19 +173,20 @@ def _bounded_scene_block(
     *,
     anchors: bool,
     remaining: int,
+    active_date: str,
     included_ids=None,
 ) -> str:
     if remaining <= 0:
         return ""
     if not anchors:
-        full_body = _render_messages(messages)
+        full_body = _render_messages(messages, active_date=active_date)
         full_block = f"{_scene_label(scene, anchors=False)}\n{full_body}" if full_body else ""
         if full_block and len(full_block) <= remaining:
             if included_ids is not None:
                 included_ids.update(str(m.get('message_id') or m.get('id') or '')
                                     for m in messages if _message_line(m))
             return full_block
-    anchor_body = _render_messages(_anchor_messages(messages), cap=ANCHOR_MESSAGE_CAP)
+    anchor_body = _render_messages(_anchor_messages(messages), cap=ANCHOR_MESSAGE_CAP, active_date=active_date)
     anchor_block = f"{_scene_label(scene, anchors=True)}\n{anchor_body}" if anchor_body else ""
     return anchor_block if anchor_block and len(anchor_block) <= remaining else ""
 
@@ -213,7 +228,7 @@ def _build_legacy_cross_day_memory_context(
     if diary_text:
         if diary_cap > 0 and len(diary_text) > diary_cap:
             diary_text = diary_text[:diary_cap].rstrip() + "……"
-        blocks.append(f"[你对最近一个活跃日的整体记忆｜{_human_date(active_date)}]\n{diary_text}")
+        blocks.append(f"[你对最近一个活跃日的整体记忆｜{_diary_date(active_date, diary_text)}]\n{diary_text}")
 
     eligible = []
     for scene in scenes:
@@ -238,7 +253,7 @@ def _build_legacy_cross_day_memory_context(
     for scene, anchors in candidates:
         messages = get_scene_messages(scene, chronicle=chronicle)
         block = _bounded_scene_block(scene, messages, anchors=anchors, remaining=remaining,
-                                     included_ids=included_ids)
+                                     active_date=active_date, included_ids=included_ids)
         if not block:
             continue
         selected.append((scene, block))
@@ -264,8 +279,13 @@ def _truncate_summary(value: str, limit: int) -> str:
     return text[: max(0, limit - 1)].rstrip() + "…"
 
 
-def _compact_label(item: Dict[str, Any]) -> str:
+def _compact_label(item: Dict[str, Any], group_date: str = "") -> str:
     clock = source_range(item.get('start_ts'), item.get('end_ts'))
+    if group_date:
+        # A cross-midnight range or a different local day keeps its absolute date.
+        if ' ' not in clock.partition('—')[2]:
+            clock = clock.removeprefix(group_date + ' ')
+        return f"[{clock}]"
     return f"[{clock} 的记忆梗概]"
 
 
@@ -308,20 +328,21 @@ def _bounded_item_source_block(
     *,
     anchors: bool,
     remaining: int,
+    active_date: str,
     included_ids=None,
 ) -> str:
     if remaining <= 0 or not messages:
         return ""
     clock = source_range(item.get('start_ts'), item.get('end_ts'))
     if not anchors:
-        body = _render_messages(messages)
+        body = _render_messages(messages, active_date=active_date)
         block = f"[这盒仍保留着清晰原话｜{clock}]\n{body}" if body else ""
         if block and len(block) <= remaining:
             if included_ids is not None:
                 included_ids.update(str(m.get('message_id') or m.get('id') or '')
                                     for m in messages if _message_line(m))
             return block
-    body = _render_messages(_anchor_messages(messages), cap=ANCHOR_MESSAGE_CAP)
+    body = _render_messages(_anchor_messages(messages), cap=ANCHOR_MESSAGE_CAP, active_date=active_date)
     block = f"[这盒只剩几句清晰原话｜{clock}]\n{body}" if body else ""
     return block if block and len(block) <= remaining else ""
 
@@ -373,20 +394,28 @@ def _build_compact_cross_day_memory_context(
         raw_budget = 0
         compact_budget = min(compact_budget, 2200)
 
-    introduction = (
+    # Keep the former standalone allocation for eligibility and raw borrowing.
+    allocation_intro = (
         f"以下是你对{_human_date(active_date)}从早到晚留下的记忆：不清晰的部分保留为梗概，"
         "仍鲜明的局部保留原话，最后是你在一天结束后写下的感受。"
     )
     # Complete factual impressions take priority over optional vivid excerpts.
     # Borrow only within the existing whole-section allocation, not above it.
-    summary_cost = len(introduction) + 2 + sum(
+    summary_cost = len(allocation_intro) + 2 + sum(
         len(_compact_label(item)) + 1 + len(str(item['summary']).strip()) + 2 for item in items)
+    if summary_cost > compact_budget + raw_budget and all('topic' in item for item in items):
+        from memory_v2.day_boxes import box_label
+        items = [dict(item, summary=box_label(item)) for item in items]
+        summary_cost = len(allocation_intro) + 2 + sum(
+            len(_compact_label(item)) + len(item['summary']) + 3 for item in items)
     borrowed = min(max(0, summary_cost - compact_budget), max(0, raw_budget))
     compact_budget += borrowed
     raw_budget -= borrowed
     from .cross_day_selection import select_summary_items
-    items, summary_blocks, coverage_note = select_summary_items(
-        items, budget=max(0, compact_budget - len(introduction) - 2),
+    # Budget each entry as a standalone dated record. Short group headings
+    # change presentation only, without admitting extra boxes or raw excerpts.
+    items, _, coverage_note = select_summary_items(
+        items, budget=max(0, compact_budget - len(allocation_intro) - 2),
         label=_compact_label, recollection_ids=recollection_ids,
     )
     if not items:
@@ -403,7 +432,7 @@ def _build_compact_cross_day_memory_context(
     used_message_ids: set[str] = set()
     anchors = latest_age > FULL_SCENE_HOURS
     for item in items:
-        blocks.append(summary_blocks[item['order']])
+        blocks.append(_compact_label(item, group_date=active_date) + '\n' + str(item['summary']).strip())
         if (int(item.get("order") or 0) not in vivid_orders and not item.get('raw_required')) or remaining_raw <= 0:
             if item.get('raw_required'):
                 blocks.append('这段原话本次未展开。')
@@ -420,6 +449,7 @@ def _build_compact_cross_day_memory_context(
             messages,
             anchors=anchors,
             remaining=max(0, remaining_raw - 2),
+            active_date=active_date,
             included_ids=used_message_ids,
         )
         if raw_block:
@@ -430,14 +460,14 @@ def _build_compact_cross_day_memory_context(
     if included_ids is not None:
         included_ids.update(used_message_ids)
 
-    diary_label = f"[一天结束后，你留下的主观感受｜{_human_date(active_date)}]\n"
+    diary_label = f"[一天结束后，你留下的主观感受｜{_diary_date(active_date, diary_text)}]\n"
     if diary_text and diary_cap > len(diary_label) + 2:
         diary_text = _truncate_summary(diary_text, diary_cap - len(diary_label) - 2)
         blocks.append(diary_label + diary_text)
     if not blocks:
         return ""
     return (
-        introduction + "\n\n"
+        f"【上一活跃日记忆梗概｜{active_date}】\n\n"
         + "\n\n".join(blocks)
     ).strip()
 
@@ -461,25 +491,26 @@ def build_cross_day_memory_context(
         return ""
     current = _daily_decay_clock(now)
     try:
-        from memory_v2.day_projection import load_day_compact_projection
+        from memory_v2.day_boxes import load_day_boxes
         from memory_v2.conversation_source import ConversationSource
         authority_source = ConversationSource(chronicle.db_path, canonical_sessions_only=True)
-        projection = load_day_compact_projection(active_date, authority_source=authority_source)
+        projection = load_day_boxes(active_date, authority_source=authority_source)
         from memory_v2.scene_planner import scene_start_date
+        from memory_v2.formal_box_policy import for_paths
+        from memory_v2.day_projection import _configured_paths
+        formal = for_paths(active_date, _configured_paths())
         start = scene_start_date()
-        if start and active_date >= start and active_date < current.date().isoformat():
+        if not projection and (formal or start and active_date >= start) and active_date < current.date().isoformat():
             from memory_v2.scene_material import read_scene_material, cross_day_projection
             scenes = read_scene_material(authority_source, active_date,
                                          completed_before=current.date().isoformat(),
-                                         settled_projection=projection)
-            # Semantic box impressions are complete; day_compact can be selective.
-            from memory_v2.scene_corrections import corrected_cross_day_projection
-            projection = corrected_cross_day_projection(scenes, projection) or cross_day_projection(scenes) or projection
+                                         settled_projection={})
+            projection = cross_day_projection(scenes)
         if not projection:
             from memory_v2.scene_planner import SceneReplayPlanner, scene_start_date
             from memory_v2.scene_digest_store import SceneDigestStore, cache_path
             start = scene_start_date()
-            if start and active_date >= start and active_date < current.date().isoformat():
+            if not formal and start and active_date >= start and active_date < current.date().isoformat():
                 from scene_manager.scene import configured_gap_minutes
                 pending = SceneDigestStore(cache_path(authority_source)).projection(
                     SceneReplayPlanner(authority_source, gap_minutes=configured_gap_minutes()),

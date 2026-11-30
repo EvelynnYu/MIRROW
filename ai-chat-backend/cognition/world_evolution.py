@@ -34,13 +34,15 @@ def is_world(item):
 def collect(records, source_date, session_id):
     """Fair bounded work queue, including same-day and old pending material.
 
-    No lexical relevance gate can permanently hide a record. Everything not
-    selected remains durable; successful natural runs rotate the work queue.
+    Anchored observations rotate fairly. An unanchored failed candidate keeps
+    its audit bundle for explicit recovery, not as a new day's factual evidence.
     """
     pending = [r for r in records if is_world(r) and r.get("status") in UNRESOLVED
                and r.get("session_id") == session_id and r.get("source_date")
                and r["source_date"] <= source_date]
     pending.sort(key=lambda r: (r.get("last_considered_at", ""), r["created_at"], r["id"]))
+    unanchored = [r['id'] for r in pending if not r['proposal'].get('evidence')]
+    pending = [r for r in pending if r['proposal'].get('evidence')]
     selected = []
     for r in pending[:MATERIAL_LIMIT]:
         p = r["proposal"]
@@ -51,7 +53,7 @@ def collect(records, source_date, session_id):
                                             "reason": r.get("reason", "")},
                          "source_bundle": bool(r.get("source_bundle_id") and not p.get("evidence")),
                          "evidence": material_evidence(r)})
-    return selected, [r["id"] for r in pending[MATERIAL_LIMIT:]]
+    return selected, [r["id"] for r in pending[MATERIAL_LIMIT:]] + unanchored
 
 
 def fallback_plan(proposal):
@@ -103,7 +105,7 @@ def rehydrate_legacy(item, refs, fetch=None):
     return result
 
 
-def isolate(raw, space, *, source_date, session_id, run_id, source_index, reason):
+def isolate(raw, space, *, source_date, session_id, run_id, source_index, reason, fallback_space=None):
     """Keep the candidate verbatim and only verified source material as evidence.
 
     A model's bad quote is retained in raw_candidate, never promoted to a source
@@ -141,7 +143,7 @@ def isolate(raw, space, *, source_date, session_id, run_id, source_index, reason
                           "source_complete": e.get("source_complete", True),
                           "speaker": e["speaker"], "timestamp": e.get("timestamp", ""),
                           "identity_basis": e.get("identity_basis", ""), "source_kind": e.get("source_kind", "")}
-                         for e in space]
+                         for e in (space if fallback_space is None else fallback_space)]
             books.atomic_text(bundle, json.dumps(materials, ensure_ascii=False))
         m.write({"id": rid, "status": "isolated", "source_date": source_date, "session_id": session_id,
                  "created_at": datetime.now().astimezone().isoformat(timespec="microseconds"),

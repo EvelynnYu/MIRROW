@@ -7,7 +7,7 @@ from . import books
 from .other_temporal import facet_title
 
 
-def validate_facets(patch, material, entity, *, referenced, basis_supported, stable, old_body=''):
+def validate_facets(patch, material, entity, *, referenced, basis_supported, stable, old_body='', theme_mode=False):
     result = []
     if not isinstance(patch.get('facets', []), list):
         raise books.BookError('主题结构需要列表')
@@ -33,13 +33,14 @@ def validate_facets(patch, material, entity, *, referenced, basis_supported, sta
                 refs, patch['subject_id'], entity, basis):
             raise books.BookError('主题稳定性缺少对应来源')
         from .other_temporal import qualify, retained_facets
-        qualify(facet, refs, retained_texts=retained_facets(old_body, patch.get('remove_facets', [])))
+        if not theme_mode:
+            qualify(facet, refs, retained_texts=retained_facets(old_body, patch.get('remove_facets', [])))
         from .topics import normalize
-        section = facet_title(facet)
+        section = facet['title'].strip() if theme_mode else facet_title(facet)
         annotation = {'section': section, **{key: facet[key] for key in
                       ('types', 'areas', 'context') if key in facet}}
         normalize([annotation], '## ' + section + '\n' + text)
-        result.append({'section': facet_title(facet), 'period': facet.get('period', 'unspecified'),
+        result.append({'section': section, 'period': facet.get('period', 'unspecified'),
                        'basis': basis, 'stability': stability, 'reference_ids': ids,
                        'change': facet.get('change', ''), 'time_basis': facet.get('time_basis', ''),
                        'context': facet.get('context', '')})
@@ -175,7 +176,7 @@ def grounded(finding, unit):
                 continue
             relevant = [ground for ground in grounds if len(claims) == 1 or
                         ground.get('section') == claim.get('section')]
-            # A AI interpretation must actually be reviewed as an interpretation,
+            # A 助手 interpretation must actually be reviewed as an interpretation,
             # not approved solely as words the other entity directly confirmed.
             # Unchanged text-only restructuring needs no newly invented claim.
             if relevant and not any(ground['support'] == 'interpretation' for ground in relevant):

@@ -5,7 +5,7 @@ import json
 import hashlib
 import sqlite3
 from contextlib import closing
-from dataclasses import asdict
+from dataclasses import asdict, replace
 from pathlib import Path
 
 from .encoding import ParsedEncoding
@@ -14,6 +14,14 @@ from .models import BatchSourceRef, EventDraft, SourceRef
 
 def cache_path(source):
     return Path(source.db_path).parent / "scene_digests.db"
+
+
+def _decode_encoding(payload):
+    if payload.get('source_updates') or payload.get('overflow'):
+        raise ValueError('scene_encoding_incomplete')
+    events = tuple(EventDraft(**{**item, 'sources': tuple(SourceRef(**ref)
+                   for ref in item['sources'])}) for item in payload['events'])
+    return ParsedEncoding(**{**payload, 'events': events})
 
 
 class SceneDigestStore:
@@ -57,16 +65,71 @@ class SceneDigestStore:
             return None
         if context and not source.validate_batch_sources(context):
             return None
-        events = []
         payload = json.loads(row["events"])
-        if payload.get('source_updates'):
-            return None  # Pending drafts are not a complete scene encoding.
-        for item in payload["events"]:
-            item["sources"] = tuple(SourceRef(**ref) for ref in item["sources"])
-            events.append(EventDraft(**item))
-        if events and not source.validate_refs(tuple(ref for event in events for ref in event.sources)):
+        parsed = _decode_encoding(payload)
+        if parsed.events and not source.validate_refs(tuple(ref for event in parsed.events for ref in event.sources)):
             return None
-        return ParsedEncoding(**{**payload, "events": tuple(events)})
+        return parsed
+
+    def frozen_box(self, box, source):
+        """Read a daytime draft, retaining its original body fingerprints.
+
+        Text edits may change technical batch sizes, so compare the whole box
+        membership. Deletions, moves and reopening still invalidate the draft.
+        This result is never accepted by the strict formal-commit load path.
+        """
+        if not box.closed or not self.path.is_file():
+            return None
+        current = tuple(ref for batch in box.batches for ref in batch.batch_sources)
+        if not current:
+            return None
+        identity = lambda ref: replace(ref, content_digest='', raw_digest='')
+        by_id = {ref.message_id: i for i, ref in enumerate(current)}
+        try:
+            with closing(sqlite3.connect(self.path.as_uri() + '?mode=ro', uri=True)) as db:
+                rows = db.execute('SELECT sources,context_sources,events,report FROM scene_encodings '
+                                  'WHERE box_id=? AND active_date=? ORDER BY rowid DESC',
+                                  (box.box_id, box.active_date)).fetchall()
+            selected, used = [], set()
+            from .formal_box_policy import DRAFT_VERSION
+            expected_formal = all(plan.batch.prompt_version == DRAFT_VERSION for plan in box.batches)
+            for raw_refs, raw_context, raw_events, raw_report in rows:
+                if (json.loads(raw_report).get('contract_version') == DRAFT_VERSION) != expected_formal:
+                    continue
+                refs = tuple(BatchSourceRef(**item) for item in json.loads(raw_refs))
+                positions = [by_id.get(ref.message_id, -1) for ref in refs]
+                if (not positions or min(positions) < 0 or
+                        positions != list(range(positions[0], positions[0] + len(refs))) or
+                        any(identity(ref) != identity(current[i]) for ref, i in zip(refs, positions))):
+                    continue
+                if used.intersection(positions):
+                    continue
+                context = tuple(BatchSourceRef(**item) for item in json.loads(raw_context))
+                context_now = {row.message_id: row.as_batch_source_ref() for row in
+                               source.read_message_ids(tuple(ref.message_id for ref in context))} if context else {}
+                if any(ref.message_id not in context_now or
+                       identity(ref) != identity(context_now[ref.message_id]) for ref in context):
+                    continue
+                parsed = _decode_encoding(json.loads(raw_events))
+                allowed = {ref.message_id for ref in refs}
+                if any(ref.message_id not in allowed for event in parsed.events for ref in event.sources):
+                    continue
+                edited_context = tuple(ref.message_id for ref in context
+                                       if ref != context_now[ref.message_id])
+                selected.append((positions[0], refs, parsed, edited_context))
+                used.update(positions)
+            if used != set(range(len(current))) or not source.validate_batch_sources(current):
+                return None
+            selected.sort(key=lambda item: item[0])
+            frozen = tuple(ref for _, refs, _, _ in selected for ref in refs)
+            return {'encodings': tuple(parsed for _, _, parsed, _ in selected),
+                    'sources': frozen,
+                    'edited_message_ids': tuple(old.message_id for old, new in zip(frozen, current)
+                                                if old != new),
+                    'context_edited_message_ids': tuple(dict.fromkeys(
+                        mid for _, _, _, edited in selected for mid in edited))}
+        except (OSError, sqlite3.Error, ValueError, TypeError, KeyError):
+            return None
 
     def save(self, box, plan, parsed, report, source, *, context_sources=()):
         if not box.closed or not source.validate_batch(plan.batch, batch_sources=plan.batch_sources):
@@ -85,7 +148,8 @@ class SceneDigestStore:
             ))
 
     def claim(self, plan, *, now, context_sources=()):
-        context_digest = hashlib.sha256(json.dumps([asdict(ref) for ref in context_sources], sort_keys=True).encode()).hexdigest()
+        from .models import batch_source_payload
+        context_digest = hashlib.sha256(json.dumps([batch_source_payload(ref) for ref in context_sources], sort_keys=True).encode()).hexdigest()
         revision = plan.batch.source_digest + ":" + context_digest
         with closing(sqlite3.connect(self.path)) as db, db:
             db.execute("BEGIN IMMEDIATE")

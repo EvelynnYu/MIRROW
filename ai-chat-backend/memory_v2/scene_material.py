@@ -64,19 +64,30 @@ ingredients; this structured view supports local inspection and exact sources.
     planner = SceneReplayPlanner(source, gap_minutes=configured_gap_minutes())
     boxes = planner.boxes_for_day(active_date, completed_before=completed_before)
     enabled = scene_start_date()
-    use_cache = bool(enabled and active_date >= enabled)
+    from .formal_box_policy import for_paths, VERSION as FORMAL_VERSION
+    from .day_projection import _configured_paths
+    paths = _configured_paths() if memory_paths is None else memory_paths
+    formal = for_paths(active_date, paths)
+    use_cache = formal or bool(enabled and active_date >= enabled)
     cache = cache or SceneDigestStore(cache_path(source))
     projection = settled_projection
-    if projection is None:
+    if projection is None and not formal:
         projection = load_day_compact_projection(active_date, memory_paths=memory_paths,
                                                 authority_source=source)
     from .scene_corrections import corrected_source_ids, reconcile_boxes
     corrections = corrected_source_ids(active_date, memory_paths, authority_path=source.db_path)
     day_refs = tuple(ref for box in boxes for batch in box.batches for ref in batch.batch_sources)
+    if formal and boxes and all(box.closed for box in boxes):
+        from .formal_box_view import read_formal_material
+        from .day_projection import _configured_paths
+        material = read_formal_material(source, active_date, boxes,
+            _configured_paths() if memory_paths is None else memory_paths, session_id=session_id)
+        if material is not None:
+            return material
     # A persisted divider can close the whole day before the calendar cutoff.
     # Reading still verifies closure, exact sources and divider geometry; it
     # never advances the separate generation cutoff or writes a new receipt.
-    if use_cache and boxes and all(box.closed for box in boxes):
+    if not formal and use_cache and boxes and all(box.closed for box in boxes):
         from .scene_reconstruction_view import reconstructed_boxes
         reconstructed = reconstructed_boxes(source, active_date, boxes, cache,
                                             completed_before=completed_before, session_id=session_id)
@@ -86,9 +97,9 @@ ingredients; this structured view supports local inspection and exact sources.
                     'source_count': sum(box['source_count'] for box in reconstructed),
                     'coverage': 'exact_source_partition', 'reconstruction': 'settled',
                     'time_box_count': len(boxes)}
-    groups = cache.load_scene_groups(active_date, projection.get("settlement_id", ""), day_refs, source) if projection else None
+    groups = cache.load_scene_groups(active_date, projection.get("settlement_id", ""), day_refs, source) if projection and not formal else None
     # A sparse day_compact is not evidence of a complete semantic partition.
-    items = groups or (projection.get("scene_groups", ()) if projection else ())
+    items = () if formal else groups or (projection.get("scene_groups", ()) if projection else ())
     result = []
     manifest = []
     for box in boxes:
@@ -98,6 +109,12 @@ ingredients; this structured view supports local inspection and exact sources.
         rows = source.read_message_ids(tuple(ref.message_id for ref in refs))
         by_id = {row.message_id: row for row in rows}
         encodings = [cache.load(batch, source) for batch in box.batches] if use_cache and box.closed else []
+        frozen = None
+        if (use_cache and box.closed and not all(encoding is not None for encoding in encodings)
+                and (not completed_before or active_date >= completed_before)):
+            frozen = cache.frozen_box(box, source)
+            if frozen is not None:
+                encodings = list(frozen['encodings'])
         current = bool(encodings) and all(encoding is not None for encoding in encodings)
         atoms = []
         communications = []
@@ -136,6 +153,13 @@ ingredients; this structured view supports local inspection and exact sources.
                 "parent_box_id": box.box_id, "stage": stage,
                 "kind": "summary" if (summary or communication_summaries) and current else "raw", "raw_reason": raw_reason,
                 "summary": summary if current else "", "source_digest": digest,
+                "summary_contract": FORMAL_VERSION if formal and current else "",
+                "summary_basis": "frozen_closed_box" if frozen is not None else "current_sources",
+                "summary_source_refs": [asdict(ref) for ref in
+                                        (frozen['sources'] if frozen is not None else segment_refs)
+                                        if ref.message_id in ids],
+                "edited_source_message_ids": [mid for mid in (frozen['edited_message_ids'] if frozen else ())
+                                               if mid in ids],
                 "communication_summaries": communication_summaries,
                 # Summary evidence is narrower than exact box source coverage.
                 # Consumers can retain AI-only rows without treating them as

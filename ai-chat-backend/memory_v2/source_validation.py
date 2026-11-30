@@ -21,6 +21,8 @@ def nodes_and_proofs(service, doc):
         # mode=ro also prevents an absent configured store from being created.
         with closing(sqlite3.connect(Path(index.db_path).resolve().as_uri() + "?mode=ro", uri=True)) as connection:
             connection.row_factory = sqlite3.Row
+            columns = {row[1] for row in connection.execute('PRAGMA table_info(encoding_batch_sources)')}
+            raw_proof = 'b.raw_digest' if 'raw_digest' in columns else "'' AS raw_digest"
             for start in range(0, len(doc.event_ids), 400):
                 ids = doc.event_ids[start:start + 400]
                 if not ids:
@@ -32,7 +34,7 @@ def nodes_and_proofs(service, doc):
                     "ORDER BY created_at DESC,id DESC LIMIT 1),'active')='active'", ids):
                     nodes[row["id"]] = dict(row)
                 proofs.extend(dict(row) for row in connection.execute(
-                    f"SELECT s.*, b.content_digest, b.active_date, b.calendar_date FROM event_sources s JOIN events e ON e.id=s.event_id "
+                    f"SELECT s.*, b.content_digest, {raw_proof}, b.active_date, b.calendar_date FROM event_sources s JOIN events e ON e.id=s.event_id "
                     "JOIN encoding_batch_sources b ON b.batch_id=e.batch_id AND b.message_id=s.message_id "
                     f"WHERE s.event_id IN ({marks})", ids))
     if set(nodes) != set(doc.event_ids):
@@ -59,6 +61,7 @@ def validate_sources(service, doc, proofs):
                 or message.source_kind != proof["source_kind"]
                 or message.active_date != proof["active_date"] or message.calendar_date != proof["calendar_date"]
                 or message.event_type != proof["source_event_type"]
+                or message.raw_digest != proof.get('raw_digest', '')
                 or digest_text(message.content) != proof["content_digest"]):
             raise SourceChanged("original_revision_changed")
         if proof["span_start"] is not None or proof["span_end"] is not None:

@@ -21,6 +21,7 @@ from .day_settlement import (
     day_settlement_response_schema,
     parse_day_settlement_output,
     validate_day_settlement_plan,
+    uses_box_day_settlement,
 )
 from .day_settlement_assembler import DaySettlementAssembly
 
@@ -33,10 +34,12 @@ CANDIDATE_EVIDENCE_PROMPT_VERSION = 'day-settlement-prompt-v11-candidate-evidenc
 CANDIDATE_EVIDENCE_START_DATE = '2026-10-17'
 SOURCE_CERTAINTY_PROMPT_VERSION = 'day-settlement-prompt-v12-source-certainty'
 ACTION_STATUS_PROMPT_VERSION = 'day-settlement-prompt-v13-action-status'
+CORRECTION_PROMPT_VERSION = 'day-settlement-prompt-v14-correction-outcome'
+BOX_DAY_SETTLEMENT_PROMPT_VERSION = 'day-settlement-box-receipt-v1'
 SETTLEMENT_PROMPT_VERSIONS = (DAY_SETTLEMENT_PROMPT_VERSION, RECONSTRUCTED_DAY_PROMPT_VERSION,
                             CONTINUITY_DAY_PROMPT_VERSION, EXPERIENCE_DAY_PROMPT_VERSION,
                             CANDIDATE_EVIDENCE_PROMPT_VERSION, SOURCE_CERTAINTY_PROMPT_VERSION,
-                            ACTION_STATUS_PROMPT_VERSION)
+                            ACTION_STATUS_PROMPT_VERSION, CORRECTION_PROMPT_VERSION, BOX_DAY_SETTLEMENT_PROMPT_VERSION)
 RECONSTRUCTED_DAY_START_DATE = "2026-09-30"
 DEFAULT_DAY_SETTLEMENT_MAX_OUTPUT_TOKENS = 16_384
 _SAFE_PROVIDER_ERROR = re.compile(r"^provider_error:http_[1-5][0-9]{2}$")
@@ -63,13 +66,16 @@ def safe_day_settlement_provider_error(value: object) -> str:
 def prompt_has_continuation_inventory(prompt_version: str) -> bool:
     return prompt_version in (CONTINUITY_DAY_PROMPT_VERSION, EXPERIENCE_DAY_PROMPT_VERSION,
                               CANDIDATE_EVIDENCE_PROMPT_VERSION, SOURCE_CERTAINTY_PROMPT_VERSION,
-                              ACTION_STATUS_PROMPT_VERSION)
+                              ACTION_STATUS_PROMPT_VERSION, CORRECTION_PROMPT_VERSION, BOX_DAY_SETTLEMENT_PROMPT_VERSION)
 
 
 def day_settlement_prompt_version(active_date: str) -> str:
     """Keep settled history immutable; new days leave scene work to reconstruction."""
+    if uses_box_day_settlement(active_date):
+        return BOX_DAY_SETTLEMENT_PROMPT_VERSION
     from .experience_summary_contract import START_ACTIVE_DATE
-    return (ACTION_STATUS_PROMPT_VERSION if active_date >= '2026-10-19' else
+    return (CORRECTION_PROMPT_VERSION if active_date >= '2026-10-26' else
+            ACTION_STATUS_PROMPT_VERSION if active_date >= '2026-10-19' else
             SOURCE_CERTAINTY_PROMPT_VERSION if active_date >= '2026-10-18' else
             CANDIDATE_EVIDENCE_PROMPT_VERSION if active_date >= CANDIDATE_EVIDENCE_START_DATE else
             EXPERIENCE_DAY_PROMPT_VERSION if active_date >= START_ACTIVE_DATE else
@@ -124,6 +130,7 @@ def _normalize_cross_compact_duplicate_refs(
     normalized_items: list[Any] = []
     removed_duplicate = False
     removed_empty_item = False
+    removed_unbound_item = False
     for raw_item in raw_compact:
         if not isinstance(raw_item, dict) or not isinstance(
             raw_item.get("event_refs"), list
@@ -140,17 +147,22 @@ def _normalize_cross_compact_duplicate_refs(
             removed_duplicate = True
         seen.update(normalized_refs)
         if not filtered:
-            removed_empty_item = True
+            if raw_item['event_refs']:
+                removed_empty_item = True
+            else:
+                removed_unbound_item = True
             continue
         normalized_item = dict(raw_item)
         normalized_item["event_refs"] = filtered
         normalized_items.append(normalized_item)
 
-    if not removed_duplicate:
+    if not removed_duplicate and not removed_unbound_item:
         return value, ()
     normalized_body = dict(body)
     normalized_body["day_compact"] = normalized_items
-    codes = ["cross_compact_duplicate_event_ref_removed"]
+    codes = ["cross_compact_duplicate_event_ref_removed"] if removed_duplicate else []
+    if removed_unbound_item:
+        codes.append('unbound_compact_item_removed')
     if removed_empty_item:
         codes.append("duplicate_only_compact_item_removed")
     return normalized_body, tuple(codes)
@@ -530,6 +542,8 @@ def day_settlement_prompt_payload(plan: DaySettlementPlan, *, include_screening:
         *(e for t in plan.prior_threads for e in t.representative_events)) if e.state_changes}
     if changes:
         payload['source_bound_state_changes'] = changes
+    if plan.continuation_source_context:
+        payload['continuation_source_context'] = dict(plan.continuation_source_context)
     return payload
 
 
@@ -587,6 +601,14 @@ def build_day_settlement_messages(
                    'Use their subjects, objects, aspects, report/plan/uncertainty and separate occurrence/report '
                    'clocks alongside narration. Significant explicit corrections and outcomes belong in the '
                    'daily handoff even when the surrounding interaction is summarized broadly.')
+    if payload.get('continuation_source_context'):
+        system += (' continuation_source_context contains verbatim, role- and time-labelled source parts '
+                   'already attributed to each listed event, for understanding its references.')
+    if plan.active_date >= '2026-10-26':
+        system += (' When retaining an earlier mistaken identity, unmet need, plan or unresolved state, '
+                   'include the supplied later explicit correction, completion or cancellation in the same '
+                   'compact item. Preserve who acted, what changed and when; an old state alone is not '
+                   'the current outcome. Read both event narration and source-bound changes for this sequence.')
     from .experience_summary_contract import guidance
     system += guidance(plan.active_date)
     from .source_certainty_contract import guidance as certainty_guidance
@@ -710,10 +732,27 @@ async def run_day_settlement(
 
     plan = assembly.plan
     assert plan is not None
+    if uses_box_day_settlement(plan.active_date):
+        # Formal boxes are the complete chronological material.  This receipt
+        # freezes the candidate inventory without asking a model to narrate it
+        # again.  Continuation pages retain their own bounded review contract.
+        return DaySettlementRunResult(
+            status="completed",
+            active_date=plan.active_date,
+            source_namespace=plan.source_namespace,
+            source_digest=plan.source_digest,
+            execution_digest=day_settlement_execution_digest(plan),
+            model_call_count=0,
+            prompt_chars=0,
+            raw_output_chars=0,
+            parsed=ParsedDaySettlement((), ()),
+            prompt_version=day_settlement_prompt_version(plan.active_date),
+        )
     messages = build_day_settlement_messages(plan)
     prompt_chars = sum(len(message["content"]) for message in messages)
     include_scenes = _include_legacy_scene_groups(plan.active_date)
-    schema_envelope = day_settlement_response_schema(include_scenes=include_scenes)
+    schema_envelope = day_settlement_response_schema(
+        include_scenes=include_scenes, day_events=plan.day_events)
     execution_digest = day_settlement_execution_digest(plan)
     try:
         raw = await model_call(

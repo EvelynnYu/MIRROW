@@ -17,7 +17,7 @@ from typing import Any, Awaitable, Callable, Sequence
 
 from .conversation_source import ConversationSource
 from .day_backfill_runner import run_backfill_day
-from .day_settlement import DAY_SETTLEMENT_VERSION, resolve_day_settlement_id
+from .day_settlement import DAY_SETTLEMENT_VERSION
 from .day_settlement_assembler import DaySettlementPlanAssembler
 from .day_settlement_runner import day_settlement_prompt_version
 from .encoding import ParsedEncoding, assess_encoding_quality
@@ -200,6 +200,9 @@ def plan_backfill(
         raise ValueError("backfill active dates must use ISO YYYY-MM-DD") from exc
     days: list[BackfillDayPlan] = []
     for active_date in dates:
+        from .formal_box_policy import for_day
+        if for_day(active_date):
+            raise ValueError('formal box replay requires a per-call budget; legacy batch waves are not applicable')
         replay_day = planner.plan_active_date(active_date)
         if not replay_day.batches:
             continue
@@ -309,6 +312,7 @@ def inspect_backfill_progress(
                 assembly = DaySettlementPlanAssembler(path).assemble(
                     active_date=day_plan.active_date,
                     completed_before_active_date=day_plan.completed_before_active_date,
+                    screen_candidates=False,
                 )
                 if not assembly.ready:
                     completed_settlements = int(
@@ -324,8 +328,7 @@ def inspect_backfill_progress(
                         prompt_version=day_settlement_prompt_version(day_settlement.active_date),
                     )
                     if receipt is not None and (
-                        receipt["id"] != resolve_day_settlement_id(day_settlement)
-                        or receipt["source_digest"] != assembly.source_digest
+                        receipt["source_digest"] != assembly.source_digest
                     ):
                         raise RuntimeError("day settlement receipt conflicts with source")
                     completed_settlements = int(receipt is not None)

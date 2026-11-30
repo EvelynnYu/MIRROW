@@ -18,12 +18,14 @@ from pathlib import Path
 from typing import Any, Iterator, Sequence
 
 from .conversation_source import ConversationSource
-from .day_settlement import DAY_SETTLEMENT_VERSION
+from .day_settlement import settlement_version_for_active_date
 from .replay import ReplayConfig, ReplayDayPlan, ReplayPlanner
 from .schema import SCHEMA_VERSION
 
 
-DAY_REPAIR_CONTRACT_VERSION = "day-repair-v1"
+from .repair_batches import INCREMENTAL_REPAIR_VERSION, reusable_batches
+
+DAY_REPAIR_CONTRACT_VERSION = INCREMENTAL_REPAIR_VERSION
 _MINIMUM_SCHEMA_VERSION = 9
 
 
@@ -48,15 +50,22 @@ class DayRepairPlan:
     replay_day: ReplayDayPlan
     base_replay_config: ReplayConfig
     incomplete_batch_count: int = 0
+    retained_batch_ids: tuple[str, ...] = ()
+    retained_event_ids: tuple[str, ...] = ()
+    effective_batch_ids: tuple[str, ...] = ()
+    formal_box_upgrade: bool = False
 
     @property
     def ready(self) -> bool:
         return self.status in {"ready", "ready_empty"}
 
     @property
-    def base_request_ceiling(self) -> int:
+    def base_request_ceiling(self) -> int | None:
         if not self.ready:
             return 0
+        from .formal_box_policy import for_day
+        if self.replay_day.batches and self.replay_day.batches[0].batch.prompt_version.startswith('formal-box-'):
+            return None  # Group rewrites are known only after the saved plan.
         return len(self.replay_day.batches)
 
     def safe_dict(self) -> dict[str, Any]:
@@ -80,6 +89,9 @@ class DayRepairPlan:
             "estimated_source_tokens": self.replay_day.estimated_tokens,
             "base_request_ceiling": self.base_request_ceiling,
             "incomplete_batch_count": self.incomplete_batch_count,
+            "retained_batch_count": len(self.retained_batch_ids),
+            "retained_event_count": len(self.retained_event_ids),
+            "formal_box_upgrade": self.formal_box_upgrade,
         }
 
 
@@ -233,6 +245,7 @@ class DayRepairPlanner:
         *,
         active_date: str,
         completed_before_active_date: str,
+        formal_box_upgrade: bool = False,
     ) -> DayRepairPlan:
         active_date, cutoff = self._validate_completed_date(
             active_date, completed_before_active_date
@@ -250,10 +263,18 @@ class DayRepairPlanner:
         baseline_digest = self._baseline_digest(baseline_rows)
 
         from .scene_planner import planner_for_ingest
-        base_day = planner_for_ingest(self.source, self.replay_config).plan_active_date(
+        from .formal_box_policy import published_dates, VERSION
+        formal_dates = published_dates(self.memory_db_path, source_namespace) | (
+            {active_date} if formal_box_upgrade else set())
+        base_day = planner_for_ingest(self.source, self.replay_config, formal_dates=formal_dates).plan_active_date(
             active_date
         )
         authority_digest = day_authority_digest(base_day)
+        retained = reusable_batches(self.memory_db_path, self.source, base_day,
+                                    namespace=source_namespace)
+        retained_batch_ids = tuple(item[0].batch.batch_id for item in retained.values())
+        retained_event_ids = tuple(sorted(eid for item in retained.values() for eid in item[1]))
+        previous_event_ids = tuple(eid for eid in previous_event_ids if eid not in set(retained_event_ids))
         identity_digest = _digest(
             {
                 "contract_version": DAY_REPAIR_CONTRACT_VERSION,
@@ -261,8 +282,12 @@ class DayRepairPlanner:
                 "active_date": active_date,
                 "authority_digest": authority_digest,
                 "baseline_digest": baseline_digest,
+                "retained_batch_ids": retained_batch_ids,
                 "base_encoder_version": self.replay_config.encoder_version,
-                "prompt_version": self.replay_config.prompt_version,
+                **({'formal_box_upgrade': True} if formal_box_upgrade else {}),
+                "prompt_version": (base_day.batches[0].batch.prompt_version
+                    if base_day.batches and base_day.batches[0].batch.prompt_version.startswith('formal-box-')
+                    else self.replay_config.prompt_version),
             }
         )
         repair_id = f"day_repair_{identity_digest}"
@@ -270,19 +295,26 @@ class DayRepairPlanner:
         suffix = identity_digest[:16]
         repair_encoder_version = (
             f"{self.replay_config.encoder_version}+{DAY_REPAIR_CONTRACT_VERSION}-{suffix}"
+            + ('+' + VERSION if active_date in formal_dates else '')
         )
         repair_settlement_version = (
-            f"{DAY_SETTLEMENT_VERSION}+{DAY_REPAIR_CONTRACT_VERSION}-{suffix}"
+            f"{settlement_version_for_active_date(active_date)}+{DAY_REPAIR_CONTRACT_VERSION}-{suffix}"
         )
         repair_config = replace(
             self.replay_config,
             encoder_version=repair_encoder_version,
         )
-        repair_day = planner_for_ingest(self.source, repair_config).plan_active_date(
+        repair_day = planner_for_ingest(self.source, repair_config, formal_dates=formal_dates).plan_active_date(
             active_date
         )
         if day_authority_digest(repair_day) != authority_digest:
             raise DayRepairPlanningError("authority changed during repair planning")
+        from .store import MemoryV2Store
+        effective_batch_ids = tuple(retained[i][0].batch.batch_id if i in retained
+                                   else MemoryV2Store.resolve_batch_id(batch.batch)
+                                   for i, batch in enumerate(repair_day.batches))
+        repair_day = replace(repair_day, batches=tuple(batch for i, batch in enumerate(repair_day.batches)
+                                                      if i not in retained))
 
         from .day_source_coverage import inspect_day_source_coverage
 
@@ -290,7 +322,7 @@ class DayRepairPlanner:
             self.memory_db_path, base_day, source_namespace=source_namespace,
             authority_digest=authority_digest,
         )
-        if not invalid_event_ids and not coverage.source_changed:
+        if not invalid_event_ids and not coverage.source_changed and not (formal_box_upgrade and repair_day.batches):
             status = "not_needed"
         elif incomplete_batch_count:
             status = "blocked_incomplete_batches"
@@ -314,6 +346,10 @@ class DayRepairPlanner:
             replay_day=repair_day,
             base_replay_config=self.replay_config,
             incomplete_batch_count=incomplete_batch_count,
+            retained_batch_ids=retained_batch_ids,
+            retained_event_ids=retained_event_ids,
+            effective_batch_ids=effective_batch_ids,
+            formal_box_upgrade=formal_box_upgrade,
         )
 
 

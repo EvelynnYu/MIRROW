@@ -3,6 +3,7 @@ import { readMemory } from '../hooks/useMemory';
 
 type Progress = {
   status: string; active_date?: string; remaining_count?: number; committed_page_count?: number;
+  routine_count?: number; reserve_count?: number;
 };
 
 export default function MemoryContinuationStatus() {
@@ -16,7 +17,8 @@ export default function MemoryContinuationStatus() {
     return () => controller.abort();
   }, [revision]);
   const messages: Record<string, string> = {
-    pending: '本轮按页处理；未完成部分留待下一次日结或既有补漏检查。',
+    pending: '本日还有候选关联等待分批核对。',
+    reserve_only: '本日常规审核已收尾，备查关联仍可按需复核。',
     complete: '本日有效续接候选已判定；不代表相似经历都会合并成事件链。',
     attention_required: '有候选等待复核，当前不能安全自动继续；已有记忆仍保留。',
     needs_replan: '来源或链尾已变化，需要重新规划候选；当前不猜补关联。',
@@ -27,6 +29,9 @@ export default function MemoryContinuationStatus() {
     <p><strong>最近日结的续接进度{progress?.active_date ? ` · ${progress.active_date}` : ''}</strong>
       {' '}<button type="button" className="btn-secondary" onClick={() => setRevision(value => value + 1)}>查看最新进度</button></p>
     <p role="status">{progress ? messages[progress.status] || messages.unavailable : '正在读取续接进度…'}
-      {progress?.remaining_count !== undefined && ` 已提交 ${progress.committed_page_count ?? 0} 页，剩余 ${progress.remaining_count} 个候选关联（不是事件数量）。`}</p>
+      {progress?.remaining_count !== undefined && ` 已提交 ${progress.committed_page_count ?? 0} 页。`}
+      {progress?.routine_count !== undefined
+        ? `待审 ${progress.routine_count} 对，备查 ${progress.reserve_count ?? 0} 对。`
+        : progress?.remaining_count !== undefined && `剩余 ${progress.remaining_count} 对候选关联。`}</p>
   </section>;
 }

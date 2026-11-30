@@ -28,7 +28,7 @@ def listing():
             "records": [{**i, "status": "observing" if is_world(i) and i["status"] == "pending" else i["status"],
                           "item_revision": service.digest(i),
                           "evidence_warning": (
-                              "只有 AI 的音乐感想，没有设备或歌单操作回执；这条建议不能作为外部事实采纳。"
+                              "只有 助手 的音乐感想，没有设备或歌单操作回执；这条建议不能作为外部事实采纳。"
                               if service.music_note_only_world(i, i.get("plan", {}).get("domain")) else "")}
                          for i in items],
             "run": safe_call(service.status), "damaged_records": report["damaged_records"]}
@@ -51,8 +51,6 @@ def pending_counts():
 def sources(rid: str):
     from .world_evolution import material_evidence
     return {'evidence': safe_call(material_evidence, safe_call(service.get, rid))}
-
-
 
 
 @router.post("/{rid}/preview")

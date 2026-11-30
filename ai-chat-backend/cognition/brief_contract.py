@@ -25,7 +25,7 @@ subject_identity 仅定位候选正在描述的主体及其名称，真实认领
 文学写作口味与日常聊天、现实亲密及音乐口味保留各自范围，writing 只保存已有明确文学/创作适用范围的认识。
 候选的抽象偏好必须在书页中已经作为对主体的认识成立。作品介绍与剧情事实不能单凭题材相似支撑作者审美结论；同时核对其实际适用创作范畴，笼统的“特定类型”不足以保留原书已有的明确范围。
 身份名称逐个复核，只保存现实主体明确认领的真实称呼。现实主体可以用本名创作同名化身，书页明确认领本名时仍是真实称呼；只出现在角色设定中而未认领为本人的名称才不作为现实别名。
-简版陈述认识，不为 AI 增加执行命令。只要候选含一项来源不支持的意思，就拒绝整项，其余独立项照常核对。
+简版陈述认识，不为 助手 增加执行命令。只要候选含一项来源不支持的意思，就拒绝整项，其余独立项照常核对。
 每个 point 已按原标点无损排为 review_units，这是排版而非语义分类，完整 text 和自身来源仍在同项。scope_checks 的 clauses 与 review_units 按顺序一一对应，clause.text 逐字复制对应片段；条件、连接词、量词与标点完整保留。每段分别收到核验结果，不合回一段整体大意。读取片段时参照完整 text 中实际绑定它的主体和条件：片段可能是承接前文的条件、宾语或并列部分，按它在原句中的含义核对，不当成脱离上下文的新断言，也不替候选补省略的限定。
 每段核验的是原书是否蕴含候选，而不是两者能否相容。先检验“原书成立而候选这一段不成立”是否仍可能：若可以，就没有被原书推出，support 为 unsupported；来源不足以判断时为 uncertain。支持时为 supported。主题一致、符合人物印象、可能合理都不是蕴含。不同活动共用一个谓语时，每个活动的谓语和强度都要被来源推出。范围收窄也不等于成立：删掉原书允许的其他选择、把可以做写成只能做，仍需拒绝。
 source_scope 逐字复制本段 evidence 中的一条原句，不生成另一份来源摘要。分句 evidence 按 reference 指向本项 sources 的 n，quote 逐字引用支持命题、条件和情态强度的原句；多句分别引用，保留原换行。原书措辞本身承担范围证据，不能先把原书解释成候选措辞，再比较两个一样的解释。relation 比较候选相对于原句的适用情境集合：same（相同）、narrower（候选只覆盖来源的一部分情境）、broader（候选还涵盖来源未支持的情境）、uncertain（无法确定）。整体大意相似与出处真实仍不足以批准；不成立时保留实际疑点。
@@ -89,18 +89,20 @@ def reviewed(raw, result, count, *, review_input):
 
 
 def material(snapshot):
+    from .read_contract import effective
     semantic = project_snapshot(snapshot)
     rows = []
     for domain in ('self', 'other', 'world'):
         for entry in semantic.get(domain, []):
-            if entry.get('state', 'active') != 'active':
+            if not effective(entry):
                 continue
             from .other_facets import split
-            from .other_temporal import time_receipt
+            from .other_temporal import time_receipt, temporal_blocks
             overview, facets = split(entry['body'])
             temporal_sections = [{'section': title, **receipt}
                                  for title, text in [('overview', overview), *facets]
-                                 if (receipt := time_receipt(text)) is not None]
+                                 for block in temporal_blocks(text)
+                                 if (receipt := time_receipt(block)) is not None]
             rows.append({'n': len(rows) + 1, **entry, 'domain': domain,
                          'temporal_sections': temporal_sections})
     return rows
@@ -191,7 +193,7 @@ def validate(raw, rows, *, reject_point=None, require_selection=False, candidate
                 if reject_point is None:
                     raise
                 # Only the generating stage may isolate a malformed point.
-                # No date repair, source substitution or mehuman rewrite.
+                # No date repair, source substitution or meaning rewrite.
                 reject_point()
         if not candidate_pool and sum(len(point['text']) for point in points) > CAPSULE_LIMITS[key[1]]:
             raise books.BookError('认知简版领域正文超出整理篇幅，保留上一版；完整原书不截断')

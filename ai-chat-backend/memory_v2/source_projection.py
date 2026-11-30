@@ -85,17 +85,38 @@ def memory_source_action_actors(row: Mapping[str, Any]) -> tuple[str, ...]:
 
 def recorded_music_occurrences(row: Mapping[str, Any]) -> tuple[dict, ...]:
     """Typed counts from new immutable snapshots, never from generated prose."""
-    if row.get('role') != 'event' or row.get('event_type') != 'wander_activity':
+    if row.get("role") != "event" or row.get("event_type") != "wander_activity":
         return ()
     records = []
-    for call in _calls(row.get('tool_calls')):
-        extra = call.get('extra_data') or {}
-        value = extra.get('memory_experience') if isinstance(extra, Mapping) else None
-        if not isinstance(value, Mapping) or value.get('version') not in {1, 2}:
+    for call_index, call in enumerate(_calls(row.get("tool_calls"))):
+        extra = call.get("extra_data") or {}
+        value = extra.get("memory_experience") if isinstance(extra, Mapping) else None
+        if not isinstance(value, Mapping) or value.get("version") not in {1, 2}:
             continue
-        for item in value.get('music_occurrences', []):
-            if isinstance(item, Mapping) and item.get('subject_id') == 'k' and (item.get('temporal_status') == 'occurred') and isinstance(item.get('pattern_key'), str) and item['pattern_key'].startswith('music:') and isinstance(item.get('occurrence_key'), str) and item['occurrence_key']:
-                records.append({key: item[key] for key in ('subject_id', 'pattern_key', 'occurrence_key', 'temporal_status')})
+        spans = []
+        projected = ''
+        if call_index == 0 and any(isinstance(item, Mapping) and item.get('source_node_id')
+                                   for item in value.get('music_occurrences', [])):
+            from .experience_contract import project
+            projected = project(value, music_spans=spans) or ''
+        for item in value.get("music_occurrences", []):
+            if (isinstance(item, Mapping) and item.get("subject_id") == "k"
+                    and item.get("temporal_status") == "occurred"
+                    and isinstance(item.get("pattern_key"), str) and item["pattern_key"].startswith("music:")
+                    and isinstance(item.get("occurrence_key"), str) and item["occurrence_key"]):
+                record = {key: item[key] for key in
+                          ("subject_id", "pattern_key", "occurrence_key", "temporal_status")}
+                # The first immutable snapshot is the source text projection.
+                # New snapshots bind music materials by execution node identity;
+                # old snapshots keep source-level counts without guessed spans.
+                matches = [span for span in spans if item.get('source_node_id') == span['source_node_id']]
+                if call_index == 0 and len(matches) == 1:
+                    from hashlib import sha256
+                    span = matches[0]
+                    record['source_span'] = {key: span[key] for key in ('span_start', 'span_end')}
+                    record['source_span']['span_digest'] = sha256(
+                        projected[span['span_start']:span['span_end']].encode('utf8')).hexdigest()
+                records.append(record)
     return tuple(records)
 
 def memory_source_content(row: Mapping[str, Any]) -> str | None:
@@ -130,7 +151,7 @@ def memory_source_content(row: Mapping[str, Any]) -> str | None:
                 return render(extra['memory_experience'])
             level = 'experience' if isinstance(extra, dict) and 'retained_experience' in extra else 'detail'
             return format_wander_activity_event(content, calls, level=level)
-        if event_type == 'tool_event' and any((call.get('tool') == 'xiaohongshu_interactions' for call in _calls(row.get('tool_calls')))):
+        if event_type == 'tool_event' and any((call.get('tool') in {'xiaohongshu_interactions', 'browse_xiaohongshu'} for call in _calls(row.get('tool_calls')))):
             return '\n'.join(filter(None, (project_tool_event(call) for call in _calls(row.get('tool_calls'))))) or None
         from context_builder.event_history_adapter import event_context_fact
         return event_context_fact(row) or None
@@ -173,3 +194,21 @@ def memory_source_content(row: Mapping[str, Any]) -> str | None:
         facts.append(scope_fact)
     return '\n'.join([*facts, content] if content.strip() else facts)
 __all__ = ['SOURCE_PROJECTION_VERSION', 'SOURCE_PROJECTION_START_ACTIVE_DATE', 'RICH_DOMAIN_EVENT_START_ACTIVE_DATE', 'SOURCE_SCOPE_START_ACTIVE_DATE', 'long_text_card_fact', 'memory_source_content']
+
+
+def committed_schedule_text(row, projected):
+    """The scheduler's own saved sentence, only for a successful standalone change."""
+    if row.get('role') != 'event' or row.get('event_type') != 'tool_event' or not projected:
+        return ''
+    calls = _calls(row.get('tool_calls'))
+    if len(calls) != 1:
+        return ''
+    call = calls[0]
+    extra = call.get('extra_data')
+    receipt = extra.get('schedule_receipt') if isinstance(extra, dict) else None
+    if (call.get('tool') not in ('create_scheduled_task', 'schedule_self_task', 'manage_scheduled_task')
+            or call.get('status') != 'success' or not isinstance(receipt, dict)
+            or receipt.get('action') not in ('created', 'cancelled')):
+        return ''
+    # The frozen source projection already owns the wording and its redactions.
+    return projected.removeprefix('[工具事件] ').strip() if projected.startswith('[工具事件] ') else ''

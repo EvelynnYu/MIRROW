@@ -106,6 +106,10 @@ def personal_account_ranges(row, content):
         candidates.append('AI当时留下的感受（AI原述）：' + retained)
     if frozen.get('settlement_reflection'):
         candidates.append('AI 当时的活动回顾（原述）：' + frozen['settlement_reflection'])
+    from wander_manager.activity_purpose import outcome_text
+    purpose = outcome_text(frozen.get('purpose_outcome'))
+    if purpose:
+        candidates.append(purpose)
     ranges = []
     for text in candidates:
         if content.count(text) != 1:

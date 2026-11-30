@@ -81,6 +81,7 @@ def reconcile_memory_v2_source_mutation(
     *,
     mutation: str,
     revision_material: str = "",
+    refresh_read_model: bool = True,
 ) -> dict[str, object]:
     """Invalidate cited events and advance the online recall read model.
 
@@ -165,6 +166,18 @@ def reconcile_memory_v2_source_mutation(
             "pending_active_dates": sorted(active_dates),
             "refresh_status": "quarantined",
             "error_type": type(exc).__name__,
+        }
+
+    if not refresh_read_model:
+        # SQL invalidation plus the existing exclusion overlay make old cached
+        # sources unusable immediately. Normal ingestion/warmup will refresh
+        # the projection; a resend need not start a full read-model rebuild.
+        return {
+            "status": "reconciled", "source_count": len(normalized),
+            "invalidated_event_count": len(event_ids),
+            "preserved_event_count": len(preserved_event_ids),
+            "pending_active_dates": sorted(active_dates),
+            "refresh_status": "quarantined",
         }
 
     try:

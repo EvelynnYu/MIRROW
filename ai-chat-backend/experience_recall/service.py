@@ -177,19 +177,25 @@ def _wander_nodes() -> list[Experience]:
             ))
             continue
         if row["activity_type"] == "play_game":
-            if payload.get("game") not in {"detroit", "moonlit"}:
+            from wander_manager.cedartoy_client import GAMES
+            from wander_manager.game_results import result_fact, result_text, completed
+            if payload.get("game") not in GAMES:
                 continue
             title = _clip(payload.get("game_name"), 100)
+            game_result = result_text(result_fact(payload))
             result.append(Experience(
                 id="wander-game:" + str(row["node_id"]), domain="game",
                 title=title, artist="", happened_at=str(row["completed_at"] or ""),
-                fact="虚构游戏内 AI 实际执行的一步：" + _clip(row["source_summary"], 420)
+                fact=(game_result + '\n' if game_result else '') + "游戏内 AI 实际执行的一步：" + _clip(row["source_summary"], 420)
                      + ("；该周目已结束：" + _clip(row["activity_summary"], 300)
-                        if payload.get("game_complete") and row["activity_summary"] else ""),
+                        if completed(payload) and row["activity_summary"] else ""),
                 feeling=_clip(row["reflection"], 300), subject="k",
                 object_id=str(row["node_id"]),
                 aliases=tuple(x for x in (str(payload.get("game") or ""),
-                                          str(payload.get("playthrough_key") or "")) if x),
+                                          str(payload.get("playthrough_key") or ""),
+                                          *{'detroit': ('底特律',), 'moonlit': ('月幕万象',),
+                                            'mbti': ('MBTI', '人格'), 'sins_virtues': ('七宗罪', '七美德'),
+                                            'fishing': ('钓鱼',)}.get(payload.get('game'), ())) if x),
             ))
             continue
         if payload.get("status") != "success" or not payload.get("source_id"):
@@ -387,7 +393,8 @@ def search_records(query: str, *, domains: Iterable[str] | None = None,
         if "xiaohongshu" in selected and (any(token in query for token in ("小红书", "帖子", "笔记"))
                                           or _BRACKETED.search(query)):
             wander_domains.add("xiaohongshu")
-        if "game" in selected and any(name in query for name in ("底特律", "月幕万象", "detroit", "moonlit")):
+        if "game" in selected and any(name.lower() in query.lower() for name in (
+                "底特律", "月幕万象", "detroit", "moonlit", "MBTI", "人格", "七宗罪", "七美德", "sins_virtues", "钓鱼", "fishing")):
             wander_domains.add("game")
         if wander_domains:
             candidates.extend(item for item in _wander_nodes() if item.domain in wander_domains)
@@ -424,7 +431,8 @@ def _render(item: Experience) -> str:
              f"对象：《{item.title}》" + (f"—{item.artist}" if item.artist else ""), item.fact]
     if item.feeling:
         parts.append(f"{subject}当时的感想：{item.feeling}（自述，不是外部行动证据）")
-    return sanitize_archive_text("\n".join(parts), limit=650)
+    text = "\n".join(parts)
+    return sanitize_archive_text(text, limit=len(text) if item.domain == 'game' else 650)
 
 
 def auto_context(query: str) -> str:

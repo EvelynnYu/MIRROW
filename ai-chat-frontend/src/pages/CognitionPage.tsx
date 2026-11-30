@@ -6,7 +6,7 @@ import EntityNamesEditor from '../components/EntityNamesEditor';
 import VoiceIdentityEnrollment from '../components/VoiceIdentityEnrollment';
 import CognitionInterests from '../components/CognitionInterests';
 import BodyKnowledge from '../components/BodyKnowledge';
-
+import { cognitionPendingCounts } from '../components/cognitionApi';
 import {useCognitionUnread} from '../hooks/useCognitionUnread';
 import '../components/CognitionPanel.css';
 import './CognitionReading.css';
@@ -22,8 +22,15 @@ export default function CognitionPage({ initialBook = 'self', initialSection = '
   const [section, setSection] = useState(['legacy','feedback','tools','suggestions'].includes(initialSection) ? 'updates' : initialSection);
   const [dirty, setDirty] = useState(false);
   const [sourceEntry, setSourceEntry] = useState('');
-  
-  
+  const [pending, setPending] = useState<Record<string, number> | null>(null);
+  useEffect(() => {
+    if (book !== 'world') return;
+    let active = true;
+    cognitionPendingCounts().then(data => {
+      if (active) setPending(data.complete ? data.counts : null);
+    }).catch(() => { if (active) setPending(null); });
+    return () => { active = false; };
+  }, [section, book]);
   useEffect(() => {
     const warn = (event: BeforeUnloadEvent) => { if (dirty) { event.preventDefault(); event.returnValue = ''; } };
     window.addEventListener('beforeunload', warn);
@@ -33,9 +40,9 @@ export default function CognitionPage({ initialBook = 'self', initialSection = '
     if (dirty && !window.confirm('离开会放弃尚未保存的输入，继续？')) return;
     setDirty(false); action();
   };
-  return <main className="cognition-page reading-page" aria-label="认知书">
+  return <main className={`cognition-page reading-page${section === 'profile' ? ' profile-view' : ''}`} aria-label="认知书">
     <div className="cognition-panel">
-      <header className="reading-header"><button className="btn-secondary" onClick={() => navigate(onBack)}>← 返回</button><div><h2>认知书</h2></div></header>
+      <header className="reading-header"><button className="btn-secondary" onClick={() => navigate(onBack)}>← 返回</button><div><h2>认知书</h2></div>{book === 'world' && <button className="reading-pending" onClick={() => navigate(() => setSection('pending'))}>待确认{pending ? (pending[book] ? ` · ${pending[book]}` : '') : ' · —'}</button>}</header>
       <nav aria-label="认知书籍">{Object.entries(books).map(([id, label]) =>
         <button key={id} aria-pressed={book === id} onClick={() => navigate(() => { setBook(id as CognitionBook); setSourceEntry(''); setSection('content'); })}>{label}{!!unread[id]&&<span className="cognition-unread-dot" aria-label={`${unread[id]} 条未读更新`}>●</span>}</button>)}</nav>
       <div className="reading-toolbar">

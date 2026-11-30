@@ -25,7 +25,10 @@ _pending_closed_binding = ""
 
 def closed_binding(active_date):
     from memory_v2.scene_closed_day import authority_binding
-    return authority_binding(ConversationSource(AUTHORITY_PATH, canonical_sessions_only=True), active_date)
+    from memory_v2.online_ingest import configuration_from_environment
+    config = configuration_from_environment()
+    return authority_binding(ConversationSource(AUTHORITY_PATH, canonical_sessions_only=True), active_date,
+                             config.memory_db_path if config else None)
 
 
 def current_task():

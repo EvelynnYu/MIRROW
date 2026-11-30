@@ -11,6 +11,9 @@ def _combine(group):
     modes = {p.get('overview_mode', 'preserve') for p in group}
     if len(targets) != 1 or modes != {'preserve'}:
         raise books.BookError('同一实体多份修订的整体认识或目标冲突')
+    revisions = {p.get('base_revision') for p in group if p.get('base_revision')}
+    if len(revisions) > 1:
+        raise books.BookError('同一实体多份修订的旧书版本冲突')
     facets, titles, refs, removed = [], set(), [], []
     for patch in group:
         if not isinstance(patch.get('facets', []), list) or not isinstance(patch.get('reference_ids', []), list):
@@ -32,7 +35,8 @@ def _combine(group):
     if any(not isinstance(ref, (str, int)) for ref in refs):
         raise books.BookError('他者认识引用无效')
     bases = {p.get('basis', 'inferred') for p in group}
-    return {**group[0], 'facets': facets, 'reference_ids': list(dict.fromkeys(refs)),
+    return {**group[0], **({'base_revision': next(iter(revisions))} if revisions else {}),
+            'facets': facets, 'reference_ids': list(dict.fromkeys(refs)),
             'remove_facets': list(dict.fromkeys(removed)),
             'basis': next(iter(bases)) if len(bases) == 1 else 'inferred',
             'stability': 'tentative' if any(p.get('stability', 'tentative') == 'tentative' for p in group) else 'stable'}

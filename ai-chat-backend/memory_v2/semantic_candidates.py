@@ -20,7 +20,7 @@ from .multi_source_recall import RecallCandidateSelector
 from .recall import EventRecallIndex, RecallDocument, RecallQuery
 
 
-_SCHEMA_VERSION = "memory-v2-recall-semantic-v1"
+_SCHEMA_VERSION = "memory-v2-recall-semantic-v2-passages"
 
 
 class SemanticIndexNotReadyError(RuntimeError):
@@ -70,6 +70,20 @@ def _normalised_vector(value: Any):
     if norm <= 1e-8:
         raise ValueError("embedding vector must not be zero")
     return vector / norm
+
+
+def _normalised_passages(value):
+    import numpy as np
+    matrix = np.asarray(value, dtype=np.float32)
+    if matrix.ndim == 1:
+        matrix = matrix.reshape(1, -1)
+    if matrix.ndim != 2 or not matrix.shape[0]:
+        raise ValueError("embedding passages must be a non-empty matrix")
+    return np.stack([_normalised_vector(row) for row in matrix])
+
+
+def _similarity(passages, query):
+    return float((passages @ query.T).max())
 
 
 class SQLiteSemanticCandidateIndex:
@@ -154,7 +168,7 @@ class SQLiteSemanticCandidateIndex:
             self._connection.execute(
                 "CREATE TABLE IF NOT EXISTS semantic_documents ("
                 "document_key TEXT PRIMARY KEY, source_layer TEXT NOT NULL, "
-                "text_digest TEXT NOT NULL, dimension INTEGER NOT NULL, "
+                "text_digest TEXT NOT NULL, dimension INTEGER NOT NULL, passage_count INTEGER NOT NULL, "
                 "vector BLOB NOT NULL)"
             )
             self._connection.execute(
@@ -187,6 +201,7 @@ class SQLiteSemanticCandidateIndex:
             "source_layer",
             "text_digest",
             "dimension",
+            "passage_count",
             "vector",
         }
         if (
@@ -205,7 +220,7 @@ class SQLiteSemanticCandidateIndex:
         for document in sorted(documents, key=_document_key):
             digest.update(_document_key(document).encode("utf-8"))
             digest.update(b"\0")
-            digest.update(_text_digest(document.search_text).encode("ascii"))
+            digest.update(_text_digest(document.semantic_text).encode("ascii"))
             digest.update(b"\0")
         return digest.hexdigest()
 
@@ -226,13 +241,13 @@ class SQLiteSemanticCandidateIndex:
         import numpy as np
 
         vector = np.frombuffer(row["vector"], dtype="<f4").copy()
-        if vector.size != int(row["dimension"]):
+        if vector.size != int(row["dimension"]) * int(row["passage_count"]):
             raise ValueError("persisted embedding dimension does not match payload")
-        return _normalised_vector(vector)
+        return _normalised_passages(vector.reshape(int(row["passage_count"]), int(row["dimension"])))
 
     def _load_persisted_vectors(self) -> None:
         rows = self._connection.execute(
-            "SELECT document_key, text_digest, dimension, vector "
+            "SELECT document_key, text_digest, dimension, passage_count, vector "
             "FROM semantic_documents"
         ).fetchall()
         vectors: dict[str, Any] = {}
@@ -276,7 +291,7 @@ class SQLiteSemanticCandidateIndex:
             reusable: dict[tuple[str, str], Any] = {}
             if meta.get("model_id") == self.model_id:
                 for row in self._connection.execute(
-                    "SELECT document_key, text_digest, dimension, vector "
+                    "SELECT document_key, text_digest, dimension, passage_count, vector "
                     "FROM semantic_documents"
                 ).fetchall():
                     reusable[(str(row["document_key"]), str(row["text_digest"]))] = (
@@ -287,28 +302,28 @@ class SQLiteSemanticCandidateIndex:
             vectors: dict[str, Any] = {}
             for document in indexed_documents:
                 key = _document_key(document)
-                digest = _text_digest(document.search_text)
+                digest = _text_digest(document.semantic_text)
                 cached = reusable.get((key, digest))
                 if cached is None:
-                    pending.append((key, digest, document.search_text))
+                    pending.append((key, digest, document.semantic_text))
                 else:
                     vectors[key] = cached
 
             if pending:
-                encoded = self.embedder.embed_texts(
+                encoded = self._embed_passages(
                     [text for _, _, text in pending],
                     batch_size=self.batch_size,
                 )
                 if len(encoded) != len(pending):
                     raise ValueError("embedder returned the wrong document vector count")
                 for (key, _digest, _text), value in zip(pending, encoded):
-                    vectors[key] = _normalised_vector(value)
+                    vectors[key] = _normalised_passages(value)
 
             rows = []
             by_digest: dict[str, Any] = {}
             for document in indexed_documents:
                 key = _document_key(document)
-                digest = _text_digest(document.search_text)
+                digest = _text_digest(document.semantic_text)
                 vector = vectors[key]
                 by_digest.setdefault(digest, vector)
                 rows.append(
@@ -316,7 +331,8 @@ class SQLiteSemanticCandidateIndex:
                         key,
                         document.source_layer,
                         digest,
-                        int(vector.size),
+                        int(vector.shape[1]),
+                        int(vector.shape[0]),
                         vector.astype("<f4", copy=False).tobytes(),
                     )
                 )
@@ -324,8 +340,8 @@ class SQLiteSemanticCandidateIndex:
                 self._connection.execute("DELETE FROM semantic_documents")
                 self._connection.executemany(
                     "INSERT INTO semantic_documents("
-                    "document_key, source_layer, text_digest, dimension, vector"
-                    ") VALUES (?, ?, ?, ?, ?)",
+                    "document_key, source_layer, text_digest, dimension, passage_count, vector"
+                    ") VALUES (?, ?, ?, ?, ?, ?)",
                     rows,
                 )
                 self._connection.executemany(
@@ -351,14 +367,20 @@ class SQLiteSemanticCandidateIndex:
             self._vectors_by_digest.clear()
             self._query_vectors.clear()
 
+    def _embed_passages(self, texts, batch_size=32):
+        embed = getattr(self.embedder, 'embed_passages', None)
+        return (embed(texts, batch_size=batch_size) if callable(embed)
+                else self.embedder.embed_texts(texts, batch_size=batch_size))
+
     def _query_vector(self, text: str):
         digest = _text_digest(text)
         vector = self._query_vectors.get(digest)
         if vector is None:
             embed_query = getattr(self.embedder, "embed_query", None)
-            vector = _normalised_vector(
-                embed_query(text)
-                if callable(embed_query)
+            embed_query_passages = getattr(self.embedder, "embed_query_passages", None)
+            vector = _normalised_passages(
+                embed_query_passages(text) if callable(embed_query_passages) else embed_query(text)
+                if callable(embed_query_passages) or callable(embed_query)
                 else self.embedder.embed_text(text)
             )
             self._query_vectors[digest] = vector
@@ -391,7 +413,7 @@ class SQLiteSemanticCandidateIndex:
                 vector = self._vectors.get(_document_key(document))
                 if vector is None:
                     raise RuntimeError("semantic index is not synchronized")
-                scored.append((float(vector.dot(query_vector)), document))
+                scored.append((_similarity(vector, query_vector), document))
         scored.sort(
             key=lambda item: (
                 -item[0],
@@ -420,16 +442,23 @@ class SQLiteSemanticCandidateIndex:
                     missing.append((digest, text))
                 vectors.append(vector)
             if missing:
-                encoded = self.embedder.embed_texts(
+                encoded = self._embed_passages(
                     [text for _, text in missing],
                     batch_size=self.batch_size,
                 )
                 if len(encoded) != len(missing):
                     raise ValueError("embedder returned the wrong scoring vector count")
                 for (digest, _text), value in zip(missing, encoded):
-                    self._vectors_by_digest[digest] = _normalised_vector(value)
+                    self._vectors_by_digest[digest] = _normalised_passages(value)
                 vectors = [self._vectors_by_digest[_text_digest(text)] for text in texts]
-            return [float(vector.dot(query_vector)) for vector in vectors]
+            return [_similarity(vector, query_vector) for vector in vectors]
+
+    def score_dialogue(self, query: str, texts: Sequence[str]) -> Sequence[float]:
+        """Compare the live exchange without retaining turn-specific passage vectors."""
+        with self._lock:
+            vector = self._query_vector(query)
+            return [_similarity(_normalised_passages(item), vector) for item in
+                    self._embed_passages(texts, batch_size=self.batch_size)]
 
     def __call__(self, query: str, texts: Sequence[str]) -> Sequence[float]:
         return self.score(query, texts)
