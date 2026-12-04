@@ -1,0 +1,11 @@
+.venv/
+__pycache__/
+.pytest_cache/
+*.egg-info/
+dist/
+build/
+.env*
+config.yaml
+*.db*
+*.sqlite*
+wardrobe-images/

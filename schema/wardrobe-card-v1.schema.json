@@ -1,0 +1,168 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "title": "小衣柜服装卡 v1",
+  "type": "object",
+  "required": [
+    "format",
+    "version",
+    "items",
+    "groups",
+    "images"
+  ],
+  "properties": {
+    "format": {
+      "const": "lolita-wardrobe"
+    },
+    "version": {
+      "const": 1
+    },
+    "items": {
+      "type": "array",
+      "minItems": 1,
+      "items": {
+        "type": "object",
+        "required": [
+          "id",
+          "name",
+          "category",
+          "color",
+          "photo",
+          "source",
+          "note",
+          "group"
+        ],
+        "properties": {
+          "id": {
+            "$ref": "#/$defs/id"
+          },
+          "name": {
+            "type": "string",
+            "description": "可以留空。套装部件显示时可沿用套装名。"
+          },
+          "category": {
+            "type": "string",
+            "minLength": 1
+          },
+          "color": {
+            "type": "string"
+          },
+          "photo": {
+            "$ref": "#/$defs/id",
+            "description": "单品资料图在 images 中的编号"
+          },
+          "source": {
+            "type": "string",
+            "description": "例如人台正面、挂拍或平铺"
+          },
+          "note": {
+            "type": "string",
+            "description": "随衣物共享的细节备注"
+          },
+          "group": {
+            "$ref": "#/$defs/nullableId"
+          },
+          "also_in": {
+            "type": "array",
+            "maxItems": 1,
+            "items": {
+              "$ref": "#/$defs/id"
+            },
+            "description": "同时属于套装与系列时，列出另一分组。"
+          },
+          "details": {
+            "type": "object",
+            "description": "可选的公开服装属性。导入方仅读取认识的衣物字段。"
+          }
+        }
+      }
+    },
+    "groups": {
+      "type": "array",
+      "items": {
+        "type": "object",
+        "required": [
+          "id",
+          "type",
+          "name",
+          "members",
+          "cover"
+        ],
+        "properties": {
+          "id": {
+            "$ref": "#/$defs/id"
+          },
+          "type": {
+            "enum": [
+              "set",
+              "series"
+            ]
+          },
+          "name": {
+            "type": "string",
+            "minLength": 1
+          },
+          "members": {
+            "type": "array",
+            "uniqueItems": true,
+            "items": {
+              "$ref": "#/$defs/id"
+            },
+            "description": "整组的单品编号。仅导出部分衣物时，这里仍记录完整成员关系。"
+          },
+          "cover": {
+            "$ref": "#/$defs/nullableId",
+            "description": "另附的分组首图在 images 中的编号"
+          }
+        }
+      }
+    },
+    "images": {
+      "type": "array",
+      "items": {
+        "type": "object",
+        "required": [
+          "id",
+          "mime",
+          "base64"
+        ],
+        "properties": {
+          "id": {
+            "$ref": "#/$defs/id"
+          },
+          "mime": {
+            "enum": [
+              "image/jpeg",
+              "image/png",
+              "image/webp",
+              "image/gif"
+            ]
+          },
+          "base64": {
+            "type": "string",
+            "minLength": 4,
+            "pattern": "^[A-Za-z0-9+/]+={0,2}$",
+            "contentEncoding": "base64"
+          }
+        }
+      }
+    }
+  },
+  "$defs": {
+    "id": {
+      "type": "string",
+      "minLength": 1,
+      "maxLength": 200
+    },
+    "nullableId": {
+      "anyOf": [
+        {
+          "$ref": "#/$defs/id"
+        },
+        {
+          "type": "null"
+        }
+      ]
+    }
+  },
+  "$comment": "导入方还须检查各表内编号唯一、单品与分组的双向引用，以及图片引用、编码和媒体类型。单品与分组编号跨文件稳定。图片编号只在本文件内使用。"
+}

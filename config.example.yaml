@@ -1,0 +1,12 @@
+# Optional. Pass its absolute path via LOLITA_WARDROBE_CONFIG.
+server:
+  transport: stdio
+  host: 127.0.0.1
+  port: 8010
+database:
+  path: ""           # Relative to the configured data directory.
+media:
+  directory: ""      # Defaults to wardrobe-images next to the database.
+weather:
+  cache_ttl_hours: 3
+  default_city: ""   # Set your own city or pass city when calling weather_get.
