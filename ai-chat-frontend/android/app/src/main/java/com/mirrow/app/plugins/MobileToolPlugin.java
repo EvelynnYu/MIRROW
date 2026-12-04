@@ -90,11 +90,6 @@ public class MobileToolPlugin extends Plugin {
     // ⚡ 截图去重缓存——防止无障碍 takeScreenshot 返回 stale framebuffer
     private String _lastScreenshotHash = "";
 
-    // ── 甜焰 BLE 单例（与原生后台 Relay 共享） ──
-    private BLEController getToy2Ble() {
-        return BLEController.getInstance(getContext());
-    }
-
     @Override
     public void load() {
         Log.i(TAG, "MobileTool 插件已加载");
@@ -1564,12 +1559,6 @@ public class MobileToolPlugin extends Plugin {
                     break;
                 }
 
-                // ── 🔥 甜焰 BLE 中继（TianYan 55 协议，2026-06-24） ──
-                case "mobile_toy2": {
-                    new Thread(() -> executeToy2(call), "mirrow-toy2-plugin").start();
-                    return;
-                }
-
                 // ── 🎵 手机网易云 App 控制 ──
                 case "mobile_open_netease":
                 case "mobile_music_control": {
@@ -1826,37 +1815,6 @@ public class MobileToolPlugin extends Plugin {
 
         call.resolve(result);
     }
-
-    private void executeToy2(PluginCall call) {
-        JSObject result = new JSObject();
-        String action = "stretch";
-        int mode = 1;
-        int intensity = 0;
-        boolean heat = false;
-        try {
-            String paramsText = call.getString("params", "{}");
-            org.json.JSONObject params = new org.json.JSONObject(paramsText);
-            action = params.optString("action", "stretch");
-            mode = params.optInt("mode", 1);
-            intensity = params.optInt("intensity", 0);
-            heat = params.optBoolean("heat", false);
-            int vibrateIntensity = params.optInt("vibrate_intensity", 0);
-            String mac = params.optString("mac", null);
-            if (mac != null && !mac.isEmpty()) BLEController.setTianyanMac(mac);
-            String bleJson = getToy2Ble().tianyanApply(action, mode, intensity, heat, vibrateIntensity);
-            org.json.JSONObject parsed = new org.json.JSONObject(bleJson);
-            result.put("success", parsed.optBoolean("success", false));
-            result.put("content", parsed.optString("content", parsed.optString("error", "BLE error")));
-        } catch (Exception e) {
-            Log.e(TAG, "mobile_toy2 BLE error", e);
-            result.put("success", false);
-            result.put("content", "BLE error: " + e.getClass().getSimpleName());
-        }
-        MainApplication.log("TOY2", action + " m=" + mode + " i=" + intensity
-                + (heat ? " +heat" : "") + " → " + result.optString("content"), null);
-        call.resolve(result);
-    }
-
 
     /**
      * 将健康源返回的结构化数据格式化为可读结果。

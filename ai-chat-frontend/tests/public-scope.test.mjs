@@ -18,10 +18,23 @@ test('room extension and focus ports have no network effects',()=>{
 test('source has no literal device addresses',()=>{
  for(const f of [...sources(join(root,'src')),...sources(join(root,'android/app/src/main/java'))])assert.doesNotMatch(readFileSync(f,'utf8'),/(?:[0-9A-Fa-f]{2}:){5}[0-9A-Fa-f]{2}/,f);
 });
-test('toy commands remain with empty private address defaults and honest failure',()=>{
- const s=read('android/app/src/main/java/com/mirrow/app/plugins/BLEController.java');
- assert.match(s,/XXD_MAC = ""/);assert.match(s,/DEFAULT__tianyanMac = ""/);
- assert.match(s,/device address is not configured/);assert.match(s,/public String tianyanApply/);
+test('private toy, intimacy, and deep-night implementations are absent',()=>{
+ const app=read('src/App.tsx');
+ const messageRow=read('src/components/MessageRow.tsx');
+ const plugin=read('android/app/src/main/java/com/mirrow/app/plugins/MobileToolPlugin.java');
+ const relay=read('android/app/src/main/java/com/mirrow/app/MirrowRelayService.java');
+ assert.doesNotMatch(app,/\/api\/night-mode|nightControl|FloatingHearts|深夜模式/);
+ assert.match(app,/darkMode/);
+ assert.doesNotMatch(messageRow,/\b(?:toys|toy2)\b/);
+ assert.doesNotMatch(plugin,/mobile_toy2|BLEController|Tianyan/);
+ assert.doesNotMatch(relay,/mobile_toy2|BLEController|Tianyan/);
+ for (const f of [
+   'src/components/FloatingHearts.tsx',
+   'android/app/src/main/java/com/mirrow/app/plugins/BLEController.java',
+   'android/app/src/main/java/com/mirrow/app/plugins/TianyanGattSession.java',
+   'android/app/src/main/java/com/mirrow/app/plugins/TianyanCommandPlan.java',
+   'android/app/src/main/java/com/mirrow/app/plugins/ToyGattSession.java',
+ ]) assert.equal(existsSync(join(root,f)),false,f);
 });
 test('music, perception and attribution remain, private image assets do not',()=>{
  assert.ok(existsSync(join(root,'src/components/music/MusicHost.tsx')));

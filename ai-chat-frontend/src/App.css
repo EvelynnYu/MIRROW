@@ -14,7 +14,7 @@
   --radius: 12px; /* 更大圆角 */
 }
 
-/* The shared night palette lives in night-mode.css, after platform styles. */
+/* The shared local dark palette lives in night-mode.css, after platform styles. */
 
 * {
   box-sizing: border-box;
@@ -1547,10 +1547,6 @@ body {
   animation: toolPulse 1.5s ease-in-out infinite;
 }
 
-.tool-call-status.intimacy-book-call-status {
-  animation: none;
-}
-
 .tool-call-icon {
   font-size: 1.2rem;
 }
@@ -1609,57 +1605,6 @@ body {
   background: color-mix(in srgb, #d89ab6 7%, var(--bg-secondary));
 }
 .social-feed-tool-item .tool-call-icon { color: #d889a9; }
-
-.intimacy-book-tool-wrapper {
-  max-width: min(100%, 36rem);
-}
-
-.tool-call-item.intimacy-book-tool-item {
-  border-color: color-mix(in srgb, #b35d82 40%, var(--border-color));
-  background: color-mix(in srgb, #b35d82 8%, var(--bg-secondary));
-}
-
-.intimacy-book-reveal {
-  display: inline-grid;
-  place-items: center;
-  width: 1.8rem;
-  height: 1.8rem;
-  margin-left: 0.15rem;
-  padding: 0;
-  border: 0;
-  border-radius: 999px;
-  background: transparent;
-  color: inherit;
-  font-size: 1rem;
-  line-height: 1;
-  cursor: pointer;
-}
-
-.intimacy-book-reveal:hover,
-.intimacy-book-reveal:focus-visible {
-  background: color-mix(in srgb, #b35d82 14%, transparent);
-  outline: none;
-}
-
-.intimacy-book-result-content {
-  width: 100%;
-  margin-top: 0.35rem;
-}
-
-.intimacy-book-result-content pre {
-  max-height: 26rem;
-  margin: 0;
-  overflow-y: auto;
-  white-space: pre-wrap;
-  overflow-wrap: anywhere;
-  padding: 0.75rem 0.9rem;
-  border: 1px solid color-mix(in srgb, #b35d82 28%, var(--border-color));
-  border-radius: 0.75rem;
-  background: color-mix(in srgb, #b35d82 5%, var(--bg-secondary));
-  font: inherit;
-  font-size: 0.85rem;
-  color: var(--text-primary);
-}
 
 .eyes-tool-modal-backdrop {
   position: fixed;
@@ -8692,21 +8637,6 @@ body {
 .history-popup-item { padding: 0.15rem 0; color: var(--text-secondary); }
 .history-popup-item .history-time { color: var(--accent); margin-right: 0.3rem; }
 .history-src { opacity: 0.6; margin-left: 0.3rem; }
-
-/* 深夜模式 - 浮动爱心泡泡 */
-@keyframes floatUpHeart {
-  0%   { transform: translateY(105vh) scale(0.2) rotate(0deg); opacity: 0; }
-  15%  { opacity: 0.45; }
-  85%  { opacity: 0.15; }
-  100% { transform: translateY(-10vh) scale(1.0) rotate(18deg); opacity: 0; }
-}
-
-.heart-float {
-  position: fixed;
-  pointer-events: none;
-  z-index: 1;
-  animation: floatUpHeart 8s ease-in-out infinite;
-}
 
 /* "聊到这里"与往日记忆维护共用的任务明细 */
 /* 游戏加载式总进度条 */

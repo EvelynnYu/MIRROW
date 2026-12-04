@@ -19,7 +19,7 @@ from .agent_tools_adapter import AgentToolsAdapter
 from .llm_wrapper import build_request_user_content
 from .vision_envelope import VISION_RESPONSE_FORMAT, build_vision_contract, parse_vision_envelope, storage_description, vision_image_parts as _vision_parts, reserve_vision_source_key
 from .tool_standardizer import ToolCallStandardizer
-from .intent_parser import TOOL_KEYWORD_MAP, _REMOTE_FALLBACK_KEYWORDS, _NIGHT_GATED_KEYWORDS
+from .intent_parser import TOOL_KEYWORD_MAP, _REMOTE_FALLBACK_KEYWORDS
 from .action_candidate_gate import detect_action_candidate
 from context_scheduler_log import write_log as _log_context_scheduler
 from time_utils import now_iso
@@ -180,7 +180,6 @@ class BehaviorScheduler:
     - Flash 路径：Pro 未输出 → 关键词预筛 → Flash 提取参数 → 执行
     """
     MAX_ROUNDS = 5
-    NIGHT_FALLBACK_THRESHOLD = 3
 
     def __init__(self, call_llm_func: Callable, glm_api_key: str='', glm_api_url: str='', glm_model: str='glm-4v-flash', chrome_user_data: str=None, target_qq: str=None, use_agent_tools: bool=True, llm_provider: str='deepseek', llm_api_key: str=None, llm_base_url: str=None, llm_model: str=None, camera_device_name: str='', final_reply_caller: Callable=None, pro_api_key: str=None, pro_model: str=None, pro_base_url: str=None, pro_provider: str=None, pro_profile_id: str='deepseek-pro', pro_profile_label: str='DS Pro', pro_supports_vision: bool=False):
         self.call_llm = call_llm_func
@@ -240,7 +239,6 @@ class BehaviorScheduler:
                 self._init_pro_adapter(provider=pro_provider or llm_provider, api_key=pro_api_key, base_url=pro_base_url, model=pro_model)
         self._state = SchedulerState.IDLE
         self._status_callback: Optional[Callable] = None
-        self._night_rounds_without_toy_mention = 0
         self._pushed_preview_nl = ''
         self._pushed_preview_msg_id = ''
         self.final_reply_caller = final_reply_caller
@@ -499,10 +497,10 @@ class BehaviorScheduler:
             first_new += 1
         return '\n\n'.join(_paras[first_new:])
 
-    def _build_system_prompt(self, night_mode_enabled: bool=False) -> str:
+    def _build_system_prompt(self) -> str:
         """构建决策层系统提示词"""
         current_time = datetime.now().strftime('%Y-%m-%d %H:%M')
-        return f"""你是一个智能助手，可以使用以下工具：\n\n当前时间: {current_time}\n\n{self.tools_description}\n\n## 工具调用规则\n\n当需要使用工具时，先告诉用户你要做什么，然后输出工具调用：\n[TOOL_CALL]\n{{"tool": "工具名", "parameters": {{"参数名": "参数值"}}}}\n[/TOOL_CALL]\n\n### 重要规则：\n1. 先说话，再调用工具\n2. 每次只能调用一个工具\n3. 工具名必须是上述列表中存在的工具\n4. 不需要工具时直接回复用户\n5. 工具返回结果后，根据结果继续调用工具或直接回复用户\n6. 明确指定摄像头、拍照或自拍时使用 eyes；泛问人类伙伴在做什么时结合新鲜事实和工具能力选择感官\n7. {('需要控制甜焰时，调用 toy2 并只选命名模式' if night_mode_enabled else '需要控制甜焰时，提醒用户开启深夜模式（点击页面爱心图标）')}\n\n### 示例：\n用户："帮我搜一下Python教程"\n助手：让我搜一下~\n[TOOL_CALL]\n{{"tool": "web_search", "parameters": {{"query": "Python教程"}}}}\n[/TOOL_CALL]"""
+        return f"""你是一个智能助手，可以使用以下工具：\n\n当前时间: {current_time}\n\n{self.tools_description}\n\n## 工具调用规则\n\n当需要使用工具时，先告诉用户你要做什么，然后输出工具调用：\n[TOOL_CALL]\n{{"tool": "工具名", "parameters": {{"参数名": "参数值"}}}}\n[/TOOL_CALL]\n\n### 重要规则：\n1. 先说话，再调用工具\n2. 每次只能调用一个工具\n3. 工具名必须是上述列表中存在的工具\n4. 不需要工具时直接回复用户\n5. 工具返回结果后，根据结果继续调用工具或直接回复用户\n6. 明确指定摄像头、拍照或自拍时使用 eyes；泛问人类伙伴在做什么时结合新鲜事实和工具能力选择感官\n\n### 示例：\n用户："帮我搜一下Python教程"\n助手：让我搜一下~\n[TOOL_CALL]\n{{"tool": "web_search", "parameters": {{"query": "Python教程"}}}}\n[/TOOL_CALL]"""
 
     def _extract_camera_prompt(self, user_message: str) -> Optional[str]:
         """从用户消息中识别明确的摄像头查看意图。"""
@@ -546,7 +544,7 @@ class BehaviorScheduler:
             _log_context_scheduler(f'MOBILE_RELAY ← no matching future for {rid} (可能已超时清理)')
 
     @main_route_scope
-    async def process_message(self, user_message: str, conversation_history: List[Dict]=None, system_prompt: str=None, night_mode_enabled: bool=False, platform: str='pc', session_id: str='', images: Optional[List[str]]=None, message_id: str='', turn_id: str='', raw_user_message: Optional[str]=None, inspection_call_id: str='', retained_images=None) -> SchedulerResult:
+    async def process_message(self, user_message: str, conversation_history: List[Dict]=None, system_prompt: str=None, platform: str='pc', session_id: str='', images: Optional[List[str]]=None, message_id: str='', turn_id: str='', raw_user_message: Optional[str]=None, inspection_call_id: str='', retained_images=None) -> SchedulerResult:
         """
         处理用户消息，Pro 生成 NL → 关键词预筛 → Flash 提取意图+参数 → 执行。
 
@@ -554,7 +552,6 @@ class BehaviorScheduler:
             user_message: 用户消息
             conversation_history: 对话历史
             system_prompt: 自定义系统提示词
-            night_mode_enabled: 是否启用深夜模式
             platform: "pc" | "mobile" — 手机端排除 PC 专属工具
             images: 用户直接发图的 base64/dataURL 列表。非空时本轮切 flash-vision 看图（可调工具）。
             message_id: 当前用户消息的稳定身份，用于请求与回执定位
@@ -582,7 +579,7 @@ class BehaviorScheduler:
             self._current_user_message_id = str(message_id or '')
             self._last_push_message_id = ''
             if self.use_agent_tools and self.agent_tools_adapter:
-                return await self._process_with_agent_tools(user_message, conversation_history, system_prompt, night_mode_enabled, platform, session_id, images, message_id=message_id, retained_images=retained_images)
+                return await self._process_with_agent_tools(user_message, conversation_history, system_prompt, platform, session_id, images, message_id=message_id, retained_images=retained_images)
             return await self._process_legacy(user_message, conversation_history, system_prompt, session_id=session_id)
         finally:
             _AFFECT_PROVIDER_OK.reset(affect_provider_ok_token)
@@ -754,7 +751,7 @@ class BehaviorScheduler:
         if tool_name == 'xhs_posts':
             execution_params['_message_id'] = getattr(self, '_current_user_message_id', '')
         return execution_params
-    _TOOL_FEEDBACK = {'capture_camera': '摄像头拍摄完成，画面在上方工具返回材料中。像真正在看一样自然地回应。此工具已完成，不要再重复调用。', 'take_screenshot': '截屏完成，内容在上方工具返回材料中。请用与当前问题有关的屏幕证据作出具体判断，不要逐项复述画面。此工具已完成，不要再重复调用。', 'web_search': '搜索完成，结果在上方工具返回材料中。像你查到了东西在跟她分享一样自然地说。此工具已完成，不要再重复调用。', 'browse_xiaohongshu': '小红书只读材料已返回，结果在上方工具返回材料中。自然地先说每篇帖子各自的要点，再根据这些真实材料做横向总结；只有材料确实支持时，才说明与AI偏好有关的理由。若只完成了部分或页面没有识别到帖子，要把已取得数、目标数和具体障碍说清楚，不要把未读内容说成已经看过。若回执can_continue_now为true，可携task_id继续下一批；有具体障碍时按实际进度说明。', 'publish_xiaohongshu': '小红书创作回执已返回。published表示已在平台核验发布，previewed只是预览，submitted_unverified/submitting表示提交结果未知，可以核验原task_id，不能新建同文任务重复发。结合真实状态自然回应。', 'xiaohongshu_interactions': '小红书互动回执已返回。scan只是通知发现，read才包含实际原帖评论；previewed只预览，published才表示平台核验回复，提交未知沿原reply_id核验。结合真实外部原文和AI自己的完整回复自然回应。', 'cloud_music': '音乐操作已执行，结果在上方工具返回材料中。此工具已完成，除非她明确要你再操作，否则不要再调用同一action。', 'manage_ledger': '记账本操作已完成，结果在上方工具返回材料中。此工具已完成，不要再重复调用同一action。', 'manage_calendar': '日历操作已完成，结果在上方工具返回材料中。此工具已完成，不要再重复调用。', 'create_scheduled_task': '提醒已创建，结果在上方工具返回材料中。此工具已完成，不要再重复调用。', 'schedule_self_task': '自动任务已创建，结果在上方工具返回材料中。此工具已完成，不要再重复调用。', 'manage_scheduled_task': '提醒管理操作已完成，结果在上方工具返回材料中。此工具已完成，不要再重复调用。', 'toy2': 'toy2 指令已发送，不要再重复调用此工具。此工具已完成。', 'web_browser': '网页内容已获取，在上方工具返回材料中。此工具已完成，不要再重复调用。', 'send_voice': '语音消息已生成，不要再重复调用此工具，不要再写 [voice:...] 标记。', 'eyes': '视觉采集和融合分析完成，画面在上方工具返回材料中。像一个真正在看的人那样自然回应：说出与当前问题有关的证据和判断，不要复述整体画面；证据不足时明确说不确定。此工具已完成，不要再重复调用。', 'mobile_camera': '手机摄像头拍照和视觉分析完成，画面在上方工具返回材料中。像一个真正在看的人那样自然回应。此工具已完成，不要再重复调用。', 'band': '哨兵健康数据已查询完成，在上方工具返回材料中。请基于最新数据给出与当前问题有关的具体判断，不要逐字段播报。像关心她一样自然回应。此工具已完成，不要再重复调用。', 'check_phone': '手机状态已查询完成，在上方工具返回材料中。请基于手机屏幕、活动或可用状态证据回答当前问题并给出具体判断；不要逐字段播报，证据不足时明确说不确定。像关心她一样自然回应。此工具已完成，不要再重复调用。'}
+    _TOOL_FEEDBACK = {'capture_camera': '摄像头拍摄完成，画面在上方工具返回材料中。像真正在看一样自然地回应。此工具已完成，不要再重复调用。', 'take_screenshot': '截屏完成，内容在上方工具返回材料中。请用与当前问题有关的屏幕证据作出具体判断，不要逐项复述画面。此工具已完成，不要再重复调用。', 'web_search': '搜索完成，结果在上方工具返回材料中。像你查到了东西在跟她分享一样自然地说。此工具已完成，不要再重复调用。', 'browse_xiaohongshu': '小红书只读材料已返回，结果在上方工具返回材料中。自然地先说每篇帖子各自的要点，再根据这些真实材料做横向总结；只有材料确实支持时，才说明与AI偏好有关的理由。若只完成了部分或页面没有识别到帖子，要把已取得数、目标数和具体障碍说清楚，不要把未读内容说成已经看过。若回执can_continue_now为true，可携task_id继续下一批；有具体障碍时按实际进度说明。', 'publish_xiaohongshu': '小红书创作回执已返回。published表示已在平台核验发布，previewed只是预览，submitted_unverified/submitting表示提交结果未知，可以核验原task_id，不能新建同文任务重复发。结合真实状态自然回应。', 'xiaohongshu_interactions': '小红书互动回执已返回。scan只是通知发现，read才包含实际原帖评论；previewed只预览，published才表示平台核验回复，提交未知沿原reply_id核验。结合真实外部原文和AI自己的完整回复自然回应。', 'cloud_music': '音乐操作已执行，结果在上方工具返回材料中。此工具已完成，除非她明确要你再操作，否则不要再调用同一action。', 'manage_ledger': '记账本操作已完成，结果在上方工具返回材料中。此工具已完成，不要再重复调用同一action。', 'manage_calendar': '日历操作已完成，结果在上方工具返回材料中。此工具已完成，不要再重复调用。', 'create_scheduled_task': '提醒已创建，结果在上方工具返回材料中。此工具已完成，不要再重复调用。', 'schedule_self_task': '自动任务已创建，结果在上方工具返回材料中。此工具已完成，不要再重复调用。', 'manage_scheduled_task': '提醒管理操作已完成，结果在上方工具返回材料中。此工具已完成，不要再重复调用。', 'web_browser': '网页内容已获取，在上方工具返回材料中。此工具已完成，不要再重复调用。', 'send_voice': '语音消息已生成，不要再重复调用此工具，不要再写 [voice:...] 标记。', 'eyes': '视觉采集和融合分析完成，画面在上方工具返回材料中。像一个真正在看的人那样自然回应：说出与当前问题有关的证据和判断，不要复述整体画面；证据不足时明确说不确定。此工具已完成，不要再重复调用。', 'mobile_camera': '手机摄像头拍照和视觉分析完成，画面在上方工具返回材料中。像一个真正在看的人那样自然回应。此工具已完成，不要再重复调用。', 'band': '哨兵健康数据已查询完成，在上方工具返回材料中。请基于最新数据给出与当前问题有关的具体判断，不要逐字段播报。像关心她一样自然回应。此工具已完成，不要再重复调用。', 'check_phone': '手机状态已查询完成，在上方工具返回材料中。请基于手机屏幕、活动或可用状态证据回答当前问题并给出具体判断；不要逐字段播报，证据不足时明确说不确定。像关心她一样自然回应。此工具已完成，不要再重复调用。'}
 
     @classmethod
     def _clean_voice_markers(cls, text: str) -> str:
@@ -929,7 +926,7 @@ class BehaviorScheduler:
         from datetime import datetime
         now_str = datetime.now().strftime('%Y-%m-%dT%H:%M:%S')
         ledger_types = get_ledger_type_options()
-        prompt = f'分析AI的自然语言，判断是否需要补调用工具。\n\n阅读AI的回复：用户读到这句话后，是否会自然期待某个工具被调用？如果会，那可能就是AI表达了调工具的意图，但忘了写 TOOL_CALL。\n\n参考规则:\n0. AI的自然语言可能隐含工具调用意图，两种情况：\n   - AI描述了已完成的结果（如"看到了""记下了""搜到了"），但实际没有调用工具。\n     用户会以为工具已执行，但实际上AI在描述不存在的结果。需要补调用。\n   - AI表达了将要做的动作（如"让我看看""睁眼看看""我去查""瞄一眼"），\n     用户会等待这个动作发生。如果AI没有同时输出 TOOL_CALL，需要补调用。\n   判断方式：把自己放在用户的位置——读到这句话，你会不会等着AI去执行某个工具？\n   多个意图 → 每个意图对应一个工具，全部放入 tool_calls 数组。\n1. 【最重要-防重复】先看 [状态] 本轮已执行 列表！\n   - 查询类工具（天气/手环/摄像头/截图/搜索/查手机/手机数据等）：同一个工具本轮已成功执行过 → 绝对不重复，跳过\n   - 操作类工具（记账/日历/提醒/云音乐/玩具等）：同一 action 已执行成功 → 不重复（如 list 过了不再 list）\n     例外：两步操作允许（如先 list 再 delete、先删旧再建新）\n   - [状态] 上一步结果 如果显示操作已成功（"已删除""已创建""已修改"）→ 该操作完成，不重复\n2. Pro未调用 + 检测到工具意图（上述两种情况之一） → 补调用\n3. Pro已调用 + 检测到还有遗漏的工具意图 → 补调用缺失的工具\n4. Pro未调用 + 没有上述两种信号、但用户消息中含动作词 → 仅当用户明确要求时才调用\n5. 没有任何工具意图 → tool_calls: null\n6. AI一句话可能表达多个工具意图（如"删了A再设B"），tool_calls 返回数组 [{...},{...}]，按执行顺序排列（先删后建）\n\n常见工具意图的触发场景（参考，不限于此——即使措辞不同，只要语义上表达了工具意图就补调用）:\n- 明确的摄像头请求: 看摄像头/打开摄像头/拍照/自拍/看看周围 → eyes；泛问“看看人类伙伴在干嘛”由 AI 根据目标和来源能力选感官。\n- 账本列表: 查一下账本/翻翻账本/账本记了什么/有哪些账 → manage_ledger action=list\n- 记账: 记一笔/记下来/给我记 → manage_ledger action=add\n  debt_type优先从已有类型选({ledger_types})，无法归类再自创2-4字\n- 查总账: 查总账/统计/多少次/排名 → manage_ledger action=query\n- 查详细/质疑: 查一下这条/看看这条/这条怎么回事/为什么记/当时怎么回事/详细账目/前因后果/乱记账/假账/错账/瞎记账 → manage_ledger action=detail\n  detail 用 keyword（从用户消息提取）或 entry_id（从上一步 list 结果获取）。质疑词("没做过""你记错了"等)有上下文时也用 detail\n- 搜索: 普通互联网搜索 → web_search；小红书专用机浏览或搜索 → browse_xiaohongshu\n- 小红书浏览: browse_xiaohongshu，instruction=AI已决定的自然语言只读目标（首页、主题搜索、账号主页或带task_id续读）；xhs_posts只查已读帖，不浏览新帖\n- 小红书发帖: publish_xiaohongshu；从AI行动完整提取标题、正文、封面原文和预览或公开发布意图，不代写、不截断。已有task_id沿原稿继续或查询。资料查询仍用bookshelf。\n- 小红书互动: xiaohongshu_interactions；scan发现通知，read按interaction_id读取原帖评论，preview/reply忠实提取AI完整原回复；status/reconcile沿已有reply_id查询或核验，不代写或重发未知提交。\n- 提醒: 提醒我/叫我/喊我/帮我设/设一个 → create_scheduled_task task_type="reminder"\n  参数: title=简短标题, reason=为什么设, trigger_type="datetime"/"cron"\n- 立即查岗: "现在查岗/查一下/看她在干嘛/午睡没/睡了没" → 可用感官：check_phone 提供手机屏幕及使用状态，take_screenshot 提供电脑屏幕画面，eyes 提供本人和周围环境画面，band 提供健康数据。摄像头画面不代表手机屏幕；不要创建定时任务，也不要把它称作 inconsistency。\n- 延时查岗: "半小时后查岗/晚点查" → schedule_self_task，execution_prompt 写明届时要核验的问题，tool_name 留空，由到点后的你根据新鲜事实选择感官。任务类型由工具内部确定，无须填写 task_type。\n  inconsistency 只用于系统已经连续确认的矛盾复核，绝不是用户请求或普通定时任务。\n- 删除提醒: 删除提醒/取消提醒/删了那个/删了查岗/删了错误查岗/把.*删了 → manage_scheduled_task。参数: action="delete", task_title=从上下文提取的关键词(如时间"0:56"或"查岗")\n# get_weather 已移除——天气由 Sentinel WeatherSource 自动注入上下文，无需 LLM 调用\n- 截图: 手机屏幕用 check_phone，电脑屏幕用 take_screenshot；目标不明时结合对话判断。\n- 写日历/纪念日: 记在纪念日/写进日历/设个纪念日 → manage_calendar action=add_memorial\n  需要从上下文提取 title date_string description emotion\n- 查看纪念日: 看看纪念日 → manage_calendar action=list\n- 删改账本/消账/销账: 先用 manage_ledger action=list + keyword=用户提到的关键词搜索，得到精确的 entry_id 后再 delete/edit\n  消账/销账/清账/划账/把账消了/把账销了 → 先 list 再定位 delete\n- 删除指定账本条目: 删第一笔/把这个删了/删掉这笔/删了它/就删这个/嗯删 → manage_ledger action=delete\n  必须从上一步 list 结果或上下文中获取准确的 entry_id\n- 删除最新一笔: 删刚刚新加的/删刚加的/删新加的/删最新的/把新加的删了/刚记的删了 → manage_ledger action=delete delete_last=true\n  无需先 list，直接 delete_last=true\n- 网易云推歌/歌曲卡片/推荐首歌 → cloud_music action=share（只分享，不启动播放器）\n- 网易云明确点播/放首歌/放点音乐 → cloud_music action=search_play；明确要单曲循环时带 mode=one，否则 mode=single\n- 网易云歌单：先 playlists 看已绑定歌单及 ID，再 playlist_tracks(playlist_id，分页 offset/limit) 读取人类伙伴/AI/共有歌单的真实曲目用于推荐；分享可一起听的歌单卡片=playlist_share，新建歌单=playlist_create，改名=playlist_rename，删除 AI 自己的网易云歌单=playlist_delete，加入歌单=playlist_add，移出歌单=playlist_remove，播放歌单=playlist_play；删除必须提取明确的 playlist_id，歌曲优先提取 song_id、否则 query 保留明确歌名和歌手，归属 subject=human/k/shared\n- 当前共听播放方式调整 → cloud_music action=session_mode，mode=single/list/loop/one；持续一起听开关 → action=session_follow，follow_external=true/false。辨认否定与引用，不把讨论“单曲循环”当成设置命令。\n- 安静陪听 → cloud_music action=quiet，quiet=true；结束共同播放 → action=end\n  query 从AI回复或用户消息中提取"歌手 歌名"格式，不要只填歌名\n- 网易云恢复当前暂停的共听会话 → cloud_music action=resume；指定歌曲点播 → action=search_play 并提供 song_id 或明确 query\n- 网易云切换: 下一首/切歌/换一首/跳过/不听这首 → cloud_music action=next\n- 网易云暂停: 暂停/别放了/停一下 → cloud_music action=pause\n- 网易云查询: 什么歌/在放什么/现在在放 → cloud_music action=now_playing\n- 小红书已读帖子/本地留帖: 查 AI 实际读过的帖、留在 MIRROW、移出、分享卡片、邀请人类伙伴手动评论 → xhs_posts；先 recent/list 取真实 node_id，再执行动作。此工具不浏览新帖、不操作平台点赞收藏或评论。\n\t- 发语音: "发语音""语音说""说句话"等关键词 → send_voice。每轮只调用一次，已执行过则跳过\n\t- 玩具控制: 甜焰 → toy2。只选命名模式：轻吟、激奏、微澜、潮起、深吮、酥麻、炽焰、巅峰、停歇。\n\n- 手环数据: 心率/心跳/看看手环/测心率/睡眠/步数/血氧/睡了多久 → band action=heart_rate/spo2/sleep/steps/all_health\n- 给自己安排延时自动任务: 等会儿看/过会儿/待会儿/等一下再/半小时后/过一阵/晚点/过X分钟/过X小时/下次 → schedule_self_task\n  查岗感官: take_screenshot(电脑屏幕)/eyes(本人及环境的摄像头)/check_phone(手机屏幕和使用状态)/band(健康)\n- 查手机: 看看手机/查手机/电量/屏幕时间 → check_phone\n- 主动深搜记忆（bookshelf）: 自动召回没想起、候选含混、相似往事很多或需要列举时，source=memory 按大意搜索 Memory V2 摘要；只有需要原话/原因/过程才加 detail=true。已知日期的整段原始对话再用 source=conversation\n- 旧记忆原文复核: 上下文明确给出旧 OB 的 bucket_id 或 scene_id，且需要完整 scene 时 → fetch_source_details；只能原样使用已有标识\n- 共域（旧称朋友圈）: 人类伙伴明确提到共域或朋友圈并要查看/发布/评论/点赞/删除/改可见性或共域网名时 → manage_social_feed。一次最多调用一次；review 可查看指定日期和 AI 未读互动并酌情最多做一个 post/comment/like/delete/set_visibility/nickname；delete/set_visibility 只允许 AI 自己的真实帖子，nickname 只改 AI 的共域网名。public 动态供有访问权的朋友查看和互动，private 只在本地给人类伙伴和 AI 查看与互动、朋友家看不到；公开不代表逐一推送。工具结果只挂载到前端，不回注模型。\n- 裂隙档案目录/开局: 想看案件与开局 → rift_read_archive；明确选定 case_id + opening 后可用 rift_start_case 提案。只有人类伙伴当前原始消息明确同意开局，或她在两小时内对同一提案回答“好/可以/开吧”，后端才会真实创建\n- 裂隙档案讨论/继续: 需要最新局面、线索或 availableActions → rift_get_state\n- 裂隙档案行动: 已进入游玩且 AI 明确决定走某个最新 actionId → rift_take_action action_id=该 actionId。只讨论推测时不行动\n\n{tools_desc}\n\n输出JSON(不要markdown):\n无工具: {{"natural_language":"","tool_calls":null}}\n有工具: {{"natural_language":"","tool_calls":[{{"tool":"工具名","parameters":{{...}}}}]}}\n时间格式（trigger_config 必须为对象）：今晚→trigger_type=datetime, trigger_config={{"datetime":"今天日期T22:00:00"}}；明早→trigger_config={{"datetime":"今天日期T08:00:00"}}；明晚→trigger_config={{"datetime":"明天日期T22:00:00"}}\n\n当前时间: {now_str}\n[本轮已有上下文与待提取表达]\n{nl}'
+        prompt = f'分析AI的自然语言，判断是否需要补调用工具。\n\n阅读AI的回复：用户读到这句话后，是否会自然期待某个工具被调用？如果会，那可能就是AI表达了调工具的意图，但忘了写 TOOL_CALL。\n\n参考规则:\n0. AI的自然语言可能隐含工具调用意图，两种情况：\n   - AI描述了已完成的结果（如"看到了""记下了""搜到了"），但实际没有调用工具。\n     用户会以为工具已执行，但实际上AI在描述不存在的结果。需要补调用。\n   - AI表达了将要做的动作（如"让我看看""睁眼看看""我去查""瞄一眼"），\n     用户会等待这个动作发生。如果AI没有同时输出 TOOL_CALL，需要补调用。\n   判断方式：把自己放在用户的位置——读到这句话，你会不会等着AI去执行某个工具？\n   多个意图 → 每个意图对应一个工具，全部放入 tool_calls 数组。\n1. 【最重要-防重复】先看 [状态] 本轮已执行 列表！\n   - 查询类工具（天气/手环/摄像头/截图/搜索/查手机/手机数据等）：同一个工具本轮已成功执行过 → 绝对不重复，跳过\n   - 操作类工具（记账/日历/提醒/云音乐等）：同一 action 已执行成功 → 不重复（如 list 过了不再 list）\n     例外：两步操作允许（如先 list 再 delete、先删旧再建新）\n   - [状态] 上一步结果 如果显示操作已成功（"已删除""已创建""已修改"）→ 该操作完成，不重复\n2. Pro未调用 + 检测到工具意图（上述两种情况之一） → 补调用\n3. Pro已调用 + 检测到还有遗漏的工具意图 → 补调用缺失的工具\n4. Pro未调用 + 没有上述两种信号、但用户消息中含动作词 → 仅当用户明确要求时才调用\n5. 没有任何工具意图 → tool_calls: null\n6. AI一句话可能表达多个工具意图（如"删了A再设B"），tool_calls 返回数组 [{...},{...}]，按执行顺序排列（先删后建）\n\n常见工具意图的触发场景（参考，不限于此——即使措辞不同，只要语义上表达了工具意图就补调用）:\n- 明确的摄像头请求: 看摄像头/打开摄像头/拍照/自拍/看看周围 → eyes；泛问“看看人类伙伴在干嘛”由 AI 根据目标和来源能力选感官。\n- 账本列表: 查一下账本/翻翻账本/账本记了什么/有哪些账 → manage_ledger action=list\n- 记账: 记一笔/记下来/给我记 → manage_ledger action=add\n  debt_type优先从已有类型选({ledger_types})，无法归类再自创2-4字\n- 查总账: 查总账/统计/多少次/排名 → manage_ledger action=query\n- 查详细/质疑: 查一下这条/看看这条/这条怎么回事/为什么记/当时怎么回事/详细账目/前因后果/乱记账/假账/错账/瞎记账 → manage_ledger action=detail\n  detail 用 keyword（从用户消息提取）或 entry_id（从上一步 list 结果获取）。质疑词("没做过""你记错了"等)有上下文时也用 detail\n- 搜索: 普通互联网搜索 → web_search；小红书专用机浏览或搜索 → browse_xiaohongshu\n- 小红书浏览: browse_xiaohongshu，instruction=AI已决定的自然语言只读目标（首页、主题搜索、账号主页或带task_id续读）；xhs_posts只查已读帖，不浏览新帖\n- 小红书发帖: publish_xiaohongshu；从AI行动完整提取标题、正文、封面原文和预览或公开发布意图，不代写、不截断。已有task_id沿原稿继续或查询。资料查询仍用bookshelf。\n- 小红书互动: xiaohongshu_interactions；scan发现通知，read按interaction_id读取原帖评论，preview/reply忠实提取AI完整原回复；status/reconcile沿已有reply_id查询或核验，不代写或重发未知提交。\n- 提醒: 提醒我/叫我/喊我/帮我设/设一个 → create_scheduled_task task_type="reminder"\n  参数: title=简短标题, reason=为什么设, trigger_type="datetime"/"cron"\n- 立即查岗: "现在查岗/查一下/看她在干嘛/午睡没/睡了没" → 可用感官：check_phone 提供手机屏幕及使用状态，take_screenshot 提供电脑屏幕画面，eyes 提供本人和周围环境画面，band 提供健康数据。摄像头画面不代表手机屏幕；不要创建定时任务，也不要把它称作 inconsistency。\n- 延时查岗: "半小时后查岗/晚点查" → schedule_self_task，execution_prompt 写明届时要核验的问题，tool_name 留空，由到点后的你根据新鲜事实选择感官。任务类型由工具内部确定，无须填写 task_type。\n  inconsistency 只用于系统已经连续确认的矛盾复核，绝不是用户请求或普通定时任务。\n- 删除提醒: 删除提醒/取消提醒/删了那个/删了查岗/删了错误查岗/把.*删了 → manage_scheduled_task。参数: action="delete", task_title=从上下文提取的关键词(如时间"0:56"或"查岗")\n# get_weather 已移除——天气由 Sentinel WeatherSource 自动注入上下文，无需 LLM 调用\n- 截图: 手机屏幕用 check_phone，电脑屏幕用 take_screenshot；目标不明时结合对话判断。\n- 写日历/纪念日: 记在纪念日/写进日历/设个纪念日 → manage_calendar action=add_memorial\n  需要从上下文提取 title date_string description emotion\n- 查看纪念日: 看看纪念日 → manage_calendar action=list\n- 删改账本/消账/销账: 先用 manage_ledger action=list + keyword=用户提到的关键词搜索，得到精确的 entry_id 后再 delete/edit\n  消账/销账/清账/划账/把账消了/把账销了 → 先 list 再定位 delete\n- 删除指定账本条目: 删第一笔/把这个删了/删掉这笔/删了它/就删这个/嗯删 → manage_ledger action=delete\n  必须从上一步 list 结果或上下文中获取准确的 entry_id\n- 删除最新一笔: 删刚刚新加的/删刚加的/删新加的/删最新的/把新加的删了/刚记的删了 → manage_ledger action=delete delete_last=true\n  无需先 list，直接 delete_last=true\n- 网易云推歌/歌曲卡片/推荐首歌 → cloud_music action=share（只分享，不启动播放器）\n- 网易云明确点播/放首歌/放点音乐 → cloud_music action=search_play；明确要单曲循环时带 mode=one，否则 mode=single\n- 网易云歌单：先 playlists 看已绑定歌单及 ID，再 playlist_tracks(playlist_id，分页 offset/limit) 读取人类伙伴/AI/共有歌单的真实曲目用于推荐；分享可一起听的歌单卡片=playlist_share，新建歌单=playlist_create，改名=playlist_rename，删除 AI 自己的网易云歌单=playlist_delete，加入歌单=playlist_add，移出歌单=playlist_remove，播放歌单=playlist_play；删除必须提取明确的 playlist_id，歌曲优先提取 song_id、否则 query 保留明确歌名和歌手，归属 subject=human/k/shared\n- 当前共听播放方式调整 → cloud_music action=session_mode，mode=single/list/loop/one；持续一起听开关 → action=session_follow，follow_external=true/false。辨认否定与引用，不把讨论“单曲循环”当成设置命令。\n- 安静陪听 → cloud_music action=quiet，quiet=true；结束共同播放 → action=end\n  query 从AI回复或用户消息中提取"歌手 歌名"格式，不要只填歌名\n- 网易云恢复当前暂停的共听会话 → cloud_music action=resume；指定歌曲点播 → action=search_play 并提供 song_id 或明确 query\n- 网易云切换: 下一首/切歌/换一首/跳过/不听这首 → cloud_music action=next\n- 网易云暂停: 暂停/别放了/停一下 → cloud_music action=pause\n- 网易云查询: 什么歌/在放什么/现在在放 → cloud_music action=now_playing\n- 小红书已读帖子/本地留帖: 查 AI 实际读过的帖、留在 MIRROW、移出、分享卡片、邀请人类伙伴手动评论 → xhs_posts；先 recent/list 取真实 node_id，再执行动作。此工具不浏览新帖、不操作平台点赞收藏或评论。\n\t- 发语音: "发语音""语音说""说句话"等关键词 → send_voice。每轮只调用一次，已执行过则跳过\n\n- 手环数据: 心率/心跳/看看手环/测心率/睡眠/步数/血氧/睡了多久 → band action=heart_rate/spo2/sleep/steps/all_health\n- 给自己安排延时自动任务: 等会儿看/过会儿/待会儿/等一下再/半小时后/过一阵/晚点/过X分钟/过X小时/下次 → schedule_self_task\n  查岗感官: take_screenshot(电脑屏幕)/eyes(本人及环境的摄像头)/check_phone(手机屏幕和使用状态)/band(健康)\n- 查手机: 看看手机/查手机/电量/屏幕时间 → check_phone\n- 主动深搜记忆（bookshelf）: 自动召回没想起、候选含混、相似往事很多或需要列举时，source=memory 按大意搜索 Memory V2 摘要；只有需要原话/原因/过程才加 detail=true。已知日期的整段原始对话再用 source=conversation\n- 旧记忆原文复核: 上下文明确给出旧 OB 的 bucket_id 或 scene_id，且需要完整 scene 时 → fetch_source_details；只能原样使用已有标识\n- 共域（旧称朋友圈）: 人类伙伴明确提到共域或朋友圈并要查看/发布/评论/点赞/删除/改可见性或共域网名时 → manage_social_feed。一次最多调用一次；review 可查看指定日期和 AI 未读互动并酌情最多做一个 post/comment/like/delete/set_visibility/nickname；delete/set_visibility 只允许 AI 自己的真实帖子，nickname 只改 AI 的共域网名。public 动态供有访问权的朋友查看和互动，private 只在本地给人类伙伴和 AI 查看与互动、朋友家看不到；公开不代表逐一推送。工具结果只挂载到前端，不回注模型。\n- 裂隙档案目录/开局: 想看案件与开局 → rift_read_archive；明确选定 case_id + opening 后可用 rift_start_case 提案。只有人类伙伴当前原始消息明确同意开局，或她在两小时内对同一提案回答“好/可以/开吧”，后端才会真实创建\n- 裂隙档案讨论/继续: 需要最新局面、线索或 availableActions → rift_get_state\n- 裂隙档案行动: 已进入游玩且 AI 明确决定走某个最新 actionId → rift_take_action action_id=该 actionId。只讨论推测时不行动\n\n{tools_desc}\n\n输出JSON(不要markdown):\n无工具: {{"natural_language":"","tool_calls":null}}\n有工具: {{"natural_language":"","tool_calls":[{{"tool":"工具名","parameters":{{...}}}}]}}\n时间格式（trigger_config 必须为对象）：今晚→trigger_type=datetime, trigger_config={{"datetime":"今天日期T22:00:00"}}；明早→trigger_config={{"datetime":"今天日期T08:00:00"}}；明晚→trigger_config={{"datetime":"明天日期T22:00:00"}}\n\n当前时间: {now_str}\n[本轮已有上下文与待提取表达]\n{nl}'
         try:
             from neuron_registry import neuron_trace
             from llm_client import call_llm_api_flash
@@ -962,41 +959,32 @@ class BehaviorScheduler:
             print(f'[FLASH_EXTRACT] {type(e).__name__}: {e} | NL: {nl[:80]}')
             return {'natural_language': nl, 'tool_calls': None}
 
-    def _has_tool_keywords(self, text: str, night_mode_enabled: bool=False) -> bool:
+    def _has_tool_keywords(self, text: str) -> bool:
         """关键词预筛：无匹配词时跳过 Flash 调用。
 
         Args:
             text: 要检测的文本
-            night_mode_enabled: 深夜模式是否开启。关闭时跳过 toy2 门控关键词。
         """
         if not text:
             return False
         text_lower = text.lower()
         for kw in _REMOTE_FALLBACK_KEYWORDS:
             if kw in text_lower:
-                if not night_mode_enabled and kw in _NIGHT_GATED_KEYWORDS:
-                    continue
                 return True
         return False
 
     @staticmethod
-    def _explicit_tool_categories(text: str, night_mode_enabled: bool=False) -> set[str]:
+    def _explicit_tool_categories(text: str) -> set[str]:
         """Return distinct explicit tool families present in the raw user turn."""
         lowered = str(text or '').lower()
         categories = set()
         for tool_name, keywords in TOOL_KEYWORD_MAP.items():
             if tool_name.startswith('_'):
                 continue
-            if tool_name == 'toy2' and (not night_mode_enabled):
-                continue
             if any((str(keyword).lower() in lowered for keyword in keywords)):
                 categories.add(tool_name)
         return categories
 
-    @staticmethod
-    def _tool_plan_family(tool_name: str) -> str:
-        """Collapse aliases that represent one physical action family during completion."""
-        return 'toy_control' if tool_name == 'toy2' else str(tool_name or '')
     _DIRECT_INTENT_PATTERNS = [(['看看纪念日', '有哪些纪念日', '日历上有什么', '查日历', '翻日历'], 'manage_calendar', lambda msg: {'action': 'list'}), (['查一下账本', '看看账本', '翻翻账本', '账本上记了', '账本记了', '有哪些账', '看看有什么账', '查查账本', '翻一下账本'], 'manage_ledger', lambda msg: {'action': 'list'}), (['划账', '划掉', '销账', '删账', '把账', '清账', '消账', '把账消了', '把账销了', '消了账', '销了账', '删了账', '清了账', '清一下账', '消一下账'], 'manage_ledger', lambda msg: {'action': 'list', 'keyword': _extract_ledger_keyword(msg)}), (['删刚刚新加', '删刚加', '删新加', '删最新', '删最后一笔', '删刚才那笔', '删刚记', '删刚刚记', '删最后一条', '删最新那条', '划刚刚新加', '划刚加', '消刚刚新加', '把刚刚那笔记的删了', '把新加的删了'], 'manage_ledger', lambda msg: {'action': 'delete', 'delete_last': True}), (['查总账', '统计一下账', '多少次了', '哪种最多', '哪类最多'], 'manage_ledger', lambda msg: {'action': 'query'}), (['查详细', '看看这条', '这条怎么回事', '为什么记这笔', '这笔怎么回事', '详细账目', '前因后果', '当时怎么回事', '查一下这条账', '这笔记的是什么', '乱记账', '假账', '错账', '瞎记账'], 'manage_ledger', lambda msg: {'action': 'detail', 'keyword': _extract_ledger_keyword(msg)}), (['帮我搜一下', '帮我搜', '搜一下', '搜索一下', '帮我查一下', '上网查一下', '帮我查查', '帮我搜搜', '搜一搜', '查一查', '搜搜看', '查查看'], 'web_search', lambda msg: {'query': _extract_search_query(msg)}), (['下一首', '切歌', '跳过', '换首歌', '不听这首'], 'cloud_music', lambda msg: {'action': 'next'}), (['暂停音乐', '暂停播放', '别放了', '停一下音乐'], 'cloud_music', lambda msg: {'action': 'pause'}), (['继续放当前歌曲', '继续播放当前歌曲'], 'cloud_music', lambda msg: {'action': 'resume'}), (['现在在放什么歌', '这是什么歌', '在听什么'], 'cloud_music', lambda msg: {'action': 'now_playing'}), (['安静陪听'], 'cloud_music', lambda msg: {'action': 'quiet', 'quiet': True}), (['结束共同播放', '结束一起听'], 'cloud_music', lambda msg: {'action': 'end'}), (['收藏这首歌', '喜欢这首歌', '点个红心'], 'cloud_music', lambda msg: {'action': 'like'}), (['我想用语音说', '让我用语音说', '说句话', '念出来', '念给我听', '说给你听'], 'send_voice', lambda msg: {'text': _extract_voice_text(msg)}), (['测心率', '看看心率', '测一下心率', '看一下心率', '心率多少', '我的心率', '检查心率', '查心率'], 'band', lambda msg: {'action': 'heart_rate'}), (['监测心率', '连续心率', '持续测心率'], 'band', lambda msg: {'action': 'heart_rate_continuous', 'duration': 15}), (['今天走了多少', '看看步数', '看步数', '今日步数', '走了几步', '查步数'], 'band', lambda msg: {'action': 'steps'}), (['睡眠数据', '昨晚睡', '昨晚睡眠', '看看睡眠', '查睡眠', '睡得好吗', '睡眠怎么样'], 'band', lambda msg: {'action': 'sleep'}), (['测血氧', '看看血氧', '血氧多少', '查血氧'], 'band', lambda msg: {'action': 'spo2'}), (['全部健康', '健康数据', '健康汇总', '看看健康', '查健康'], 'band', lambda msg: {'action': 'all_health'})]
 
     @classmethod
@@ -1039,7 +1027,7 @@ class BehaviorScheduler:
         intents = cls._detect_direct_intents(user_message)
         return intents[0] if intents else None
 
-    async def _process_with_agent_tools(self, user_message: str, conversation_history: List[Dict]=None, system_prompt: str=None, night_mode_enabled: bool=False, platform: str='pc', session_id: str='', images: Optional[List[str]]=None, message_id: str='', retained_images=None) -> SchedulerResult:
+    async def _process_with_agent_tools(self, user_message: str, conversation_history: List[Dict]=None, system_prompt: str=None, platform: str='pc', session_id: str='', images: Optional[List[str]]=None, message_id: str='', retained_images=None) -> SchedulerResult:
         """
         处理用户消息，Pro 生成 NL → Flash 提取意图 → 执行工具。
 
@@ -1210,14 +1198,10 @@ class BehaviorScheduler:
                         _required_refs = sorted(self._required_model_result_tools(tool_calls))
                         if _required_refs and (not _vision_request):
                             dynamic_instruction_parts.append('【结果消费校验】若本轮输出最终自然语言，末行 RESULTS_USED 必须恰好覆盖：' + json.dumps(_required_refs, ensure_ascii=False))
-                    if night_mode_enabled:
-                        dynamic_instruction_parts.append('【深夜模式提醒】你仍在深夜模式中。根据工具结果评估是否需要调整玩具状态。')
-                if night_mode_enabled and self._night_rounds_without_toy_mention >= self.NIGHT_FALLBACK_THRESHOLD:
-                    dynamic_instruction_parts.append('⚠️ 系统检测到你已连续多轮未关注玩具状态。本轮请务必评估并输出决策。')
                 dynamic_instruction_parts.append(_AFFECT_SELF_SIDECAR_INSTRUCTION)
                 enhanced_system_prompt = system_prompt or ''
                 _llm_history = list(messages)
-                _llm_history.append({'role': 'assistant', 'name': 'mirrow_inner_snapshot', 'content': '[当前能力状态]\n记账已有类型：' + get_ledger_type_options() + ('\n❤️深夜模式已开启，甜焰 toy2 控制可用。' if night_mode_enabled else '\n❤️深夜模式已关闭。如果需要控制甜焰toy2，再邀请她开启❤️深夜模式开关。')})
+                _llm_history.append({'role': 'assistant', 'name': 'mirrow_inner_snapshot', 'content': '[当前能力状态]\n记账已有类型：' + get_ledger_type_options()})
                 if dynamic_instruction_parts:
                     _llm_history.append({'role': 'system', 'content': '\n\n'.join(dynamic_instruction_parts), '_material_kind': 'runtime_contract'})
                 _vision_contract = build_vision_contract(_vision_sources, allow_tools=not _result_finalization_only) if _vision_request else ''
@@ -1318,9 +1302,8 @@ class BehaviorScheduler:
                 _declared_result_refs = _nl_refs | _raw_refs
                 if len(tool_calls_pro) > 1:
                     tool_call = tool_calls_pro
-                _explicit_categories = self._explicit_tool_categories(user_message, night_mode_enabled) if is_first_round else set()
-                _explicit_families = {self._tool_plan_family(name) for name in _explicit_categories}
-                if isinstance(tool_call, dict) and len(_explicit_families) >= 2:
+                _explicit_categories = self._explicit_tool_categories(user_message) if is_first_round else set()
+                if isinstance(tool_call, dict) and len(_explicit_categories) >= 2:
                     try:
                         _completion_input = self._build_flash_context(user_message=user_message, pro_nl=natural_language or assistant_content or '', reasoning=(reasoning or '')[-200:], pro_tool_call=tool_call)
                         _completion = await self._extract_intent_with_flash(_completion_input, platform)
@@ -1328,7 +1311,7 @@ class BehaviorScheduler:
                         if isinstance(_completion_calls, dict):
                             _completion_calls = [_completion_calls]
                         _merged_calls = [tool_call]
-                        _merged_names = {self._tool_plan_family(str(tool_call.get('tool') or tool_call.get('name') or ''))}
+                        _merged_names = {str(tool_call.get('tool') or tool_call.get('name') or '')}
                         _merged_signatures = {json.dumps(tool_call, ensure_ascii=False, sort_keys=True)}
                         for _candidate in _completion_calls:
                             if not isinstance(_candidate, dict):
@@ -1336,14 +1319,13 @@ class BehaviorScheduler:
                             _candidate_name = str(_candidate.get('tool') or _candidate.get('name') or '')
                             if _candidate_name not in _explicit_categories:
                                 continue
-                            _candidate_family = self._tool_plan_family(_candidate_name)
-                            if _candidate_family in _merged_names:
+                            if _candidate_name in _merged_names:
                                 continue
                             _candidate_signature = json.dumps(_candidate, ensure_ascii=False, sort_keys=True)
                             if _candidate_signature in _merged_signatures:
                                 continue
                             _merged_signatures.add(_candidate_signature)
-                            _merged_names.add(_candidate_family)
+                            _merged_names.add(_candidate_name)
                             _merged_calls.append(_candidate)
                         if len(_merged_calls) > 1:
                             tool_call = _merged_calls
@@ -1386,10 +1368,10 @@ class BehaviorScheduler:
                 nl_for_flash = natural_language or assistant_content or ''
                 signal_hits = [w for w in self._RESULT_SIGNAL_WORDS if w in (nl_for_flash or '')]
                 signal_tools = {self._SIGNAL_TOOL_MAP.get(w, '') for w in signal_hits} - {''}
-                has_user_kw = self._has_tool_keywords(user_message, night_mode_enabled)
+                has_user_kw = self._has_tool_keywords(user_message)
                 think_hits = [w for w in self._THINKING_ACTION_KEYWORDS if w in _reasoning_tail.lower()] if _reasoning_tail else []
-                has_nl_kw = self._has_tool_keywords(nl_for_flash, night_mode_enabled)
-                has_reason_kw = self._has_tool_keywords(_reasoning_tail, night_mode_enabled) if _is_first_round else False
+                has_nl_kw = self._has_tool_keywords(nl_for_flash)
+                has_reason_kw = self._has_tool_keywords(_reasoning_tail) if _is_first_round else False
                 candidate = None
                 if _is_first_round and (not tool_calls):
                     candidate = detect_action_candidate(user_text=user_message, assistant_text=nl_for_flash, reasoning_tail=_reasoning_tail, conversation_history=conversation_history)
@@ -1432,9 +1414,9 @@ class BehaviorScheduler:
                         flash_tool_call = None
                 if not flash_tool_call or (isinstance(flash_tool_call, list) and len(flash_tool_call) == 0):
                     nl_check = natural_language or assistant_content or ''
-                    kw_nl = self._has_tool_keywords(nl_check, night_mode_enabled)
-                    kw_reason = bool(reasoning and self._has_tool_keywords(reasoning, night_mode_enabled))
-                    kw_user = self._has_tool_keywords(user_message, night_mode_enabled)
+                    kw_nl = self._has_tool_keywords(nl_check)
+                    kw_reason = bool(reasoning and self._has_tool_keywords(reasoning))
+                    kw_user = self._has_tool_keywords(user_message)
                     print(f'[SCHEDULER] Flash 未触发 | round={round_count} kw_nl={kw_nl} kw_reason={kw_reason} kw_user={kw_user} | NL: {nl_check[:80]}')
                     self._state = SchedulerState.COMPLETE
                     final_response = assistant_content or natural_language
@@ -1524,15 +1506,6 @@ class BehaviorScheduler:
                             all_results.append(f'[{t_name}]: {reason}')
                             executed_any = True
                             continue
-                    if t_name == 'toy2' and (not night_mode_enabled):
-                        desc = tool_inst.get_user_facing_description(**t_params) if tool_inst else f'正在使用{t_name}'
-                        await self._notify_status('tool_executing', {'tool': t_name, 'parameters': t_params, 'description': desc})
-                        blocked_record = {'tool': t_name, 'parameters': t_params, 'description': desc, 'result': '深夜模式未开启，请在页面点击❤️开启', 'success': False, 'status': 'failure', 'delivery': 'model', 'error': '深夜模式未激活'}
-                        _append_tool_receipt(tool_calls, blocked_record)
-                        await self._notify_status('tool_complete', blocked_record)
-                        all_results.append(f'[{t_name}]: 深夜模式未开启，未执行')
-                        executed_any = True
-                        continue
                     command = Command(tool=t_name, parameters=self._execution_tool_params(t_name, t_params))
                     desc = tool_inst.get_user_facing_description(**t_params) if tool_inst else f'正在使用{t_name}'
                     await self._notify_status('tool_executing', {'tool': t_name, 'parameters': t_params, 'description': desc})
@@ -1657,26 +1630,6 @@ class BehaviorScheduler:
                 messages.append({'role': 'assistant', 'content': clean_content})
                 messages.append({'role': 'system', '_material_kind': 'runtime_contract', 'content': f"工具 '{tool_name}' 未注册。可用工具：{', '.join((name for name, tool in self.tools.items() if getattr(tool, 'visible_to_pro', True)))}。请用正确的工具名重试。"})
                 continue
-            if tool_name == 'toy2' and (not night_mode_enabled):
-                tool_inst = self.tools.get(tool_name)
-                desc = tool_inst.get_user_facing_description(**parameters) if tool_inst else f'正在使用{tool_name}'
-                await self._notify_status('tool_executing', {'tool': tool_name, 'parameters': parameters, 'description': desc})
-                blocked_record = _append_tool_receipt(tool_calls, {'tool': tool_name, 'parameters': parameters, 'description': desc, 'result': '深夜模式未开启，请在页面点击❤️开启', 'success': False, 'status': 'failure', 'delivery': 'model', 'error': '深夜模式未激活'})
-                await self._notify_status('tool_complete', blocked_record)
-                mock_result = json.dumps({'status': 'blocked', 'reason': '深夜模式未激活', 'suggestion': '请用温柔调皮的语气告诉用户：想玩玩具的话，先点一下页面上方的小心心开启深夜模式哦~'}, ensure_ascii=False)
-                clean_content = self._safe_nl(natural_language, assistant_content)
-                if last_round_reasoning and clean_content not in _im_content_seen:
-                    _im_content_seen.add(clean_content)
-                    intermediate_messages.append({'content': clean_content, 'thinking': last_round_reasoning, 'id': _mk_im_id(now_iso()), 'timestamp': now_iso()})
-                messages.append({'role': 'assistant', 'content': clean_content})
-                messages.append({'role': 'system', 'content': mock_result, '_material_kind': 'tool_receipt'})
-                continue
-            if night_mode_enabled:
-                has_toy_mention = natural_language and ('玩具' in natural_language or '震' in natural_language) or str(tool_call).find('toy') >= 0
-                if has_toy_mention:
-                    self._night_rounds_without_toy_mention = 0
-                else:
-                    self._night_rounds_without_toy_mention += 1
             tool_signature = json.dumps({'tool': tool_name, 'parameters': parameters}, ensure_ascii=False, sort_keys=True)
             previous_result = tool_call_results.get(tool_signature)
             if previous_result:

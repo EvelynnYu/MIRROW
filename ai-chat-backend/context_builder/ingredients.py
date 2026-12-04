@@ -59,10 +59,6 @@ def format_relative_time(timestamp_str: str) -> str:
         return ''
 MESSAGE_MARKERS_TEXT = '## 消息标记说明\n对话中可能出现以下标记：\n- [💭] = 你的漫想（详见漫想模式说明）\n- [🛡️] = 你的硅基感知系统——你身体结构的一部分——监测到人类伙伴的身体/状态变化后你主动发出的关心\n- [⏰] = 你按约定发出的日程或复查提醒\n'
 
-def build_night_mode_text() -> str:
-    """深夜模式的当前情境与可执行能力边界。"""
-    return '## 深夜模式\n当前❤️深夜模式已开启，甜焰控制通道可用；开关只表示硬件可用性，不定义对话主题、关系语气或文学创作范围。\n'
-
 def build_wander_mode_text(variant: str='full') -> str:
     """漫想模式说明段（新旧管道共用权威源）。
 

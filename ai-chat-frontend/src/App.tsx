@@ -54,7 +54,6 @@ const MachineLifePage = lazy(() => import('./pages/MachineLifePage'));
 
 const WorkshopPage = lazy(() => import('./pages/WorkshopPage'));
 
-import { FloatingHearts } from './components/FloatingHearts';
 import { DraggableCard } from './components/DraggableCard';
 import { SessionTitleEditor } from './components/SessionTitleEditor';
 import UserStatusPanel from './components/UserStatusPanel';
@@ -117,8 +116,18 @@ function App() {
   const [model] = useState<ModelType>('deepseek');
   const [imageModel, setImageModel] = useState<ImageModelType>('flash-vision');
   const [useMemory] = useState(true);
-  const nightControl = useServerMode('nightMode', '/api/night-mode', 'night_mode', '深夜模式');
-  const nightMode = nightControl.value;
+  // Appearance is deliberately local-only in the public build. It is not a
+  // server-controlled activity mode and does not change the assistant state.
+  const [darkMode, setDarkMode] = useState(() => {
+    try { return localStorage.getItem('darkMode') === 'true'; } catch { return false; }
+  });
+  const toggleDarkMode = useCallback(() => {
+    setDarkMode(previous => {
+      const next = !previous;
+      try { localStorage.setItem('darkMode', String(next)); } catch {}
+      return next;
+    });
+  }, []);
   const { data: musicState, error: musicDisconnected } = useMusic();
   const musicMode = !musicDisconnected && ['playing', 'paused'].includes(musicState?.session?.status || '');
   const phoneBrowseControl = useServerMode('phoneBrowseMode', '/api/phone-browse/mode', 'phone_browse_mode', '刷手机模式');
@@ -1476,7 +1485,6 @@ function App() {
   // MIRROW 页面可见性心跳（供后端判断用户是否在 MIRROW 页面）
   useEffect(() => {
     const sendHeartbeat = () => {
-      const nightRead = nightControl.captureRead();
       const browseRead = phoneBrowseControl.captureRead();
       const visible = document.visibilityState === 'visible' && document.hasFocus();
       fetch(`${getApiBase()}/api/mirrow/heartbeat`, {
@@ -1488,7 +1496,6 @@ function App() {
         return r.json();
       }).then(data => {
         if (data.ok === false) return;
-        nightControl.acceptSnapshot(data.night_mode, nightRead);
         phoneBrowseControl.acceptSnapshot(data.phone_browse_mode, browseRead);
       }).catch(() => {});
     };
@@ -2678,7 +2685,6 @@ function App() {
       'package_manager': `${persona.name}正在管理软件包`,
       'advanced_file': `${persona.name}正在操作文件`,
       'code_runner': `${persona.name}正在运行代码`,
-      'toys': `${persona.name}正在控制蓝牙玩具`,
     };
     return toolDescriptions[toolName] || `${persona.name}正在使用工具`;
   };
@@ -3252,9 +3258,8 @@ function App() {
 	};
 
   return (
-    <div className={`app ${nightMode ? 'night-mode' : ''}`} data-view={view} data-platform={getPlatform()}>
+    <div className={`app ${darkMode ? 'night-mode' : ''}`} data-view={view} data-platform={getPlatform()}>
       <CommerceActionRequests />
-      {nightMode && <FloatingHearts />}
       <header className={`header${('')}`}>
         <div className="header-left">
           <button className="mobile-sidebar-toggle" onClick={() => setShowMobileSidebar(!showMobileSidebar)} title="菜单">☰</button>
@@ -3293,11 +3298,10 @@ function App() {
                  setSettingsOpen(!settingsOpen);
                  calendar.setTaskPanelOpen(false);
                }}
-               onToggleNight={nightControl.toggle}
+               onToggleDark={toggleDarkMode}
                onToggleMusic={() => openMusic('player')}
                onTogglePhoneBrowse={phoneBrowseControl.toggle}
-               nightMode={nightMode}
-               nightModePending={nightControl.pending}
+               darkMode={darkMode}
                phoneBrowseModePending={phoneBrowseControl.pending}
                musicMode={musicMode}
                phoneBrowseMode={phoneBrowseMode}
@@ -3369,11 +3373,10 @@ function App() {
           </button>
           <button
             className="theme-toggle"
-            onClick={nightControl.toggle}
-            disabled={nightControl.pending}
-            title={nightMode ? '退出深夜模式' : '开启深夜模式'}
+            onClick={toggleDarkMode}
+            title={darkMode ? '切换浅色外观' : '切换深色外观'}
           >
-            {nightMode ? '❤️‍🔥' : '🤍'}
+            {darkMode ? '☀️' : '🌙'}
           </button>
           <button
             className={`music-toggle${musicMode ? ' active' : ''}`}
@@ -4021,11 +4024,11 @@ function App() {
       )}
 
       
-      {view === 'machineLife' && <Suspense fallback={<div className="loading-page">加载机生活...</div>}><MachineLifePage   onBack={() => setView('chat')} onSocial={() => {setLifeChild(true); setView('social');}} onLounge={() => {setLifeChild(true); setView('lounge');}}  onMusic={() => openMusic('home')}   onWorkshop={() => {setLifeChild(true); setWorkshopJobId(''); setView('workshop');}} dark={nightMode} /></Suspense>}
+      {view === 'machineLife' && <Suspense fallback={<div className="loading-page">加载机生活...</div>}><MachineLifePage   onBack={() => setView('chat')} onSocial={() => {setLifeChild(true); setView('social');}} onLounge={() => {setLifeChild(true); setView('lounge');}}  onMusic={() => openMusic('home')}   onWorkshop={() => {setLifeChild(true); setWorkshopJobId(''); setView('workshop');}} dark={darkMode} /></Suspense>}
       
       
-      {view === 'workshop' && <Suspense fallback={<div className="loading-page">加载工作坊...</div>}><WorkshopPage onBack={() => {setView('machineLife'); setLifeChild(false);}} initialJobId={workshopJobId} dark={nightMode} /></Suspense>}
-      {view === 'lounge' && <Suspense fallback={<div className="loading-page">加载会客室...</div>}><LoungePage onBack={() => {setView(lifeChild ? 'machineLife' : 'chat'); setLifeChild(false);}} dark={nightMode} /></Suspense>}
+      {view === 'workshop' && <Suspense fallback={<div className="loading-page">加载工作坊...</div>}><WorkshopPage onBack={() => {setView('machineLife'); setLifeChild(false);}} initialJobId={workshopJobId} dark={darkMode} /></Suspense>}
+      {view === 'lounge' && <Suspense fallback={<div className="loading-page">加载会客室...</div>}><LoungePage onBack={() => {setView(lifeChild ? 'machineLife' : 'chat'); setLifeChild(false);}} dark={darkMode} /></Suspense>}
 
       
 

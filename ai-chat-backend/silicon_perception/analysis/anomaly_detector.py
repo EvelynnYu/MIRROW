@@ -231,7 +231,6 @@ class AnomalyDetector:
                             "wfh_today": AnomalyDetector._is_wfh_today(),
                             "__late_night__": AnomalyDetector._is_late_night(),
                             "__sleep_hours__": AnomalyDetector._is_sleep_hours(),
-                            "__toy_recent_1800__": AnomalyDetector._was_toy_used_recently(1800),
                             # 基线变量
                             "resting_hr": bv.get("resting_hr", 65),
                             "hr_baseline_mean": bv.get("hr_baseline_mean", 0),
@@ -414,18 +413,3 @@ class AnomalyDetector:
             return wfh_date == datetime.now().strftime("%Y-%m-%d")
         except Exception:
             return False
-
-    # ── 跨快照状态 ────────────────────────────────────
-
-    _last_toy_use_time: Optional[datetime] = None
-
-    @classmethod
-    def mark_toy_used(cls):
-        """外部调用：标记玩具刚被使用"""
-        cls._last_toy_use_time = datetime.now()
-
-    @classmethod
-    def _was_toy_used_recently(cls, seconds: int) -> bool:
-        if cls._last_toy_use_time is None:
-            return False
-        return (datetime.now() - cls._last_toy_use_time).total_seconds() < seconds

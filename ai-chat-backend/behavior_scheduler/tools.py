@@ -7,7 +7,6 @@ from .base_tool import BaseTool, ToolResult, ToolStatus
 from shared_state import get_mobile_relay_callback
 from .screenshot_tool import ScreenshotTool
 from .camera_tool import CameraTool
-from .toy2_tool import Toy2Tool
 from .cloud_music_tool import CloudMusicTool
 from .xhs_posts_tool import XhsPostsTool
 from .xhs_browse_tool import XhsBrowseTool
@@ -556,7 +555,6 @@ def register_all_tools(glm_api_key: str='', glm_api_url: str='', glm_model: str=
         tools['eyes'] = EyesTool(camera_tool=tools['capture_camera'])
         from .check_phone import CheckPhoneTool
         tools['check_phone'] = CheckPhoneTool(mobile_relay=None, camera_tool=tools['capture_camera'], screenshot_tool=tools.get('take_screenshot'))
-    tools['toy2'] = Toy2Tool()
     tools['create_scheduled_task'] = CreateScheduledTaskTool()
     tools['manage_scheduled_task'] = ManageScheduledTaskTool()
     tools['schedule_self_task'] = ScheduleSelfTaskTool()
@@ -643,7 +641,7 @@ def get_visible_tool_capabilities(*, glm_api_key: Optional[str]=None, include_ag
         description = getattr(tool, 'flash_description', '') or getattr(tool, 'description', '') or '已注册行动能力'
         capabilities.append({'name': str(name), 'description': ' '.join(str(description).split())[:180], 'source': 'behavior_scheduler registration', 'freshness': 'current registration'})
     return capabilities
-MOBILE_REMOTE_TOOLS = {'mobile_camera', 'mobile_screenshot', 'mobile_active_duration', 'mobile_notifications', 'mobile_heart_rate', 'mobile_ble_scan', 'mobile_steps_sensor', 'mobile_location', 'mobile_battery', 'mobile_usage', 'mobile_notify', 'mobile_wifi_status', 'mobile_sensor_context', 'toy2', 'mobile_toy2', 'mobile_foreground_app'}
+MOBILE_REMOTE_TOOLS = {'mobile_camera', 'mobile_screenshot', 'mobile_active_duration', 'mobile_notifications', 'mobile_heart_rate', 'mobile_ble_scan', 'mobile_steps_sensor', 'mobile_location', 'mobile_battery', 'mobile_usage', 'mobile_notify', 'mobile_wifi_status', 'mobile_sensor_context', 'mobile_foreground_app'}
 
 def set_mobile_relay_callback(cb: Optional[Callable]):
     """Compatibility setter; shared_state owns the single current callback."""

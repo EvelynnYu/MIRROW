@@ -198,7 +198,7 @@ class ContextBuilder:
         self._scenario_override = kwargs.pop('_scenario', '') or ''
         _time_hint_val = kwargs.pop('time_awareness_hint', None)
         _period_active = kwargs.pop('period_active', None)
-        self._flags = {'user_status_not_idle': kwargs.pop('user_status_not_idle', True), 'period_active': _period_active if _period_active is not None else _period_active_today(), 'away': kwargs.pop('away', False), 'night_mode': kwargs.pop('night_mode', False), 'phone_browse': kwargs.pop('phone_browse', False), 'music_cochlea': kwargs.pop('music_cochlea', False), 'wander_active': kwargs.pop('is_wander_active', False), 'is_new_topic': kwargs.pop('is_new_topic', False), 'inject_yesterday': kwargs.pop('inject_yesterday', False), 'date_referenced': kwargs.pop('date_referenced', False), 'time_hint': _time_hint_val is not None, 'has_temp_summary': kwargs.pop('has_temp_summary', False), 'rift_game_context': bool(kwargs.get('rift_game_context_text'))}
+        self._flags = {'user_status_not_idle': kwargs.pop('user_status_not_idle', True), 'period_active': _period_active if _period_active is not None else _period_active_today(), 'away': kwargs.pop('away', False), 'phone_browse': kwargs.pop('phone_browse', False), 'music_cochlea': kwargs.pop('music_cochlea', False), 'wander_active': kwargs.pop('is_wander_active', False), 'is_new_topic': kwargs.pop('is_new_topic', False), 'inject_yesterday': kwargs.pop('inject_yesterday', False), 'date_referenced': kwargs.pop('date_referenced', False), 'time_hint': _time_hint_val is not None, 'has_temp_summary': kwargs.pop('has_temp_summary', False), 'rift_game_context': bool(kwargs.get('rift_game_context_text'))}
         self._kwargs = kwargs
         self._affect_mode = _affect_context_mode(kwargs)
         if _time_hint_val:
@@ -435,8 +435,6 @@ class ContextBuilder:
             except Exception as exc:
                 logger.debug('affect open loop section unavailable: %s', type(exc).__name__)
                 return ''
-        if name == 'night_mode':
-            return self._kwargs.get('night_mode_text', '')
         if name == 'phone_browse':
             return self._kwargs.get('phone_browse_text', '')
         if name == 'rift_game_context':

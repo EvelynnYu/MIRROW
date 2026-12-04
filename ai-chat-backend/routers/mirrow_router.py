@@ -14,7 +14,7 @@ async def api_mirrow_heartbeat(request: dict):
     from shared_state import (
         get_mirrow_page_visible, set_mirrow_page_visible,
         set_mirrow_page_last_seen,
-        get_night_mode_active, get_music_mode_active,
+        get_music_mode_active,
         get_phone_browse_mode,
     )
     was_visible = get_mirrow_page_visible()
@@ -37,7 +37,6 @@ async def api_mirrow_heartbeat(request: dict):
                 pass
     return {
         "status": "ok",
-        "night_mode": get_night_mode_active(),
         "music_mode": get_music_mode_active(),
         "phone_browse_mode": get_phone_browse_mode(),
     }

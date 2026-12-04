@@ -15,7 +15,6 @@ import android.util.Log;
 
 import org.json.JSONObject;
 
-import com.mirrow.app.plugins.BLEController;
 import com.mirrow.app.network.BackendEndpointPool;
 import com.mirrow.app.relay.RelayObservabilityStore;
 import com.mirrow.app.relay.RelayWatchdogController;
@@ -325,7 +324,6 @@ public class MirrowRelayService extends Service {
         }
 
         shouldRun = false;
-        BLEController.disconnectIfInitialized();
         com.mirrow.app.miband.MiBandRuntime.get(this).suspendTransport();
         cancelReconnect();
         stopContinuousMotion();  // 注销设备姿态传感器（2026-08-24）
@@ -1031,7 +1029,6 @@ public class MirrowRelayService extends Service {
                     "mobile_alarm",
                     "mobile_alarm_cancel",
                     "mobile_battery",
-                    "mobile_toy2",
                     "mobile_open_netease",
                     "mobile_music_control",
                     "mobile_now_playing"
@@ -1383,36 +1380,6 @@ public class MirrowRelayService extends Service {
                     result.put("data", getBatteryData());
                     sendRelayResult(requestId, true, result);
                     break;
-                case "mobile_toy2": {
-                    // BLE can wait for discovery and several writes. Keep the
-                    // relay WebSocket callback free so heartbeat/reconnect works.
-                    new Thread(() -> {
-                        JSONObject toyResult = new JSONObject();
-                        String action = params.optString("action", "stretch");
-                        int mode = params.optInt("mode", 1);
-                        int intensity = params.optInt("intensity", 0);
-                        boolean heat = params.optBoolean("heat", false);
-                        int vibrateIntensity = params.optInt("vibrate_intensity", 0);
-                        try {
-                            String mac = params.optString("mac", null);
-                            if (mac != null && !mac.isEmpty()) BLEController.setTianyanMac(mac);
-                            String bleJson = BLEController.getInstance(this).tianyanApply(
-                                    action, mode, intensity, heat, vibrateIntensity);
-                            JSONObject parsed = new JSONObject(bleJson);
-                            toyResult.put("success", parsed.optBoolean("success", false));
-                            toyResult.put("content", parsed.optString("content",
-                                    parsed.optString("error", "BLE error")));
-                        } catch (Exception e) {
-                            Log.e(TAG, "mobile_toy2 BLE error", e);
-                            try { toyResult.put("success", false).put("content", "BLE error: " + e.getClass().getSimpleName()); }
-                            catch (Exception ignored) {}
-                        }
-                        MainApplication.log("TOY2", action + " m=" + mode + " i=" + intensity
-                                + (heat ? " +heat" : "") + " → " + toyResult.optString("content"), null);
-                        sendRelayResult(requestId, toyResult.optBoolean("success", false), toyResult);
-                    }, "mirrow-toy2-relay").start();
-                    break;
-                }
                 case "mobile_open_netease":
                 case "mobile_music_control": {
                     if ("mobile_open_netease".equals(tool) && !params.has("action")) {

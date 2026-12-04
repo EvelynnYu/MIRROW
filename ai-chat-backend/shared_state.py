@@ -4,7 +4,7 @@
 
 供以下模块使用:
 - wander_manager (mobile_connected)
-- silicon_perception (night_mode_active, mirrow_page_visible, last_user_message_time)
+- silicon_perception (mirrow_page_visible, last_user_message_time)
 - Phase 2 提取的路由模块 (latest_session_id, latest_persona_prompt)
 """
 import asyncio
@@ -66,16 +66,6 @@ def get_mirrow_page_last_seen() -> float:
 def set_mirrow_page_last_seen(val: float):
     global _mirrow_page_last_seen
     _mirrow_page_last_seen = val
-_night_mode_active: bool = False
-
-def get_night_mode_active() -> bool:
-    return _night_mode_active
-
-def set_night_mode_active(val: bool):
-    if not isinstance(val, bool):
-        raise TypeError('Night mode requires a boolean')
-    global _night_mode_active
-    _night_mode_active = val
 _sentinel_last_tick: float = 0.0
 
 def get_sentinel_last_tick() -> float:

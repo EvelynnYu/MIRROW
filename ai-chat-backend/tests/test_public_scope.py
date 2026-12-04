@@ -75,6 +75,20 @@ class PublicScopeTests(unittest.TestCase):
         self.assertEqual(len(calls), 1)
         self.assertEqual(len(calls[0].args[1].elts), 4)
 
+    def test_private_modules_are_absent_and_public_device_tools_remain(self):
+        for relative in (
+            'behavior_scheduler/toys_tool.py', 'behavior_scheduler/toy2_tool.py',
+            'routers/nightmode_router.py', 'intimacy_book',
+        ):
+            self.assertFalse((ROOT / relative).exists(), relative)
+
+        tools = ast.parse((ROOT / 'behavior_scheduler/tools.py').read_text(encoding='utf-8'))
+        remote = next(node.value for node in tools.body if isinstance(node, ast.Assign)
+                      and any(isinstance(t, ast.Name) and t.id == 'MOBILE_REMOTE_TOOLS' for t in node.targets))
+        names = ast.literal_eval(remote)
+        self.assertTrue({'mobile_ble_scan', 'mobile_heart_rate'} <= names)
+        self.assertNotIn('mobile_toy2', names)
+
     def test_no_private_peer_or_excluded_wander_events(self):
         tree = ast.parse((ROOT / 'wander_manager/event_types.py').read_text(encoding='utf-8'))
         names = {n.targets[0].id for c in tree.body if isinstance(c, ast.ClassDef) and c.name == 'EventType'

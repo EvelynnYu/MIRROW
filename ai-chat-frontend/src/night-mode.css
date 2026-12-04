@@ -1,5 +1,4 @@
-/* One display palette for desktop, mobile, and night-aware dialogs.
-   This stylesheet never changes the server's night-mode capability/state. */
+/* Shared dark palette for desktop, mobile and dialogs. */
 .night-mode, .app.night-mode {
   --night-bg: #211a22;
   --night-surface: #2c2430;

@@ -54,7 +54,7 @@ if sys.platform == 'win32':
             pass
     _ProactorBasePipeTransport._call_connection_lost = _patched_call_connection_lost
 logger = logging.getLogger(__name__)
-from shared_state import _latest_session_id, _latest_persona_prompt, _mirrow_page_visible, _mirrow_page_last_seen, _night_mode_active, _music_mode_active, _last_user_message_time, _pending_tasks, _pending_tasks_lock, set_latest_session_id, set_latest_persona_prompt, set_mirrow_page_visible, set_mirrow_page_last_seen, set_night_mode_active, set_music_mode_active, set_last_user_message_time, set_phone_browse_paused, set_phone_browse_mode, get_phone_browse_mode, get_latest_session_id, get_active_session_id, get_latest_persona_prompt, get_mirrow_page_visible, get_mirrow_page_last_seen, get_night_mode_active, get_music_mode_active, get_last_user_message_time, get_mobile_connected, set_last_private_chat_time, get_last_private_chat_time, set_wander_manager, get_wander_manager, get_last_wb_detection_date, set_last_wb_detection_date, get_wb_detection_ampm, set_wb_detection_ampm, get_session_op_lock, get_allowed_ips, set_allowed_ips, get_task_last_success, set_task_last_success, get_task_fail_count, incr_task_fail_count, _task_fail_count, get_task_last_error, set_task_last_error, get_cron_last_success, set_cron_last_success, get_cron_last_error, set_cron_last_error, get_last_reminder_injected_at, set_last_reminder_injected_at, get_recently_active_sessions, add_recently_active_session, discard_recently_active_session, _task_last_success, _task_last_error, _cron_last_success, _cron_last_error, _recently_active_sessions, get_context_scheduler, set_context_scheduler, get_scheduler, set_scheduler, set_on_topic_ended_callback
+from shared_state import _latest_session_id, _latest_persona_prompt, _mirrow_page_visible, _mirrow_page_last_seen, _music_mode_active, _last_user_message_time, _pending_tasks, _pending_tasks_lock, set_latest_session_id, set_latest_persona_prompt, set_mirrow_page_visible, set_mirrow_page_last_seen, set_music_mode_active, set_last_user_message_time, set_phone_browse_paused, set_phone_browse_mode, get_phone_browse_mode, get_latest_session_id, get_active_session_id, get_latest_persona_prompt, get_mirrow_page_visible, get_mirrow_page_last_seen, get_music_mode_active, get_last_user_message_time, get_mobile_connected, set_last_private_chat_time, get_last_private_chat_time, set_wander_manager, get_wander_manager, get_last_wb_detection_date, set_last_wb_detection_date, get_wb_detection_ampm, set_wb_detection_ampm, get_session_op_lock, get_allowed_ips, set_allowed_ips, get_task_last_success, set_task_last_success, get_task_fail_count, incr_task_fail_count, _task_fail_count, get_task_last_error, set_task_last_error, get_cron_last_success, set_cron_last_success, get_cron_last_error, set_cron_last_error, get_last_reminder_injected_at, set_last_reminder_injected_at, get_recently_active_sessions, add_recently_active_session, discard_recently_active_session, _task_last_success, _task_last_error, _cron_last_success, _cron_last_error, _recently_active_sessions, get_context_scheduler, set_context_scheduler, get_scheduler, set_scheduler, set_on_topic_ended_callback
 from mobile_relay import get_mobile_relay_hub
 _diary_injected_date: str = ''
 _recent_messages: dict = {}
@@ -1786,7 +1786,6 @@ class ChatRequest(BaseModel):
     assistant_message_id: Optional[str] = None
     images: Optional[List[Dict[str, str]]] = None
     image_model: str = 'flash-vision'
-    night_mode: bool = False
     music_mode: bool = False
     phone_browse_mode: bool = False
     voice_prosody: Optional[Dict[str, Any]] = None
@@ -1946,8 +1945,6 @@ print('记忆库路由已注册')
 from routers.bookmark_router import router as bookmark_router
 app.include_router(bookmark_router)
 print('书签路由已注册')
-from routers.nightmode_router import router as nightmode_router
-app.include_router(nightmode_router)
 from routers.config_router import router as config_router
 app.include_router(config_router)
 from api_sources.router import router as api_sources_router
@@ -2046,7 +2043,6 @@ async def chat(request: Request, message: Optional[str]=Form(None), model: str=F
     assistant_message_id = None
     voice_prosody = None
     voice_attachment = None
-    night_mode = False
     music_mode = False
     phone_browse_mode = False
     long_text_card = None
@@ -2082,7 +2078,6 @@ async def chat(request: Request, message: Optional[str]=Form(None), model: str=F
             book_reference_id = json_request.book_reference_id
             assistant_message_id = json_request.assistant_message_id
             image_model = json_request.image_model
-            night_mode = json_request.night_mode
             music_mode = json_request.music_mode
             phone_browse_mode = json_request.phone_browse_mode
             voice_prosody = json_request.voice_prosody
@@ -2188,7 +2183,6 @@ async def chat(request: Request, message: Optional[str]=Form(None), model: str=F
         user_msg = SummaryMessage(id=user_message_id or f'user_{now_iso()}', role='user', content=_accepted_user_text, timestamp=now_iso())
         set_latest_session_id(session_id)
         private_last = get_last_private_chat_time()
-        night_mode = get_night_mode_active()
         set_music_mode_active(False)
         phone_browse_mode = get_phone_browse_mode()
         if TASK_SCHEDULER_AVAILABLE:
@@ -2253,7 +2247,7 @@ async def chat(request: Request, message: Optional[str]=Form(None), model: str=F
             if voice_prosody:
                 from voice_manager.voice_cochlea import set_current_prosody
                 set_current_prosody(voice_prosody)
-            context_result = await asyncio.wait_for(get_context_scheduler().schedule_context(user_message=final_content_for_memory, private_chat_turn=True, persona=system_prompt or '', user_profile=user_profile, force_retrieve=False, session_id=session_id or '', is_new_topic=is_new_topic, inject_yesterday=inject_yesterday, away_duration_seconds=private_away_sec, away_reason=(away_info['away_reason'] if away_info else '') + _activity_interrupt_text or None, night_mode=night_mode, phone_browse_mode=phone_browse_mode, music_cochlea=music_mode, time_awareness_hint=time_hint, current_message_id=user_message_id, is_wander_active=False), timeout=30.0)
+            context_result = await asyncio.wait_for(get_context_scheduler().schedule_context(user_message=final_content_for_memory, private_chat_turn=True, persona=system_prompt or '', user_profile=user_profile, force_retrieve=False, session_id=session_id or '', is_new_topic=is_new_topic, inject_yesterday=inject_yesterday, away_duration_seconds=private_away_sec, away_reason=(away_info['away_reason'] if away_info else '') + _activity_interrupt_text or None, phone_browse_mode=phone_browse_mode, music_cochlea=music_mode, time_awareness_hint=time_hint, current_message_id=user_message_id, is_wander_active=False), timeout=30.0)
             messages = list(context_result.formatted_messages)
             memory_used = len(context_result.memories) > 0
             logger.debug(f'Context scheduler success: {len(context_result.memories)} memories, {len(messages)} messages')
@@ -2314,7 +2308,7 @@ async def chat(request: Request, message: Optional[str]=Form(None), model: str=F
             _sop_lock_owned = True
             scheduler_message_id = user_message_id or getattr(user_msg, 'id', '') or f'user_{now_iso()}'
             try:
-                scheduler_result = await behavior_scheduler.process_message(user_message=text_for_llm or final_content_for_memory, conversation_history=conv_history, system_prompt=system_prompt_for_scheduler, night_mode_enabled=night_mode, platform=_request_platform.get(), session_id=session_id, images=image_data_urls if image_data_urls else None, retained_images=getattr(context_result, "recalled_images", fallback_recalled_images), message_id=scheduler_message_id, turn_id=scheduler_message_id, inspection_call_id=getattr(context_result, 'call_id', ''), raw_user_message=final_content_for_memory)
+                scheduler_result = await behavior_scheduler.process_message(user_message=text_for_llm or final_content_for_memory, conversation_history=conv_history, system_prompt=system_prompt_for_scheduler, platform=_request_platform.get(), session_id=session_id, images=image_data_urls if image_data_urls else None, retained_images=getattr(context_result, "recalled_images", fallback_recalled_images), message_id=scheduler_message_id, turn_id=scheduler_message_id, inspection_call_id=getattr(context_result, 'call_id', ''), raw_user_message=final_content_for_memory)
             except Exception:
                 _turn_guard.fail(_http_turn_claim)
                 raise
@@ -2498,7 +2492,6 @@ async def websocket_behavior_chat(websocket: WebSocket):
             image_model = data.get('image_model', 'flash-vision')
             user_message_id = data.get('user_message_id')
             assistant_message_id = data.get('assistant_message_id')
-            night_mode = data.get('night_mode', False)
             music_mode = data.get('music_mode', False)
             phone_browse_mode = data.get('phone_browse_mode', False)
             voice_prosody = data.get('voice_prosody', {})
@@ -2522,7 +2515,6 @@ async def websocket_behavior_chat(websocket: WebSocket):
                 except ValueError as exc:
                     await websocket.send_json({'error': str(exc)})
                     continue
-            night_mode = get_night_mode_active()
             set_music_mode_active(False)
             phone_browse_mode = get_phone_browse_mode()
             import time as _time
@@ -2625,7 +2617,7 @@ async def websocket_behavior_chat(websocket: WebSocket):
                         if voice_prosody:
                             from voice_manager.voice_cochlea import set_current_prosody as _set_vp
                             _set_vp(voice_prosody)
-                        context_result = await asyncio.wait_for(get_context_scheduler().schedule_context(user_message=final_message, private_chat_turn=True, persona=system_prompt or '', user_profile=user_profile, force_retrieve=False, session_id=session_id or '', is_new_topic=is_new_topic, inject_yesterday=inject_ws_yesterday, away_duration_seconds=ws_private_away_sec, away_reason=(away_info['away_reason'] if away_info else '') + _ws_activity_interrupt_text or None, night_mode=night_mode, phone_browse_mode=phone_browse_mode, music_cochlea=music_mode, time_awareness_hint=ws_time_hint, current_message_id=user_message_id, is_wander_active=False), timeout=30.0)
+                        context_result = await asyncio.wait_for(get_context_scheduler().schedule_context(user_message=final_message, private_chat_turn=True, persona=system_prompt or '', user_profile=user_profile, force_retrieve=False, session_id=session_id or '', is_new_topic=is_new_topic, inject_yesterday=inject_ws_yesterday, away_duration_seconds=ws_private_away_sec, away_reason=(away_info['away_reason'] if away_info else '') + _ws_activity_interrupt_text or None, phone_browse_mode=phone_browse_mode, music_cochlea=music_mode, time_awareness_hint=ws_time_hint, current_message_id=user_message_id, is_wander_active=False), timeout=30.0)
                     except asyncio.TimeoutError:
                         logger.warning('WebSocket 上下文调度超时，使用降级上下文')
                         if system_prompt:
@@ -2701,7 +2693,7 @@ async def websocket_behavior_chat(websocket: WebSocket):
                 await _sop_lock.acquire()
                 scheduler_message_id = user_message_id or getattr(ws_user_msg, 'id', '') or f'user_{now_iso()}'
                 try:
-                    result = await behavior_scheduler.process_message(user_message=user_msg_for_llm, conversation_history=conversation_history, system_prompt=system_prompt, night_mode_enabled=night_mode, platform=_request_platform.get(), session_id=session_id, images=ws_image_data_urls if ws_image_data_urls else None, retained_images=getattr(context_result, "recalled_images", ()), message_id=scheduler_message_id, turn_id=scheduler_message_id, inspection_call_id=getattr(context_result, 'call_id', ''), raw_user_message=final_message)
+                    result = await behavior_scheduler.process_message(user_message=user_msg_for_llm, conversation_history=conversation_history, system_prompt=system_prompt, platform=_request_platform.get(), session_id=session_id, images=ws_image_data_urls if ws_image_data_urls else None, retained_images=getattr(context_result, "recalled_images", ()), message_id=scheduler_message_id, turn_id=scheduler_message_id, inspection_call_id=getattr(context_result, 'call_id', ''), raw_user_message=final_message)
                     try:
                         await status_callback('reply_finalizing', {'session_id': session_id, 'user_message_id': user_message_id})
                     except Exception:

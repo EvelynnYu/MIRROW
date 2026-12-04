@@ -42,17 +42,16 @@ export interface MobileHubMenuProps {
   onNavigate: (view: MobileView) => void;
   onClose: () => void;
   onOpenTasks: () => void;
-  
+
   onOpenSettings: () => void;
-  onToggleNight: () => void | Promise<void>;
+  onToggleDark: () => void;
   onToggleMusic: () => void;
   onTogglePhoneBrowse: () => void | Promise<void>;
-  nightMode: boolean;
-  nightModePending?: boolean;
+  darkMode: boolean;
   phoneBrowseModePending?: boolean;
   musicMode: boolean;
   phoneBrowseMode: boolean;
-  
+
 }
 
 function HubIcon({ children }: { children: ReactNode }) {
@@ -71,11 +70,10 @@ export default function MobileHubMenu({
   onClose,
   onOpenTasks,
   onOpenSettings,
-  onToggleNight,
+  onToggleDark,
   onToggleMusic,
   onTogglePhoneBrowse,
-  nightMode,
-  nightModePending = false,
+  darkMode,
   phoneBrowseModePending = false,
   musicMode,
   phoneBrowseMode,
@@ -140,7 +138,7 @@ export default function MobileHubMenu({
 
         <div className="mobile-hub-section-title">快捷控制</div>
         <div className="mobile-hub-controls" aria-label="快捷控制">
-          
+
           <button type="button" className="mobile-hub-control" onClick={() => runAndClose(onOpenTasks)}>
             <HubIcon>📋</HubIcon>
             <span>任务</span>
@@ -151,13 +149,12 @@ export default function MobileHubMenu({
           </button>
           <button
             type="button"
-            className={`mobile-hub-control${nightMode ? ' active' : ''}`}
-            onClick={() => runAndClose(onToggleNight)}
-            disabled={nightModePending}
-            aria-pressed={nightMode}
+            className={`mobile-hub-control${darkMode ? ' active' : ''}`}
+            onClick={() => runAndClose(onToggleDark)}
+            aria-pressed={darkMode}
           >
-            <HubIcon>{nightMode ? '❤️‍🔥' : '🤍'}</HubIcon>
-            <span>{nightMode ? '深夜中' : '深夜'}</span>
+            <HubIcon>{darkMode ? '☀️' : '🌙'}</HubIcon>
+            <span>{darkMode ? '深色中' : '深色'}</span>
           </button>
           <button
             type="button"

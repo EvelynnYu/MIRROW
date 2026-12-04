@@ -306,22 +306,6 @@ class SiliconSentinel:
 
     # ── 动态轮询间隔 ──────────────────────────────────
 
-    def _get_tick_interval(self) -> int:
-        """根据当前场景返回应使用的轮询间隔"""
-        # 深夜模式 + HR 启用 → 高频采集
-        night_active = self._is_night_mode_active()
-        if night_active:
-            return 15
-        return self._tick_interval  # 默认 60s
-
-    @staticmethod
-    def _is_night_mode_active() -> bool:
-        try:
-            from shared_state import get_night_mode_active
-            return get_night_mode_active()
-        except Exception:
-            return False
-
     @staticmethod
     def _get_last_message_seconds() -> float:
         """距离用户最后一条消息的秒数（查 SQL，私聊+群聊取最新）。"""
@@ -338,7 +322,7 @@ class SiliconSentinel:
         while elapsed < base_interval and self._running:
             await asyncio.sleep(min(chunk, base_interval - elapsed))
             elapsed += chunk
-            new_interval = self._get_tick_interval()
+            new_interval = self._tick_interval
             if new_interval != base_interval:
                 return
 
@@ -395,7 +379,7 @@ class SiliconSentinel:
     async def _monitor_loop(self):
         """主监控循环 — 每 tick 采集一次全部数据源，自适应间隔"""
         while self._running:
-            interval = self._get_tick_interval()
+            interval = self._tick_interval
             try:
                 await self._tick()
             except asyncio.CancelledError:
@@ -425,10 +409,6 @@ class SiliconSentinel:
     async def _tick_inner(self, force: bool = False):
         """_tick 的实际逻辑（由 _tick_lock 保护）"""
         if not self._enabled and not force:
-            return
-
-        # 深夜模式：哨兵整体暂停（force 可跳过）
-        if self._is_night_mode_active() and not force:
             return
 
         self._tick_count += 1
@@ -771,7 +751,7 @@ class SiliconSentinel:
         tick_ms = (time.monotonic() - tick_start) * 1000
         if self._tick_count <= 3 or self._tick_count % 30 == 0:
             hr_str = str(snapshot.heart_rate) if snapshot.heart_rate else "N/A"
-            iv = self._get_tick_interval()
+            iv = self._tick_interval
             logger.info(f"Sentinel tick #{self._tick_count}: HR={hr_str}, alerts={len(alerts)}, interval={iv}s, {tick_ms:.0f}ms")
 
     # ── App 会话 + 设备行为链 ──────────────────────────
@@ -1260,7 +1240,7 @@ class SiliconSentinel:
 
     @ordinary
     async def _handle_alert(self, alert: Dict[str, Any], snapshot_id: int):
-        """处理一条告警：活跃门控 → 深夜静默 → 推送 → 记录"""
+        """处理一条告警：活跃门控 → 推送 → 记录"""
         message = alert["message"]
         rule_id = alert["rule_id"]
         priority = alert["priority"]
@@ -1272,17 +1252,6 @@ class SiliconSentinel:
                 snapshot_id=snapshot_id, message=message, pushed=False,
             )
             logger.debug(f"Sentinel: 发送准入受抑制或未确认，{rule_id} 仅入上下文")
-            return
-
-        # ⚠️ 此深夜静默仅 force 路径生效（正常 loop 在 _tick_inner 上游封堵）
-        night_active = self._is_night_mode_active()
-        hr_rules = {"C1", "C2", "H1", "H2", "H4", "M1", "M2", "M4"}
-        if night_active and rule_id in hr_rules:
-            self._store.insert_event(
-                rule_id=rule_id, priority=priority,
-                snapshot_id=snapshot_id, message=message, pushed=False,
-            )
-            logger.debug(f"Sentinel: 深夜模式静默告警 {rule_id}")
             return
 
         # LLM 润色（异步，不阻塞）
@@ -1643,7 +1612,7 @@ class SiliconSentinel:
             "running": self._running,
             "enabled": self._enabled,
             "tick_count": self._tick_count,
-            "tick_interval": self._get_tick_interval(),
+            "tick_interval": self._tick_interval,
             "sources": [s.name for s in self._sources],
             "source_states": source_states,
             "source_errors": source_errors,
