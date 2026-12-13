@@ -1,0 +1,63 @@
+# Windows 电源托管 MCP
+
+Windows 10 / 11 单机使用的 Python 核心库与本地 stdio MCP 服务。可以约定允许电脑入睡的时段，由 MCP 客户端安排下一次睡眠或休眠，设置唤醒时间，或留给人手动唤醒。计划和历史保存在本机 SQLite。
+
+**首次启动时托管和定期重启均关闭。** 建议先用只读工具查看能力。允许客户端调用策略与排程工具后，客户端就能启用托管并让电脑实际睡眠、休眠或按策略重启。首次试用请保存工作，按需逐次批准写操作。
+
+## 在 Windows 上安装
+
+准备 Python 3.11 或更高版本。在解压后的源码根目录（含 `pyproject.toml`）打开 PowerShell。
+
+```powershell
+py -3.11 -m venv .venv
+.\.venv\Scripts\python.exe -m pip install .
+.\.venv\Scripts\python.exe -m unittest discover -s tests
+(Resolve-Path .\.venv\Scripts\python.exe).Path
+```
+
+也可以下载 Release 中的 wheel，在 wheel 所在目录创建虚拟环境，将安装命令改成 `.\.venv\Scripts\python.exe -m pip install .\windows_power_mcp-0.1.0-py3-none-any.whl`。测试文件随源码提供。使用其他 Python 版本时按实际版本调整 `py` 参数。
+
+## 连接本地 MCP 客户端
+
+把 `command` 换成上面输出的解释器绝对路径。JSON 里可用正斜杠。把数据库路径换成自己可写的固定位置，同一数据库只启动一个托管进程。
+
+```json
+{
+  "mcpServers": {
+    "windows-power": {
+      "command": "C:/path/to/.venv/Scripts/python.exe",
+      "args": ["-m", "windows_power_mcp"],
+      "env": {
+        "WINDOWS_POWER_MCP_DB": "C:/path/to/data/power_management.db"
+      }
+    }
+  }
+}
+```
+
+由客户端启动服务，也可运行 `.\.venv\Scripts\windows-power-mcp.exe`，它会等待标准输入中的 MCP 消息。未设置数据库路径时，使用进程工作目录的 `data/power_management.db`。数据库会记录时间、备注和宿主提供的闹钟信息，保存在本地即可。诊断工具会把设备名称和部分登录策略状态返回给调用它的客户端。
+
+先调用 `get_power_status` 检查 `policy.enabled`，再调用 `inspect_windows_power_readiness` 查看本机电源能力。请同时用 `powercfg /a` 和 Windows 电源选项核对睡眠状态及允许唤醒定时器的设置。系统语言、电池策略、固件、任务计划权限和硬件都会影响检测结果与实际唤醒。首次验证请另备闹钟。
+
+## 排程如何执行
+
+- `update_power_policy` 设置 `enabled`、托管起止时间、`sleep_mode`（`sleep` 或 `hibernate`）、空闲秒数、闹钟提前量、定期重启开关和间隔。默认窗口为本地时间 01:00 至 09:00，含起点、不含终点，支持跨午夜。关闭托管会取消待执行计划。
+- `set_power_schedule` 写入一次计划，替换之前待执行的计划。必填 `sleep_at`，推荐用含日期的本地 ISO 时间，也接受 `HH:MM` 或 `now`。入睡时间必须在窗口内且至多提前 24 小时安排。`wake_at` 可超出窗口，省略时通常手动唤醒。设置窗口后仍需提交具体计划。
+- `cancel_power_schedule` 取消待执行计划并尝试清除唤醒任务。`decline_window_sleep` 还会标记该时段已拒绝，供接入窗口回调的宿主使用。
+- `get_sleep_history` 查看计划、实际时间与推断的唤醒原因。可读取 `power://status` 和 `power://history` 两个 JSON 资源。
+
+**保持客户端和服务常驻到入睡时刻。** MCP 进程约每 15 秒检查一次。客户端如果空闲时结束子进程，检查也会暂停，重连后仍可能执行有效期内的待办计划。需要停止时请先取消计划或关闭托管。
+
+独立服务默认要求本会话键鼠空闲 180 秒，检测到活动会顺延，超过默认 45 分钟或离开托管时段会放弃本次计划。空闲检测无法感知所有后台工作。指定唤醒时间时，服务在入睡前才注册 Windows 一次性 `WakeToRun` 任务 `WindowsPowerMCP_WakeTimer`，注册失败就推迟。请避免多个实例共用该任务名。唤醒原因按计划与时间差推断。
+
+定期重启需明确启用。按计划醒来且达到设定间隔时，服务会向 Windows 请求倒计时 25 秒重启，未保存的工作可能丢失。重启后需由宿主再次启动 MCP。请自行配置登录、应用自启和电源策略。
+
+## Python 宿主接入
+
+`PowerStore` 管理本地数据库。`PowerManagementService` 提供 `start()`、`stop()` 和 `tick()` 异步方法。宿主可传入以下回调。
+
+- `external_alarms_provider` 返回 `ExternalAlarm` 列表。计划和睡前都会检查提醒，默认提前 5 分钟唤醒。手动唤醒计划也会检查接下来 24 小时的提醒。独立 stdio 进程没有绑定个人日历或系统闹钟。
+- `busy_guard_provider(policy)` 返回 `SafetyCheckResult`，可按宿主自己的键鼠、会话和后台任务状态顺延。直接实例化 Python 服务时由宿主提供空闲检查。
+- `on_enter_window`、`pre_sleep_hook`、`on_wake_event` 分别用于进入时段、入睡准备和醒来通知。可用 `FakePowerBackend` 做离线模拟，参考 `tests/test_service_and_mcp.py`。
+
+发布范围为核心库、MCP 服务和模拟测试。个人日程、聊天、漫想、哨兵及设置面板由各宿主自行接入。许可见 [MIT](LICENSE)。
