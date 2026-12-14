@@ -134,6 +134,36 @@ def resolve_plan_datetimes(
     return sleep_dt.replace(microsecond=0), wake_dt.replace(microsecond=0)
 
 
+def resolve_default_schedule_datetimes(
+    win_start: datetime,
+    win_end: datetime,
+    default_sleep_hhmm: str,
+    default_wake_hhmm: Optional[str] = None,
+) -> tuple[datetime, Optional[datetime]]:
+    """Resolve daily default sleep/wake HH:MM inside ``[win_start, win_end)``."""
+    ws = parse_dt(win_start)
+    we = parse_dt(win_end)
+    sh, sm = parse_hhmm(default_sleep_hhmm)
+    sleep_dt: Optional[datetime] = None
+    for base_date in (ws.date(), we.date()):
+        cand = datetime.combine(base_date, time(sh, sm))
+        if ws <= cand < we:
+            sleep_dt = cand
+            break
+    if sleep_dt is None:
+        raise ValueError("default_sleep_time_outside_managed_window")
+
+    wake_text = str(default_wake_hhmm or "").strip() if default_wake_hhmm is not None else ""
+    if not wake_text:
+        return sleep_dt.replace(microsecond=0), None
+
+    wh, wm = parse_hhmm(wake_text)
+    wake_dt = datetime.combine(sleep_dt.date(), time(wh, wm))
+    if wake_dt <= sleep_dt:
+        wake_dt += timedelta(days=1)
+    return sleep_dt.replace(microsecond=0), wake_dt.replace(microsecond=0)
+
+
 def validate_reschedule_after_alarm(
     now: datetime,
     sleep_at: datetime,

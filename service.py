@@ -26,6 +26,7 @@ from .window_math import (
     classify_wake,
     format_hhmm,
     parse_dt,
+    resolve_default_schedule_datetimes,
     resolve_plan_datetimes,
     resolve_window,
     should_trigger_periodic_reboot,
@@ -194,17 +195,41 @@ class PowerManagementService:
         ):
             if key in patch and patch[key] is not None:
                 merged[key] = patch[key]
+        for key in ("default_sleep_time", "default_wake_time"):
+            if key in patch:
+                raw_val = patch[key]
+                text = str(raw_val).strip() if raw_val is not None else ""
+                merged[key] = format_hhmm(text) if text else None
         merged["window_start"] = format_hhmm(str(merged["window_start"]))
         merged["window_end"] = format_hhmm(str(merged["window_end"]))
         if merged["window_start"] == merged["window_end"]:
             raise ValueError("window_start and window_end must differ")
+        if merged.get("default_sleep_time") is None:
+            merged["default_wake_time"] = None
+        else:
+            _, _, test_ws, test_we = resolve_window(self.clock(), merged["window_start"], merged["window_end"])
+            try:
+                resolve_default_schedule_datetimes(
+                    test_ws,
+                    test_we,
+                    merged["default_sleep_time"],
+                    merged.get("default_wake_time"),
+                )
+            except ValueError as exc:
+                raise ValueError("default_sleep_time must fall inside the managed window") from exc
         policy = PowerPolicy.from_dict(merged)
-        saved = self.store.save_policy(policy, updated_at=self.clock().isoformat(timespec="seconds"))
+        now_str = self.clock().isoformat(timespec="seconds")
+        saved = self.store.save_policy(policy, updated_at=now_str)
         if not saved.enabled:
             active = self.store.get_active_plan()
             if active and active.status == PlanStatus.SCHEDULED.value:
-                self.store.cancel_scheduled_plans(reason="policy_disabled", updated_at=self.clock().isoformat(timespec="seconds"))
+                self.store.cancel_scheduled_plans(reason="policy_disabled", updated_at=now_str)
                 self.backend.cancel_wake_timer(saved.wake_task_name)
+        elif any(
+            current.get(k) != saved.to_dict().get(k)
+            for k in ("default_sleep_time", "default_wake_time", "window_start", "window_end")
+        ):
+            self.store.cancel_default_scheduled_plans(reason="default_policy_updated", updated_at=now_str)
         return saved
 
     async def get_status(self) -> dict[str, Any]:
@@ -308,12 +333,13 @@ class PowerManagementService:
             updated_at=now_str,
         )
         self.store.save_plan(plan)
-        if in_window:
-            self.store.mark_window_prompted(window_key, source=f"scheduled:{plan.source}", at=now_str)
-        # Keep the current window prompted too when planning slightly before start
-        cur_in_window, cur_key, _, _ = resolve_window(now, policy.window_start, policy.window_end)
-        if cur_in_window:
-            self.store.mark_window_prompted(cur_key, source=f"scheduled:{plan.source}", at=now_str)
+        if plan.source != "default_schedule":
+            if in_window:
+                self.store.mark_window_prompted(window_key, source=f"scheduled:{plan.source}", at=now_str)
+            # Keep the current window prompted too when planning slightly before start
+            cur_in_window, cur_key, _, _ = resolve_window(now, policy.window_start, policy.window_end)
+            if cur_in_window:
+                self.store.mark_window_prompted(cur_key, source=f"scheduled:{plan.source}", at=now_str)
 
         return {
             "ok": True,
@@ -326,6 +352,36 @@ class PowerManagementService:
             },
             "upcoming_alarms": [item.to_dict() for item in alarms],
         }
+
+    async def ensure_default_schedule(self) -> Optional[dict[str, Any]]:
+        now = self.clock()
+        policy = self.store.get_policy()
+        if not policy.enabled or not policy.default_sleep_time:
+            return None
+        if self.store.get_active_plan() is not None:
+            return None
+        _, window_key, win_start, win_end = resolve_window(now, policy.window_start, policy.window_end)
+        if self.store.get_window_state(window_key).get("declined_at"):
+            return None
+        if self.store.has_effective_plan_for_window(window_key):
+            return None
+        try:
+            sleep_dt, wake_dt = resolve_default_schedule_datetimes(
+                win_start,
+                win_end,
+                policy.default_sleep_time,
+                policy.default_wake_time,
+            )
+        except ValueError:
+            return None
+        if sleep_dt < now - timedelta(minutes=2) or (sleep_dt - now) > timedelta(hours=24):
+            return None
+        return await self.set_schedule(
+            sleep_dt.isoformat(timespec="seconds"),
+            wake_dt.isoformat(timespec="seconds") if wake_dt else None,
+            note="Daily default rest schedule",
+            source="default_schedule",
+        )
 
     async def cancel_schedule(self, *, reason: str = "cancelled") -> dict[str, Any]:
         now_str = self.clock().isoformat(timespec="seconds")
@@ -364,10 +420,18 @@ class PowerManagementService:
                 await self.handle_resume_detected(now)
                 return {"action": "resume_recovered"}
 
-            # 2. Check managed window entry activation (once per window_key).
+            # 2. Seed daily default schedule if configured, then check managed window entry activation.
+            await self.ensure_default_schedule()
             in_window, window_key, win_start, win_end = resolve_window(now, policy.window_start, policy.window_end)
             active_plan = self.store.get_active_plan()
-            if in_window and active_plan is None and self.on_enter_window is not None:
+            if (
+                in_window
+                and (
+                    active_plan is None
+                    or (active_plan.source == "default_schedule" and active_plan.status == PlanStatus.SCHEDULED.value)
+                )
+                and self.on_enter_window is not None
+            ):
                 wstate = self.store.get_window_state(window_key)
                 if not wstate.get("prompted_at") and not wstate.get("declined_at"):
                     outcome = await _maybe_await(self.on_enter_window(window_key, win_start, win_end))

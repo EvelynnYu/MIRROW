@@ -43,6 +43,8 @@ class PowerPolicy:
     wake_grace_minutes: int = 2
     wake_task_name: str = "WindowsPowerMCP_WakeTimer"
     max_defer_minutes: int = 45
+    default_sleep_time: Optional[str] = None
+    default_wake_time: Optional[str] = None
 
     def to_dict(self) -> dict[str, Any]:
         return asdict(self)
@@ -52,6 +54,11 @@ class PowerPolicy:
         if not isinstance(data, dict):
             return cls()
         defaults = cls()
+
+        def _clean_opt_time(val: Any) -> Optional[str]:
+            text = str(val).strip() if val is not None else ""
+            return text or None
+
         sleep_mode = str(data.get("sleep_mode") or defaults.sleep_mode).strip().lower()
         if sleep_mode not in {SleepMode.SLEEP.value, SleepMode.HIBERNATE.value}:
             sleep_mode = defaults.sleep_mode
@@ -68,6 +75,8 @@ class PowerPolicy:
             wake_grace_minutes=max(0, min(30, int(data.get("wake_grace_minutes", defaults.wake_grace_minutes)))),
             wake_task_name=str(data.get("wake_task_name") or defaults.wake_task_name).strip() or defaults.wake_task_name,
             max_defer_minutes=max(5, min(240, int(data.get("max_defer_minutes", defaults.max_defer_minutes)))),
+            default_sleep_time=_clean_opt_time(data.get("default_sleep_time", defaults.default_sleep_time)),
+            default_wake_time=_clean_opt_time(data.get("default_wake_time", defaults.default_wake_time)),
         )
 
 

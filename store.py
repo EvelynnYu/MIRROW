@@ -229,6 +229,43 @@ class PowerStore:
             )
             return cur.rowcount
 
+    def cancel_default_scheduled_plans(
+        self,
+        *,
+        reason: str = "default_policy_updated",
+        updated_at: Optional[str] = None,
+    ) -> int:
+        self._ensure()
+        stamp = updated_at or datetime.now().isoformat(timespec="seconds")
+        with self._tx() as conn:
+            cur = conn.execute(
+                """
+                UPDATE power_plans
+                SET status = ?, defer_reason = ?, updated_at = ?
+                WHERE status = ? AND source = 'default_schedule'
+                """,
+                (PlanStatus.CANCELLED.value, reason, stamp, PlanStatus.SCHEDULED.value),
+            )
+            return cur.rowcount
+
+    def has_effective_plan_for_window(self, window_key: str) -> bool:
+        self._ensure()
+        with self._tx() as conn:
+            row = conn.execute(
+                """
+                SELECT 1 FROM power_plans
+                WHERE window_key = ?
+                  AND NOT (
+                    source = 'default_schedule'
+                    AND status = 'cancelled'
+                    AND defer_reason IN ('policy_disabled', 'default_policy_updated')
+                  )
+                LIMIT 1
+                """,
+                (window_key,),
+            ).fetchone()
+            return row is not None
+
     # ── Sleep Sessions ──────────────────────────────────
 
     @staticmethod

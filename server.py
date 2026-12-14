@@ -85,7 +85,7 @@ def create_server(
     async def get_sleep_history(limit: int = 30) -> list[dict[str, Any]]:
         return service.get_history(limit=limit)
 
-    @mcp.tool(description="Update autonomous power management policy settings.")
+    @mcp.tool(description="Update the power policy. For daily defaults use local HH:MM, an empty string to clear, or omit to keep.")
     async def update_power_policy(
         enabled: Optional[bool] = None,
         window_start: Optional[str] = None,
@@ -95,6 +95,8 @@ def create_server(
         periodic_reboot_enabled: Optional[bool] = None,
         periodic_reboot_days: Optional[int] = None,
         safety_idle_seconds: Optional[int] = None,
+        default_sleep_time: Optional[str] = None,
+        default_wake_time: Optional[str] = None,
     ) -> dict[str, Any]:
         patch: dict[str, Any] = {}
         if enabled is not None:
@@ -115,8 +117,13 @@ def create_server(
             patch["periodic_reboot_days"] = periodic_reboot_days
         if safety_idle_seconds is not None:
             patch["safety_idle_seconds"] = safety_idle_seconds
+        if default_sleep_time is not None:
+            patch["default_sleep_time"] = default_sleep_time
+        if default_wake_time is not None:
+            patch["default_wake_time"] = default_wake_time
         saved = service.update_policy(patch)
-        return {"ok": True, "policy": saved.to_dict()}
+        result = await service.ensure_default_schedule()
+        return {"ok": True, "policy": saved.to_dict(), "default_schedule": result}
 
     @mcp.tool(description="Run a read-only check of Windows S3/S4 support, RTC wake timer policy, hybrid sleep, and logon configuration.")
     async def inspect_windows_power_readiness() -> dict[str, Any]:

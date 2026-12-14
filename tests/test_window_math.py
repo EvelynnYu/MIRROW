@@ -9,6 +9,7 @@ from windows_power_mcp.models import ExternalAlarm, PowerPolicy, WakeReason
 from windows_power_mcp.window_math import (
     apply_external_alarms,
     classify_wake,
+    resolve_default_schedule_datetimes,
     resolve_plan_datetimes,
     resolve_window,
     should_trigger_periodic_reboot,
@@ -136,6 +137,44 @@ class WindowMathTests(unittest.TestCase):
 
         policy.last_real_reboot_at = (now - timedelta(days=3)).isoformat()
         self.assertFalse(should_trigger_periodic_reboot(policy, now, WakeReason.SCHEDULED.value))
+
+    def test_resolve_default_schedule_datetimes_same_day_cross_midnight_and_bounds(self):
+        # Same-day window
+        s1, w1 = resolve_default_schedule_datetimes(
+            datetime(2026, 12, 13, 0, 0),
+            datetime(2026, 12, 13, 7, 30),
+            "02:00",
+            "08:30",
+        )
+        self.assertEqual(s1, datetime(2026, 12, 13, 2, 0))
+        self.assertEqual(w1, datetime(2026, 12, 13, 8, 30))
+
+        # Cross-midnight window: sleep before midnight vs after midnight, and wake_at=None
+        s2, w2 = resolve_default_schedule_datetimes(
+            datetime(2026, 12, 13, 23, 0),
+            datetime(2026, 12, 14, 8, 0),
+            "23:30",
+            None,
+        )
+        self.assertEqual(s2, datetime(2026, 12, 13, 23, 30))
+        self.assertIsNone(w2)
+
+        s3, w3 = resolve_default_schedule_datetimes(
+            datetime(2026, 12, 13, 23, 0),
+            datetime(2026, 12, 14, 8, 0),
+            "01:15",
+            "07:45",
+        )
+        self.assertEqual(s3, datetime(2026, 12, 14, 1, 15))
+        self.assertEqual(w3, datetime(2026, 12, 14, 7, 45))
+
+        with self.assertRaises(ValueError):
+            resolve_default_schedule_datetimes(
+                datetime(2026, 12, 13, 1, 0),
+                datetime(2026, 12, 13, 7, 30),
+                "12:00",
+                "14:00",
+            )
 
 
 if __name__ == "__main__":

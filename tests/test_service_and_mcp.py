@@ -286,6 +286,79 @@ class ServiceAndMcpTests(unittest.TestCase):
         self.assertEqual(res_wake["action"], "slept_and_resumed")
         self.assertGreaterEqual(self.backend.keep_awake_calls, 1)
 
+    def test_mcp_daily_defaults_persist_skip_one_window_and_clear(self):
+        async def run():
+            service = self._service()
+            server = create_server(service)
+            _, saved = await server.call_tool("update_power_policy", {
+                "enabled": True, "window_start": "23:00", "window_end": "07:00",
+                "default_sleep_time": "02:15", "default_wake_time": "08:00",
+            })
+            self.assertTrue(saved["default_schedule"]["ok"])
+            self.assertEqual(service.store.get_active_plan().effective_wake_at, "2026-12-13T08:00:00")
+            await server.call_tool("decline_window_sleep", {})
+            restored = self._service()
+            self.assertIsNone(await restored.ensure_default_schedule())
+            self.now += timedelta(days=1)
+            next_plan = await restored.ensure_default_schedule()
+            self.assertEqual(next_plan["plan"]["sleep_at"], "2026-12-14T02:15:00")
+            await server.call_tool("update_power_policy", {"default_sleep_time": ""})
+            self.assertIsNone(restored.store.get_active_plan())
+            self.assertIsNone(restored.get_policy().default_wake_time)
+            self.assertIsNone(await restored.ensure_default_schedule())
+
+        asyncio.run(run())
+
+    def test_daily_default_schedule_seeds_asks_and_respects_keep_replace_decline(self):
+        svc = self._service()
+        with self.assertRaises(ValueError):
+            svc.update_policy(
+                {
+                    "enabled": True,
+                    "window_start": "01:00",
+                    "window_end": "09:00",
+                    "default_sleep_time": "12:00",
+                }
+            )
+
+        # Configure valid default sleep + wake while outside sleep time
+        self.now = datetime(2026, 12, 13, 1, 5, 0)
+        svc.update_policy(
+            {
+                "enabled": True,
+                "window_start": "01:00",
+                "window_end": "09:00",
+                "default_sleep_time": "02:30",
+                "default_wake_time": "08:00",
+            }
+        )
+        res1 = asyncio.run(svc.tick())
+        self.assertEqual(res1["action"], "window_activated")
+        self.assertEqual(len(self.window_entries), 1)
+        active = svc.store.get_active_plan()
+        self.assertIsNotNone(active)
+        self.assertEqual(active.source, "default_schedule")
+        self.assertEqual(active.sleep_at, "2026-12-13T02:30:00")
+
+        # Updating default_sleep_time replaces unexecuted default_schedule plan
+        svc.update_policy({"default_sleep_time": "03:00", "default_wake_time": ""})
+        asyncio.run(svc.ensure_default_schedule())
+        updated = svc.store.get_active_plan()
+        self.assertIsNotNone(updated)
+        self.assertEqual(updated.sleep_at, "2026-12-13T03:00:00")
+        self.assertIsNone(updated.effective_wake_at)
+
+        # Agent replacing default plan keeps user/agent override instead of re-seeding
+        rep = asyncio.run(svc.set_schedule("2026-12-13T03:30:00", "2026-12-13T08:30:00", source="wander"))
+        self.assertTrue(rep["ok"])
+        self.assertEqual(svc.store.get_active_plan().source, "wander")
+
+        # Declining window cancels active plan and does NOT re-seed in same window
+        asyncio.run(svc.decline_current_window(reason="stay_awake"))
+        self.assertIsNone(svc.store.get_active_plan())
+        seeded_again = asyncio.run(svc.ensure_default_schedule())
+        self.assertIsNone(seeded_again)
+
 
 if __name__ == "__main__":
     unittest.main()
