@@ -1529,6 +1529,12 @@ async def startup_event():
             print(f'MusicMonitor 启动失败: {e}')
     else:
         print('MusicMonitor 依赖不可用（非 Windows 或缺少 win32gui/psutil），跳过')
+    try:
+        from power_manager import start_power_manager
+        await start_power_manager()
+        print('自主电源托管服务已启动', flush=True)
+    except Exception as e:
+        print(f'自主电源托管服务启动失败: {e}', flush=True)
 
 async def _check_due_tasks():
     """检查到期定时任务并触发"""
@@ -1653,6 +1659,11 @@ async def shutdown_event():
         await _stop_with_timeout('环境监听主机处理器', get_ambient_listening_service().stop())
     except Exception:
         logger.debug('环境监听关闭跳过', exc_info=True)
+    try:
+        from power_manager import stop_power_manager
+        await _stop_with_timeout('自主电源托管服务', stop_power_manager(), timeout=5.0)
+    except Exception:
+        logger.debug('自主电源托管服务关闭跳过', exc_info=True)
     if wander_manager is not None:
         await _stop_with_timeout('思维漫想管理器', wander_manager.stop(), timeout=10.0)
         wander_manager = None
@@ -2033,6 +2044,9 @@ app.include_router(music_system_router)
 from silicon_perception.router import router as sentinel_router
 app.include_router(sentinel_router)
 print('刷手机模式路由已注册')
+from power_manager.router import router as power_manager_router
+app.include_router(power_manager_router)
+print('自主电源托管路由已注册')
 
 @app.post('/chat', response_model=ChatResponse)
 async def chat(request: Request, message: Optional[str]=Form(None), model: str=Form('deepseek'), use_memory: bool=Form(True), system_prompt: Optional[str]=Form(None), session_id: Optional[str]=Form(None), images: List[UploadFile]=File([]), image_model: str=Form('flash-vision')):

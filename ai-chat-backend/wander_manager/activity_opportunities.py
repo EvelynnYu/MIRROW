@@ -23,6 +23,13 @@ def facts(store):
         state = describe(service._service)
         result['工作坊'] = {key: state[key] for key in ('summary', 'ongoing_jobs_count', 'needs_k_count', 'displayable_files_count')}
         result['工作坊']['待决定'] = [{key: row[key] for key in ('job_id', 'title', 'state', 'waiting_for', 'pending_k_action')} for row in state['ongoing_jobs'] if row['pending_k_action']]
+    try:
+        from power_manager.bridge import power_opportunity_fact
+        power_fact = power_opportunity_fact()
+        if power_fact is not None:
+            result['电源托管'] = power_fact
+    except Exception:
+        pass
     return result
 
 def augment_runtime(text, store):

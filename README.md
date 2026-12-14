@@ -1,5 +1,7 @@
 # MIRROW · 本地单用户源码骨架
 
+2026-12-14 新增**自主电源托管与 Windows 定时唤醒联动**（`windows_power_mcp` + `ai-chat-backend/power_manager` + 漫想 `POWER_SCHEDULE` + 哨兵 4 类苏醒触发与记忆召回 + 前端「AI 的身体 → 电源托管」设置页）。独立的零私有依赖 MCP 包发布在 [Windows Power MCP v0.3.0](https://github.com/EvelynnYu/MIRROW/releases/tag/windows-power-mcp-v0.3.0)（亦随仓库根目录 `windows_power_mcp/` 提供），已内置配对的本地 Web 设置界面 `windows-power-mcp-ui`（或 `python -m windows_power_mcp --ui`），单独下载 MCP 包即可直接管理策略、默认作息、定时计划与历史记录。
+
 2026-12-04 整理了公开版的设备工具、聊天上下文和移动端入口。小衣柜作为独立 MCP 发布，可从[小衣柜发布页](https://github.com/EvelynnYu/MIRROW/releases/tag/wardrobe-mcp-v0.1.0)下载并接入。
 
 2026-11-30 更新了记忆库 Memory V3.1 与认知系统，包括日结事件盒、频次、跨日事件链、聊天召回和书页修订。[更新记录与启用方法](docs/RELEASE_20261130_MEMORY.md)。
@@ -32,6 +34,9 @@ MIRROW 面向各自部署的本地单用户：主聊天、上下文、记忆与�
 
 - 后端入口在 `ai-chat-backend/main.py`，依赖清单在该目录的 `requirements.txt`。先创建独立虚拟环境并安装依赖，再按自己的模型、设备和可选服务配置运行。当前没有完成干净环境安装、完整主入口启动或日结生命周期联调，不能把源码检查结果当成开箱即用保证。
 - Web 前端在 `ai-chat-frontend`。可执行 `npm ci --ignore-scripts`、`node --test tests/public-scope.test.mjs`、`npm run build`。桌面浏览器默认连接本机后端；手机端需要自行配置后端地址。参见该目录 `.env.example` 和 `README-public.md`。
+- 自主电源托管的称呼与 Windows 环境准备：
+  - **称呼自定义**：公开版代码已将硬编码个人称呼替换为配置项。部署者可在后端环境变量（或 `.env`）设置 `MIRROW_USER_NAME`（默认 `人类伙伴`）与 `MIRROW_AI_NAME`（默认 `AI`），在 `ai-chat-frontend/.env` 设置 `VITE_USER_NAME` 与 `VITE_AI_NAME`，启动/构建前按需替换为你和 AI 的名字即可。
+  - **Windows 硬件与电源检查清单**：需使用支持的睡眠/休眠模式（`powercfg /a` 确认 S3 或 S4），确保 `powercfg /waketimers` / `RTCWAKE` 已启用、关闭无人参与睡眠回睡（`UNATTENDSLEEP = 0`）以免提前醒来两分钟后被系统重新拉睡、关闭可能误唤醒机器的网卡魔术包或鼠标唤醒权限，并配置无锁屏/免密登录以便唤醒后服务与界面直接恢复（详见 `windows_power_mcp/README.md` 与 `windows_power_mcp` 发布页说明）。
 - Android 源码不附本机 SDK、签名、APK、模型权重或生成的 Capacitor 资源；需要部署者自行准备构建环境。两个 Android 辅助项目同样仅提供源码。
 - 设备命令需要部署者配置对应设备。感知数据、语音模型和历史记录由部署者在自己的环境中产生。
 - 共域公共监听器不会自动启动。其身份验证、限流和宿主访问仍须通过 `social_feed/host_ports.py` 与 `host_runtime.py` 接入；缺少接入时明确不可用，不以放行代替鉴权。

@@ -1,4 +1,4 @@
-export type SettingsTab = 'general' | 'api'  | 'interaction' | 'permission' | 'truncation' | 'user-status' | 'commerce' | 'rift';
+export type SettingsTab = 'general' | 'api'  | 'interaction' | 'permission' | 'power' | 'truncation' | 'user-status' | 'commerce' | 'rift';
 
 const groups:{label:string;items:{key:SettingsTab;title:string;hint:string;icon:string}[]}[] = [
   {label:'日常',items:[
@@ -9,6 +9,7 @@ const groups:{label:string;items:{key:SettingsTab;title:string;hint:string;icon:
     {key:'api',title:'API 配置',hint:'中转站、任务顺位与主大脑',icon:'↗'},
     {key:'interaction',title:'主动性与感知',hint:'漫想、刷手机与环境感知',icon:'✦'},
     {key:'permission',title:'设备能力',hint:'手机、辅助服务与执行权限',icon:'⌘'},
+    {key:'power',title:'电源托管',hint:'自主睡眠、定时唤醒与作息记录',icon:'⚡'},
   ]},
   {label:'连续性',items:[
     {key:'truncation',title:'上下文边界',hint:'记忆、工具与生成长度',icon:'◫'},

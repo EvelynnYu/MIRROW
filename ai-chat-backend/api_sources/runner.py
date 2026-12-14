@@ -27,6 +27,12 @@ def envelope_error(route: str, value: dict) -> str | None:
     elif route == "wander_node_review":
         if not any(key in value for key in ("continue_activity", "reflection")):
             return "invalid_review_envelope"
+    elif route == "wander_power_schedule":
+        action = str(value.get("action") or "").strip().lower()
+        if action not in {"schedule", "cancel", "decline", "keep"}:
+            return "invalid_power_schedule_envelope"
+        if action == "schedule" and not (isinstance(value.get("sleep_at"), str) and value["sleep_at"].strip()):
+            return "invalid_power_schedule_envelope"
     elif route == "wander_settlement":
         if not isinstance(value.get("summary"), str) or not value["summary"].strip():
             return "invalid_settlement_envelope"

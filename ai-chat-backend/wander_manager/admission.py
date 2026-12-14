@@ -86,6 +86,10 @@ def _capability_available(event_type: EventType, availability_checks: dict) -> b
         # Native browser work needs the dedicated phone to be actually online.
         if not xhs_device_ready():
             return False
+    elif event_type == EventType.POWER_SCHEDULE:
+        from power_manager.bridge import is_wander_power_option_available
+        if not is_wander_power_option_available():
+            return False
     return True
 
 

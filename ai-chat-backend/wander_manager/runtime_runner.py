@@ -119,6 +119,7 @@ class WanderRuntimeRunner:
         self._claimed_scheduler_wake: Optional[dict[str, Any]] = None
         self._suppress_next_schedule = False
         self._interrupt_epoch = 0
+        self._pending_power_window_key: Optional[str] = None
         # Recovery is a process-start boundary, not a generic "ensure tables"
         # operation.  Foreground chat tools may call initialize() while the
         # background planner is legitimately awaiting its model response; a
@@ -241,6 +242,73 @@ class WanderRuntimeRunner:
             self.wake()
             return {"run_id": run.run_id, "activity_id": self.store.list_activities(run.run_id)[0]["activity_id"],
                     "invitation_message_id": invitation["invitation_message_id"]}
+
+    def _create_power_schedule_run_unlocked(self, *, session_id: str, window_key: str) -> tuple[str, str]:
+        run = WanderRun(
+            session_id=session_id,
+            trigger_reason="power_window_enter",
+            inclination_text="进入电脑电源托管时间段，规划今晚休息与唤醒安排",
+            context_snapshot={"power_window_key": window_key},
+        )
+        plan = PlanDecision(
+            activities=(
+                ActivitySpec(
+                    EventType.POWER_SCHEDULE,
+                    GoalMode.SINGLE,
+                    1,
+                    reason="进入电源托管时间段，决定电脑睡眠时间与起床时间",
+                    completion="fixed",
+                ),
+            ),
+            horizon_min=10,
+            horizon_mode="deadline",
+            autonomous_goals=False,
+            raw_plan={"source": "power_window_enter", "window_key": window_key},
+        )
+        self.controller.apply_plan(run, plan)
+        activity_id = self.store.list_activities(run.run_id)[0]["activity_id"]
+        self.wake()
+        return run.run_id, activity_id
+
+    async def request_power_schedule_activation(self, window_key: str) -> dict[str, Any]:
+        """Activate POWER_SCHEDULE now if idle/in interval, or queue until current activity settles."""
+        self.initialize()
+        if self._tick_lock.locked():
+            active = self.store.get_active_run()
+            if active is not None:
+                activities = self.store.list_activities(active["run_id"])
+                if any(item.get("activity_type") == EventType.POWER_SCHEDULE.value for item in activities):
+                    return {"status": "already_active", "run_id": active["run_id"], "window_key": window_key}
+                self._pending_power_window_key = window_key
+                return {
+                    "status": "queued_after_active_activity",
+                    "active_run_id": active["run_id"],
+                    "window_key": window_key,
+                }
+        async with self._tick_lock:
+            bundle = await self.context_provider()
+            session_id = bundle.plan.session_id or "main"
+            active = self.store.get_active_run(session_id=session_id)
+            if active is not None:
+                activities = self.store.list_activities(active["run_id"])
+                if any(item.get("activity_type") == EventType.POWER_SCHEDULE.value for item in activities):
+                    return {"status": "already_active", "run_id": active["run_id"], "window_key": window_key}
+                self._pending_power_window_key = window_key
+                return {
+                    "status": "queued_after_active_activity",
+                    "active_run_id": active["run_id"],
+                    "window_key": window_key,
+                }
+            run_id, activity_id = self._create_power_schedule_run_unlocked(
+                session_id=session_id,
+                window_key=window_key,
+            )
+            return {
+                "status": "activated_now",
+                "run_id": run_id,
+                "activity_id": activity_id,
+                "window_key": window_key,
+            }
 
     async def settle_interrupt(self, activity_id: str) -> Optional[dict]:
         """Finish one already-requested user interruption without starting a new run.
@@ -1209,6 +1277,25 @@ class WanderRuntimeRunner:
         activity = self.store.get_activity(activity_id)
         if activity and self.on_activity_settled:
             self.on_activity_settled(EventType(activity["activity_type"]))
+        if (
+            self._pending_power_window_key
+            and not has_later_activity
+            and not chat_tool_run
+            and reason not in (SettlementReason.USER_INTERRUPT, SettlementReason.GAME_STOP)
+            and activity
+            and activity.get("activity_type") != EventType.POWER_SCHEDULE.value
+            and session_id
+            and self.store.get_active_run(session_id=session_id) is None
+        ):
+            pending_key = self._pending_power_window_key
+            self._pending_power_window_key = None
+            try:
+                from power_manager.bridge import is_wander_power_option_available
+
+                if is_wander_power_option_available():
+                    self._create_power_schedule_run_unlocked(session_id=session_id, window_key=pending_key)
+            except Exception:
+                logger.debug("Pending power schedule activation skipped", exc_info=True)
         if result.action == RuntimeActionType.WAIT:
             self.wake()
 

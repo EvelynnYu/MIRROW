@@ -20,6 +20,10 @@ _HISTORY_TRIGGER_LABELS = {
     "hr_surge": "心率变化",
     "hr_drop": "心率变化",
     "hr_sustained_high": "心率变化",
+    "pc_power_woke_scheduled": "电脑按点自动醒来",
+    "pc_power_woke_alarm": "闹钟提前叫醒电脑",
+    "pc_power_woke_early": "电脑被提前开机",
+    "pc_power_woke_manual": "电脑被手动开机",
 }
 
 

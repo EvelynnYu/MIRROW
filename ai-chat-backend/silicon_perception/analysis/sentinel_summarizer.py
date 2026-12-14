@@ -86,6 +86,7 @@ class SentinelPushDecision:
     history_evidence: List[Dict[str, Any]] = field(default_factory=list)
     verified_history_evidence: List[Dict[str, Any]] = field(default_factory=list)
     history_evidence_errors: List[str] = field(default_factory=list)
+    power_schedule_action: Optional[Dict[str, Any]] = None
 
     def to_dict(self) -> Dict[str, Any]:
         return asdict(self)
@@ -128,11 +129,14 @@ def _parse_decision(raw: str) -> Optional[SentinelPushDecision]:
         return None
     if should_push and not motivation:
         motivation = "你在意这个刚发生的变化。"
+    raw_power_action = data.get("power_schedule_action")
+    power_action = dict(raw_power_action) if isinstance(raw_power_action, dict) else None
     return SentinelPushDecision(
         observation=observation,
         should_push=should_push,
         push_motivation=motivation,
         history_evidence=data.get('history_evidence', []),
+        power_schedule_action=power_action,
     )
 
 
@@ -163,6 +167,7 @@ class SentinelSummarizer:
         affect_resonance: str = "",
         recent_conversation: str = "",
         conversation_evidence: Optional[Dict[str, Any]] = None,
+        power_wake_context: str = "",
     ):
         """每 tick 调用。用 Flash 生成摘要，更新缓存。"""
         source_freshness = source_freshness or {}
@@ -365,6 +370,10 @@ class SentinelSummarizer:
             "hr_surge": "人类伙伴心率骤升",
             "hr_drop": "人类伙伴心率骤降",
             "hr_sustained_high": "人类伙伴心率持续偏高",
+            "pc_power_woke_scheduled": "电脑已按 AI 设定的起床时间自动唤醒",
+            "pc_power_woke_alarm": "因已设置的闹钟/提醒即将触发，电脑提前唤醒",
+            "pc_power_woke_early": "人类伙伴在 AI 设定的起床时间之前提前开机/唤醒了电脑",
+            "pc_power_woke_manual": "AI 未设置起床时间，人类伙伴手动把电脑开机/唤醒",
         }
         # behavior_state_change 带前后态编码（trigger_detector: prev->cur），渲染"从X转到Y"
         _CAT_CN = {
@@ -407,6 +416,8 @@ class SentinelSummarizer:
             context_parts.append(f"前台: {foreground_app}")
         if schedule_text:
             context_parts.append(schedule_text)
+        if power_wake_context:
+            context_parts.append(str(power_wake_context).strip())
         context_line = "。".join(context_parts) + "。" if context_parts else ""
 
         # 状态时间线

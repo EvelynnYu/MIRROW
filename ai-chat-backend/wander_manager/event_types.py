@@ -24,6 +24,7 @@ class EventType(Enum):
     BROWSE_BOOKMARKS = 'browse_bookmarks'
     LISTEN_MUSIC = 'listen_music'
     PLAY_GAME = 'play_game'
+    POWER_SCHEDULE = 'power_schedule'
 
 @dataclass
 class WanderEvent:

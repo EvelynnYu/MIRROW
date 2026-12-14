@@ -43,6 +43,9 @@ def normalize_sentinel_decision(decision_input: Any) -> Dict[str, Any]:
                 or []
             ),
             'verified_history_evidence': list(decision_input.get('verified_history_evidence') or []),
+            'power_wake_context': str(decision_input.get('power_wake_context') or '').strip(),
+            'power_wake_memory_query': str(decision_input.get('power_wake_memory_query') or '').strip(),
+            'power_schedule_receipt': str(decision_input.get('power_schedule_receipt') or '').strip(),
         }
     return {
         "observation": str(decision_input or "").strip(),
@@ -51,6 +54,9 @@ def normalize_sentinel_decision(decision_input: Any) -> Dict[str, Any]:
         "user_context": "",
         "fact_contract": None,
         "grounding_rejections": [],
+        "power_wake_context": "",
+        "power_wake_memory_query": "",
+        "power_schedule_receipt": "",
     }
 
 
@@ -81,6 +87,10 @@ async def generate_sentinel_push(
             motivation = natural_care_motivation(should_push=should_push)
     fact_context_text = contract.to_context_text()
     frozen_state = contract.redact_untrusted_location_context(decision["user_context"])
+    power_wake_context = decision.get("power_wake_context", "")
+    power_wake_memory_query = decision.get("power_wake_memory_query", "")
+    power_schedule_receipt = decision.get("power_schedule_receipt", "")
+    context_query = power_wake_memory_query or summary
     built = None
     try:
         from context_builder import ContextBuilder
@@ -98,11 +108,38 @@ async def generate_sentinel_push(
             sentinel_push_motivation=motivation,
             sentinel_history_evidence=decision.get('verified_history_evidence', []),
             push_current_state_text=frozen_state,
-            context_query=summary,
+            context_query=context_query,
             session_id=session_id,
         )
         from context_builder.assembly import assemble_context_result
         messages = assemble_context_result(built)
+        if power_wake_memory_query:
+            try:
+                import asyncio as _asyncio
+                from datetime import date as _date
+                from memory_v2.context_shadow import memory_v2_context_mode, recall_context_from_environment
+                from time_utils import now_date
+
+                if memory_v2_context_mode() == "enabled":
+                    obs, recalled_text = await _asyncio.to_thread(
+                        recall_context_from_environment,
+                        power_wake_memory_query,
+                        reference_date=_date.fromisoformat(now_date()),
+                        current_message_id="",
+                        session_id=session_id,
+                    )
+                    if obs.get("status") == "recalled" and recalled_text and recalled_text.strip():
+                        messages.append({
+                            "role": "system",
+                            "content": f"[与本次电源苏醒相关的历史记忆]\n{recalled_text.strip()}",
+                        })
+            except Exception:
+                logger.debug("Power wake memory recall skipped", exc_info=True)
+        if power_wake_context:
+            extra_block = power_wake_context
+            if power_schedule_receipt:
+                extra_block += f"\n[本次睡眠计划更新结果]\n{power_schedule_receipt}"
+            messages.append({"role": "system", "content": extra_block})
         if fact_context_text:
             # This is an objective late-bound observation block, separate from
             # Context Builder ingredients and from the output guard contract.

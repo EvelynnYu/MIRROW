@@ -466,6 +466,7 @@ class RuntimeShareAdapter:
             EventType.LISTEN_MUSIC: "💭 自己听歌",
             EventType.PLAY_GAME: "🎮 玩游戏",
             EventType.SLEEP: "💭 休息",
+            EventType.POWER_SCHEDULE: "⚡ 电源托管计划",
             EventType.USER_TRACKING: "💭 查岗",
         }
         strategy = strategy_for(event_type)

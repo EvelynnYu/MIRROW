@@ -91,6 +91,7 @@ class SiliconSentinel:
         self._tick_count = 0
         self._tick_lock = asyncio.Lock()  # 防并发：_monitor_loop 与 /refresh 互斥
         self._deferred_push: Dict[str, dict] = {}  # trigger_key → {clean_text, triggers, created_at}
+        self._pending_power_wake: Optional[dict] = None
         self._current_pc_exe: Optional[str] = None     # 当前 PC session app
         self._current_phone_pkg: Optional[str] = None   # 当前手机 session app
         self._pc_session_start: Optional[str] = None
@@ -405,6 +406,31 @@ class SiliconSentinel:
         except (TypeError, ValueError):
             return False
 
+    def record_power_sleep_gap(self, *, slept_at: str = "", woke_at: str = "") -> None:
+        """Reset stale pre-sleep snapshot deltas so S3/S4 gaps never cause false L1/L3 triggers."""
+        self._deferred_push.clear()
+        if self._current_pc_exe and self._pc_session_start and slept_at:
+            try:
+                self._store.insert_app_session(
+                    self._pc_session_start, slept_at, self._current_pc_exe, 'pc', None
+                )
+            except Exception:
+                pass
+            self._current_pc_exe = None
+            self._pc_session_start = None
+        if getattr(self, "_trigger_detector", None):
+            self._trigger_detector._last = None
+            self._trigger_detector._pending_behavior_category = None
+            self._trigger_detector._pending_behavior_since = None
+            self._trigger_detector._pending_user_status = None
+            self._trigger_detector._pending_user_status_since = None
+            self._trigger_detector._last_flash_time = time.monotonic()
+
+    async def enqueue_power_wake(self, payload: dict) -> None:
+        """Queue a power wake event and evaluate immediately inside the sentinel tick."""
+        self._pending_power_wake = dict(payload)
+        await self._tick(force=True)
+
     @routing_scope
     async def _tick_inner(self, force: bool = False):
         """_tick 的实际逻辑（由 _tick_lock 保护）"""
@@ -561,9 +587,14 @@ class SiliconSentinel:
                 logger.debug(f"Sentinel: 作息学习异常: {e}")
 
         # 8. Flash 触发器（L1 快照对比 + L3 保底）
+        power_wake = self._pending_power_wake
+        self._pending_power_wake = None
         if self._summarizer and self._trigger_detector:
             hr_stats = self._store.get_hr_stats_recent(minutes=5) if self._store else {}
             triggers = self._trigger_detector.evaluate(snapshot, hr_stats)
+            if power_wake and power_wake.get("trigger_id"):
+                wake_tid = str(power_wake["trigger_id"])
+                triggers = [wake_tid, *[t for t in triggers if t != wake_tid]]
             # 状态回写是 WiFi 回家的派生结果；同一 tick 只保留物理变化作为注意焦点，
             # 避免“回家”被泛化的长时间沉默信号淹没。
             if "wifi_home_arrival" in triggers and "status_change_silent" in triggers:
@@ -609,6 +640,8 @@ class SiliconSentinel:
                     except Exception as exc:
                         logger.debug("Sentinel: recent conversation unavailable: %s", type(exc).__name__)
 
+                    power_wake_context = str(power_wake.get("power_wake_context") or "") if power_wake else ""
+                    power_wake_query = str(power_wake.get("power_wake_memory_query") or "") if power_wake else ""
                     await self._summarizer.update(snapshot, events_today, trends, snapshot.last_message_seconds,
                                                    triggers=triggers, source_freshness=source_freshness,
                                                    current_time=current_time, status_timeline=status_timeline,
@@ -617,9 +650,23 @@ class SiliconSentinel:
                                                    affect_self=affect_self,
                                                    affect_resonance=affect_resonance,
                                                    recent_conversation=recent_conversation,
-                                                   conversation_evidence=conversation_evidence)
+                                                   conversation_evidence=conversation_evidence,
+                                                   power_wake_context=power_wake_context)
                     # [PUSH] 标记：Flash 判断该主动说话 → 活跃门控 → Pro 生成 → 推送
                     decision = self._summarizer.get_decision()
+                    power_schedule_receipt = ""
+                    if power_wake and getattr(decision, "power_schedule_action", None):
+                        try:
+                            from power_manager.sentinel_integration import apply_sentinel_schedule_action
+                            act_res = await apply_sentinel_schedule_action(decision.power_schedule_action)
+                            if act_res is not None:
+                                power_schedule_receipt = (
+                                    f"已执行电源计划调整：{act_res}"
+                                    if act_res.get("ok")
+                                    else f"电源计划未变更：{act_res.get('message') or act_res.get('error')}"
+                                )
+                        except Exception as exc:
+                            power_schedule_receipt = f"电源计划调整异常：{type(exc).__name__}"
                     summary = decision.observation or self._summarizer.get_summary()
                     # 记录 Flash 决策。推送成功由 flash_push/pattern 记录——此处仅记录未推送的（被门控/冷却/Flash判否）。
                     # pattern 优先，不重复写 info。（人类伙伴：sentinel_events 同一次评估不应有 info+pattern 两条）
@@ -660,6 +707,11 @@ class SiliconSentinel:
                         # same facts, otherwise a delayed push can resurrect an
                         # old location or step count.
                         decision_payload["fact_contract"] = self._summarizer.get_fact_contract().to_dict()
+                        if power_wake_context:
+                            decision_payload["power_wake_context"] = power_wake_context
+                            decision_payload["power_wake_memory_query"] = power_wake_query
+                            if power_schedule_receipt:
+                                decision_payload["power_schedule_receipt"] = power_schedule_receipt
                         if self._should_suppress_push(snapshot) and clean:
                             # 正在对话 → 延迟推送。2min 后若仍未回复 → 补推；若回复了 → 入上下文
                             from .analysis.location_episode import deferred_key

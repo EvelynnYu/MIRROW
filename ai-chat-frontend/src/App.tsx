@@ -64,6 +64,7 @@ import ApiSettingsTab from './components/ApiSettingsTab';
 
 import SettingsInteractionTab from './components/SettingsInteractionTab';
 import SettingsPermissionTab from './components/SettingsPermissionTab';
+import PowerManagementSettings from './components/PowerManagementSettings';
 import ChatInput from './components/ChatInput';
 import { useLoungeStatus } from './hooks/useLoungeFocus';
 
@@ -3451,6 +3452,8 @@ function App() {
                 setA11yStatus={setA11yStatus}
               />
             )}
+
+            {settingsTab === 'power' && <PowerManagementSettings />}
 
             {settingsTab === 'truncation' && (
               <TruncationSettings />

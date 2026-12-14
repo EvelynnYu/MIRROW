@@ -150,6 +150,10 @@ class NodeExecutionAdapter:
                 from .game_experience import game_step_summary
                 result = NodeExecutionResult(NodeExecutionStatus.SUCCEEDED, completion_signal='game_complete' if receipt.get('game_complete') else 'game_step_complete', summary=game_step_summary(receipt), payload=receipt, side_effect_refs={'cedartoy_game': receipt['game'], 'slot': receipt['slot'], 'playthrough_key': receipt['playthrough_key']}, retry_safe=False, audit_model='cedartoy_verified_action', audit_input={'event_type': event_type.value, 'game': receipt['game'], 'slot': receipt['slot'], 'action': receipt['action']}, audit_raw_output={'game_complete': receipt.get('game_complete'), 'playthrough_key': receipt['playthrough_key']})
                 return self._finish(run, activity, node, result)
+            if event_type == EventType.POWER_SCHEDULE:
+                from power_manager.wander_integration import execute_power_schedule_node
+                result = await execute_power_schedule_node(activity, decision_context)
+                return self._finish(run, activity, node, result)
             handler = self.handler_factory.get_handler(event_type)
             result = await self._execute_supported(event_type, handler, seen, activity_id=activity['activity_id'], node_id=node.node_id, decision_context=decision_context)
         except CedarToyRejectedAction as exc:

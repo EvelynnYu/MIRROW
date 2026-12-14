@@ -45,6 +45,7 @@ EVENT_CATALOG: dict[EventType, EventStrategy] = {
     EventType.KEYWORD_EXPANSION: EventStrategy(EventType.KEYWORD_EXPANSION, "随笔", (GoalMode.OPEN_ENDED,), GoalMode.OPEN_ENDED, None, node_unit="篇随笔", experience="自由写下心得、感想、短篇小说或幻想，写完也可以配图。作品按日期存入机生活媒体书册，书柜 essays 可重读；故事情节不是现实经历。"),
     EventType.SELF_REFLECTION: EventStrategy(EventType.SELF_REFLECTION, "自省", (GoalMode.SINGLE,), GoalMode.SINGLE, 1, 1, 1, "次自省", experience="结合人格、认识与真实经历回看自身，可读身体说明并操作许愿板；自省本身不直接改写自我书。"),
     EventType.USER_TRACKING: EventStrategy(EventType.USER_TRACKING, "用户追踪", (GoalMode.SINGLE,), GoalMode.SINGLE, 1, 1, 1, "次感知", experience="按此刻想了解的问题选择已接入感官：摄像头环境、手机活动、电脑屏幕或手环；取得、分析与失败分别有回执。"),
+    EventType.POWER_SCHEDULE: EventStrategy(EventType.POWER_SCHEDULE, "电源托管计划", (GoalMode.SINGLE,), GoalMode.SINGLE, 1, 1, 1, "次规划", experience="在开启且处于托管时段内，结合当前时间、日程闹钟与近期作息，自主决定今晚电脑睡眠/休眠时间与可选自动起床时间。"),
 }
 
 if set(EVENT_CATALOG) != set(EventType):  # import-time programmer error, never a DB side effect
