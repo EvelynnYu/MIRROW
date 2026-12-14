@@ -15,7 +15,45 @@ py -3.11 -m venv .venv
 (Resolve-Path .\.venv\Scripts\python.exe).Path
 ```
 
-也可以下载 Release 中的 wheel，在 wheel 所在目录创建虚拟环境，将安装命令改成 `.\.venv\Scripts\python.exe -m pip install .\windows_power_mcp-0.2.0-py3-none-any.whl`。测试文件随源码提供。使用其他 Python 版本时按实际版本调整 `py` 参数。
+也可以下载 Release 中的 wheel，在 wheel 所在目录创建虚拟环境，将安装命令改成 `.\.venv\Scripts\python.exe -m pip install .\windows_power_mcp-0.3.0-py3-none-any.whl`。测试文件随源码提供。使用其他 Python 版本时按实际版本调整 `py` 参数。
+
+## 配套本地设置面板（v0.3.0 新增）
+
+安装包内已自带零额外依赖的本地网页设置面板，与 MCP 共用同一个 SQLite 数据库（仅监听本机 `127.0.0.1`，不对外暴露）：
+
+```powershell
+# 启动后自动打开 http://127.0.0.1:8765
+$env:WINDOWS_POWER_MCP_DB = "C:\path\to\data\power_management.db"
+.\.venv\Scripts\windows-power-mcp-ui.exe
+
+# 或通过模块入口启动，自定义端口 / 不自动弹浏览器：
+.\.venv\Scripts\python.exe -m windows_power_mcp --ui --port 8765 --no-browser
+```
+
+可以在网页里开关托管、配置托管时段与每日默认作息、手动登记/取消单次睡眠计划、查看醒来历史与本机只读电源体检（包含 `UNATTENDSLEEP` 与可唤醒设备警告）。如需同步在 MCP 后台自动执行定时入睡，请让 MCP 客户端（或常驻进程）与同一 `WINDOWS_POWER_MCP_DB` 配合运行。
+
+## Windows 实机推荐电源配置（可选，按需在管理员 PowerShell 运行）
+
+若希望自动唤醒后真正无感直达桌面、不被误唤醒打断或被系统悄悄睡回去，可按需运行：
+
+```powershell
+# 1. 关闭「无人参与系统睡眠超时」（默认 120s，否则定时唤醒后 2 分钟无输入会被系统强行睡回）
+powercfg /setacvalueindex SCHEME_CURRENT SUB_SLEEP 7bc4a2f9-d8fc-4469-b07b-33eb785aaca0 0
+powercfg /setdcvalueindex SCHEME_CURRENT SUB_SLEEP 7bc4a2f9-d8fc-4469-b07b-33eb785aaca0 0
+
+# 2. 关闭混合睡眠（纯 S3 睡眠对 SSD 零写入；注意若中途意外断电会丢失未保存桌面文档）
+powercfg /setacvalueindex SCHEME_CURRENT SUB_SLEEP HYBRIDSLEEP 0
+powercfg /setdcvalueindex SCHEME_CURRENT SUB_SLEEP HYBRIDSLEEP 0
+
+# 3. 唤醒后免重新输密码 / 跳过锁屏上滑动画（个人本地桌面按需开启）
+powercfg /setacvalueindex SCHEME_CURRENT SUB_NONE CONSOLELOCK 0
+powercfg /setactive SCHEME_CURRENT
+# 注册表跳过锁屏上滑：HKLM:\SOFTWARE\Policies\Microsoft\Windows\Personalization\NoLockScreen = 1 (REG_DWORD)
+
+# 4. 禁止鼠标移动或有线网卡探测包半夜误唤醒（设备名以 powercfg /devicequery wake_armed 为准）
+# powercfg /devicedisablewake "HID-compliant mouse"
+# powercfg /devicedisablewake "Realtek Gaming GbE Family Controller"
+```
 
 ## 连接本地 MCP 客户端
 
@@ -40,6 +78,8 @@ py -3.11 -m venv .venv
 先调用 `get_power_status` 检查 `policy.enabled`，再调用 `inspect_windows_power_readiness` 查看本机电源能力。请同时用 `powercfg /a` 和 Windows 电源选项核对睡眠状态及允许唤醒定时器的设置。系统语言、电池策略、固件、任务计划权限和硬件都会影响检测结果与实际唤醒。首次验证请另备闹钟。
 
 ## v0.2.0 · 每日默认作息
+
+*（v0.3.0 在此基础上新增了 `windows-power-mcp-ui` / `--ui` 配套本地网页设置面板与 Windows 实机避坑指南，数据库完全兼容。）*
 
 原有数据库可直接沿用。升级后保持原有托管状态，新增的两个时间字段默认留空。更新前请先停止旧进程，在同一虚拟环境安装新版，再用原数据库路径启动。
 

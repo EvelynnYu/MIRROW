@@ -4,7 +4,7 @@ build-backend = "setuptools.build_meta"
 
 [project]
 name = "windows-power-mcp"
-version = "0.2.0"
+version = "0.3.0"
 description = "Autonomous Windows sleep/hibernate scheduling, dynamic WakeToRun timer, alarm lead wake, and resume attribution MCP server."
 readme = "README.md"
 requires-python = ">=3.11"
@@ -17,6 +17,7 @@ dependencies = [
 
 [project.scripts]
 windows-power-mcp = "windows_power_mcp.__main__:main"
+windows-power-mcp-ui = "windows_power_mcp.web_ui:main"
 
 [tool.setuptools]
 packages = ["windows_power_mcp"]
