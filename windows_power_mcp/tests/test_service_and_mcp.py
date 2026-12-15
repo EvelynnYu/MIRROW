@@ -359,6 +359,39 @@ class ServiceAndMcpTests(unittest.TestCase):
         seeded_again = asyncio.run(svc.ensure_default_schedule())
         self.assertIsNone(seeded_again)
 
+    def test_expired_max_defer_preserves_last_reason_and_does_not_retrigger_window(self):
+        svc = self._service()
+        svc.update_policy({"enabled": True, "window_start": "01:00", "window_end": "09:00", "max_defer_minutes": 45})
+        self.assertEqual(asyncio.run(svc.tick())["action"], "window_activated")
+        self.assertEqual(len(self.window_entries), 1)
+
+        sched = asyncio.run(svc.set_schedule("01:15", "07:30", source="wander"))
+        self.assertTrue(sched["ok"])
+        plan_id = sched["plan"]["plan_id"]
+
+        self.safety = SafetyCheckResult(allowed=False, reason="active_background_tasks:memory_encode", retry_after_seconds=60)
+        self.now = datetime(2026, 12, 13, 1, 16, 0)
+        res_def = asyncio.run(svc.tick())
+        self.assertEqual(res_def["action"], "deferred")
+        self.assertEqual(res_def["reason"], "active_background_tasks:memory_encode")
+
+        self.now = datetime(2026, 12, 13, 2, 10, 0)
+        res_exp = asyncio.run(svc.tick())
+        self.assertEqual(res_exp["action"], "plan_expired")
+
+        # Next tick remains idle inside same window and never re-triggers on_enter_window
+        res_idle = asyncio.run(svc.tick())
+        self.assertEqual(res_idle["action"], "idle")
+        self.assertEqual(len(self.window_entries), 1)
+
+        conn = svc.store._connect()
+        try:
+            row = conn.execute("SELECT status, defer_reason FROM power_plans WHERE plan_id = ?", (plan_id,)).fetchone()
+        finally:
+            conn.close()
+        self.assertEqual(row["status"], PlanStatus.CANCELLED.value)
+        self.assertEqual(row["defer_reason"], "expired_max_defer:active_background_tasks:memory_encode")
+
 
 if __name__ == "__main__":
     unittest.main()

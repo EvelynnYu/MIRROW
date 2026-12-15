@@ -460,8 +460,13 @@ class PowerManagementService:
                         pass
 
                 if (now - sleep_dt) > timedelta(minutes=policy.max_defer_minutes):
+                    prev_reason = str(active_plan.defer_reason or "").strip()
                     active_plan.status = PlanStatus.CANCELLED.value
-                    active_plan.defer_reason = "expired_max_defer"
+                    active_plan.defer_reason = (
+                        f"expired_max_defer:{prev_reason}"
+                        if prev_reason and not prev_reason.startswith("expired_max_defer")
+                        else (prev_reason or "expired_max_defer")
+                    )
                     active_plan.updated_at = now.isoformat(timespec="seconds")
                     self.store.save_plan(active_plan)
                     return {"action": "plan_expired", "plan_id": active_plan.plan_id}

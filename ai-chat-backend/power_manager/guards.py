@@ -11,6 +11,17 @@ from windows_power_mcp.models import PowerPolicy, SafetyCheckResult
 
 logger = logging.getLogger(__name__)
 
+_TERMINAL_TASK_STATUSES = frozenset({
+    "completed",
+    "error",
+    "failed",
+    "cancelled",
+    "canceled",
+    "cached",
+    "skipped",
+    "done",
+})
+
 
 def current_input_idle_seconds() -> Optional[float]:
     """Read local physical, remote HID, and system-level idle seconds."""
@@ -73,8 +84,19 @@ def _has_active_chat_or_background_jobs() -> Optional[str]:
         from shared_state import get_pending_tasks
 
         pending = get_pending_tasks() or {}
-        if pending:
-            labels = [str(v.get("label") or k) for k, v in list(pending.items())[:3]]
+        active_items = [
+            (k, v)
+            for k, v in pending.items()
+            if not (
+                isinstance(v, dict)
+                and str(v.get("status") or "").strip().lower() in _TERMINAL_TASK_STATUSES
+            )
+        ]
+        if active_items:
+            labels = [
+                str(v.get("label") or k) if isinstance(v, dict) else str(k)
+                for k, v in active_items[:3]
+            ]
             return f"active_background_tasks:{','.join(labels)}"
     except Exception:
         pass
@@ -100,7 +122,20 @@ def _has_active_chat_or_background_jobs() -> Optional[str]:
         if runner is not None:
             active = runner.store.get_active_run()
             if active is not None:
-                return f"active_wander_run:{active.get('run_id', '')}"
+                run_id = str(active.get("run_id") or "")
+                activities = runner.store.list_activities(run_id)
+                non_terminal = [
+                    a
+                    for a in activities
+                    if str(a.get("state") or "") not in {"completed", "aborted", "interrupted"}
+                ]
+                if non_terminal and all(
+                    str(a.get("activity_type") or "") == "sleep"
+                    for a in non_terminal
+                ):
+                    pass
+                else:
+                    return f"active_wander_run:{run_id}"
     except Exception:
         pass
 

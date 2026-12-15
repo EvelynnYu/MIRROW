@@ -587,6 +587,74 @@ class PowerManagerIntegrationTests(unittest.TestCase):
             self.assertIsNone(clr.json()["policy"]["default_sleep_time"])
             self.assertIsNone(self.power_svc.store.get_active_plan())
 
+    def test_sleep_safety_ignores_terminal_background_tasks_and_allows_wander_sleep(self):
+        from power_manager.guards import check_sleep_safety
+        from windows_power_mcp.models import PowerPolicy
+
+        policy = PowerPolicy(safety_idle_seconds=180)
+        terminal_tasks = {
+            "unified_analysis": {"status": "completed", "label": "日整理"},
+            "diary_backfill": {"status": "error", "label": "补全"},
+            "cached_brief": {"status": "cached", "label": "简版"},
+        }
+        with (
+            patch("power_manager.guards.current_input_idle_seconds", return_value=600.0),
+            patch("shared_state.get_pending_tasks", return_value=terminal_tasks),
+            patch("shared_state.get_last_private_chat_time", return_value=None),
+            patch("shared_state.get_wander_manager", return_value=None),
+        ):
+            self.assertTrue(check_sleep_safety(policy).allowed)
+
+        running_tasks = {
+            **terminal_tasks,
+            "memory_v2_online_ingest": {"status": "running", "label": "记忆编码"},
+        }
+        with (
+            patch("power_manager.guards.current_input_idle_seconds", return_value=600.0),
+            patch("shared_state.get_pending_tasks", return_value=running_tasks),
+            patch("shared_state.get_last_private_chat_time", return_value=None),
+            patch("shared_state.get_wander_manager", return_value=None),
+        ):
+            res_busy = check_sleep_safety(policy)
+            self.assertFalse(res_busy.allowed)
+            self.assertIn("active_background_tasks:记忆编码", res_busy.reason)
+
+        from wander_manager.plan_decision_adapter import ActivitySpec, PlanDecision
+        from wander_manager.runtime_models import GoalMode, WanderRun
+
+        sleep_run = WanderRun(session_id="main")
+        self.controller.apply_plan(
+            sleep_run,
+            PlanDecision((ActivitySpec(EventType.SLEEP, GoalMode.DURATION, 120),), 120, {}, "deadline"),
+        )
+        fake_wm = SimpleNamespace(_wander_creator=SimpleNamespace(_runtime_runner=SimpleNamespace(store=self.runtime_store)))
+        with (
+            patch("power_manager.guards.current_input_idle_seconds", return_value=600.0),
+            patch("shared_state.get_pending_tasks", return_value=terminal_tasks),
+            patch("shared_state.get_last_private_chat_time", return_value=None),
+            patch("shared_state.get_wander_manager", return_value=fake_wm),
+        ):
+            self.assertTrue(check_sleep_safety(policy).allowed)
+
+        kw_store = WanderRuntimeStore(Path(self.tmp.name) / "runtime_kw.db")
+        kw_store.initialize()
+        kw_controller = WanderRuntimeController(kw_store, clock=lambda: self.now, max_open_nodes=2)
+        kw_run = WanderRun(session_id="main")
+        kw_controller.apply_plan(
+            kw_run,
+            PlanDecision((ActivitySpec(EventType.KEYWORD_EXPANSION, GoalMode.OPEN_ENDED, None),), 15, {}, "estimate"),
+        )
+        fake_wm_kw = SimpleNamespace(_wander_creator=SimpleNamespace(_runtime_runner=SimpleNamespace(store=kw_store)))
+        with (
+            patch("power_manager.guards.current_input_idle_seconds", return_value=600.0),
+            patch("shared_state.get_pending_tasks", return_value=terminal_tasks),
+            patch("shared_state.get_last_private_chat_time", return_value=None),
+            patch("shared_state.get_wander_manager", return_value=fake_wm_kw),
+        ):
+            res_wander = check_sleep_safety(policy)
+            self.assertFalse(res_wander.allowed)
+            self.assertIn(f"active_wander_run:{kw_run.run_id}", res_wander.reason)
+
 
 if __name__ == "__main__":
     unittest.main()
