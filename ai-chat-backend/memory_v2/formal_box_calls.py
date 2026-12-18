@@ -45,6 +45,10 @@ async def provider(**kwargs):
     from .experiment import _safe_usage
     from .source_notes_provider import call
     kwargs.pop('schema_name', None)
+    if kwargs.pop('model_id', 'direct_flash') != 'direct_flash':
+        error = ValueError('unconfigured_formal_box_supplier')
+        error.request_dispatched = False
+        raise error
     result = await call(**kwargs)
     return {'status': result.status, 'raw_content': result.raw_content, 'model': result.model,
             'finish_reason': result.finish_reason, 'usage': _safe_usage(result.usage) or {},
@@ -54,7 +58,10 @@ async def provider(**kwargs):
 
 BOX_REPAIR_HINT = (
     '上次返回有几处不符合要求，列在最前面。只改这几处，其他保留。'
-    '来源覆盖：有消息既没进盒也没写进 non_event_source_refs，补上。'
+    'root/summary_root：根对象按 schema 保留必需数组（摘要用 boxes，草稿用 boxes 与 non_event_source_refs）。'
+    'fields/summary_fields/text_required：每个盒填全必需字段，保持 summary、topic、primary_subject_id 非空，并保留原有 topic 与 source_refs。'
+    'box_id/missing_box：摘要阶段每个给定 box_id 只返回一次，补齐遗漏的 box_id。'
+    'source_refs/来源覆盖：来源编号填有效的 s1、s2……且不重复；每条消息须归入 boxes 或 non_event_source_refs。'
     '行为错误定位到盒序号与段落：speaker 表示这条消息不是该行为者自己的话，换一条属于他的原话；'
     'subject 表示这个人不在本盒的参与者里；evidence_ref 要指向本盒里直接说明这个动作的那一段。'
     'actor_source 表示本盒的主要主体缺少他自己的原话或执行回执，'
@@ -63,6 +70,9 @@ BOX_REPAIR_HINT = (
 
 GROUPS_REPAIR_HINT = (
     '上次返回有几处不符合要求，列在最前面。只改这几处，其他保留。'
+    'root：根对象必须包含 affairs 和 assignments 两个数组（activities 与 occasions 为数组）。'
+    'activity/box/duplicate_affair_id：activities 每项填非空 parent_id 与 topic；affairs 每项填唯一且非空的 affair_id 与 topic（均不可为 context）。'
+    'assignment/part_assignments/sources：assignments 每项含有效且不重复的 source_ref 与 allocations 数组；allocations 每项含已定义的 affair_id 与非空 part_refs。'
     'coverage：有消息没有出现在 assignments 里，把遗漏的每条消息都列上；不需要成盒的写 "allocations": []。'
     'part_coverage：这条消息有片段没分给任何事情，把它分给对应的事，或标成 context。'
     'part_refs：用了不属于这条消息的编号，改成这条消息自己的 p1、p2……，或整条用 ["*"]。'
@@ -79,7 +89,7 @@ GROUPS_REPAIR_HINT = (
 
 
 async def step(source, refs, *, directory, kind, messages, schema, parse, model_call=None, max_tokens=8192,
-               allow_repair=True, model_id=None, timeout_seconds=None, repair_hint=None):
+               allow_repair=True, model_id='direct_flash', timeout_seconds=None, repair_hint=None):
     report = {'stage': kind, 'request_count': 0, 'usage': {}, 'status': 'not_started'}
     if not source.validate_batch_sources(refs):
         return dict(report, status='source_changed'), None
@@ -90,12 +100,6 @@ async def step(source, refs, *, directory, kind, messages, schema, parse, model_
                            checkpoint_dirs=(directory,))
     if not source.validate_batch_sources(refs):
         return dict(report, status='source_changed'), None
-    if model_id is None:
-        if model_call is None:
-            from .source_notes_provider import selected_source
-            model_id = selected_source()[0]['model']['id']
-        else:
-            model_id = 'direct_flash'
     checkpoint = BoxCheckpoint(directory, kind=kind, sources=refs, messages=messages,
                                schema=schema, max_tokens=max_tokens, model_id=model_id)
     report['checkpoint'] = str(checkpoint.path)
@@ -120,7 +124,18 @@ async def step(source, refs, *, directory, kind, messages, schema, parse, model_
             return dict(report, status='provider_error', error_code=error_code,
                         retry_requires_operator=result.get('request_dispatched') is not False), None
         phase = 'parse'
-        parsed = parse(result['raw_content'])
+        raw_content = result['raw_content']
+        if isinstance(raw_content, str):
+            import json as _json
+            try:
+                _json.loads(raw_content)
+            except _json.JSONDecodeError:
+                from structured_json_text import extract_json_object
+                try:
+                    raw_content = extract_json_object(raw_content)
+                except _json.JSONDecodeError:
+                    pass
+        parsed = parse(raw_content)
         if not source.validate_batch_sources(refs):
             return dict(report, status='source_changed'), None
         return dict(report, status='ok' if call.calls else 'cached'), parsed
@@ -134,9 +149,13 @@ async def step(source, refs, *, directory, kind, messages, schema, parse, model_
         if phase == 'parse' and allow_repair and isinstance(exc, (EncodingContractError, json.JSONDecodeError)):
             # One existing-output correction slot. Unknown dispatches and
             # provider failures never enter it; both returns remain checkpointed.
+            details = (list(dict.fromkeys(exc.repair_details))[:12]
+                       if isinstance(exc, EncodingContractError) else [])
+            detail_block = ('\n具体定位：\n' + '\n'.join(f'- {d}' for d in details) + '\n'
+                            if details else '')
             correction = [*messages, {'role': 'assistant', 'content': result['raw_content']},
-                {'role': 'user', 'content': '原返回有以下错误：' + code +
-                 '。请对照完整原话修正，已经正确的部分保留。修改后返回完整 JSON。'
+                {'role': 'user', 'content': '原返回有以下错误：' + code + '。' + detail_block +
+                 '请对照完整原话修正，已经正确的部分保留。修改后返回完整 JSON。'
                  + (repair_hint or BOX_REPAIR_HINT)}]
             repaired, parsed = await step(source, refs, directory=directory, kind=kind + ':repair',
                 messages=correction, schema=schema, parse=parse, model_call=model_call,

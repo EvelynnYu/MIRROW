@@ -20,7 +20,43 @@
 .cognition-page nav[aria-label="认知书籍"]{border-bottom:1px solid #777;padding-bottom:14px;gap:12px}
 .cognition-page nav[aria-label="认知书籍"] button{font-size:1.1rem;min-width:100px}
 .cognition-page .cognition-grid>section,.cognition-page .cognition-grid>aside{min-width:0}
-.cognition-legacy-book{position:relative;min-height:400px}.cognition-legacy-book .wb-container,.cognition-legacy-book .scp-container{padding:0}
 .cognition-feedback .ledger-modal{width:100%;max-height:none;box-sizing:border-box;box-shadow:none}
 @media(max-width:700px){.cognition-page{padding:0}.cognition-page>.cognition-panel{padding:14px}.cognition-page nav[aria-label="认知书籍"]{flex-wrap:nowrap;gap:6px;overflow-x:auto}.cognition-page nav[aria-label="认知书籍"] button{min-width:70px;padding:9px 8px}.cognition-page .cognition-grid aside{max-height:240px}}
 @media(max-width:700px){.cognition-overlay{padding:0}.cognition-panel{border-radius:0;padding:15px}.cognition-grid,.cognition-diff{grid-template-columns:1fr}.cognition-grid aside{max-height:180px;overflow:auto}}
+
+.app:not(.night-mode) .cognition-overlay {
+  background: var(--ms-backdrop, rgba(24, 40, 66, 0.3));
+  -webkit-backdrop-filter: blur(8px);
+  backdrop-filter: blur(8px);
+  color: var(--ms-ink, #1d2738);
+}
+.app:not(.night-mode) .cognition-overlay > .cognition-panel {
+  border: 1px solid rgba(255, 255, 255, 0.92);
+  border-radius: 20px;
+  background: var(--ms-glass-panel, linear-gradient(165deg, rgba(252, 254, 255, 0.97), rgba(241, 246, 253, 0.95)));
+  box-shadow: var(--ms-bevel, inset 0 1px 0 rgba(255, 255, 255, 0.95)), var(--ms-shadow-lg, 0 26px 76px -22px rgba(45, 75, 125, 0.42));
+}
+.app:not(.night-mode) .cognition-page,
+.app:not(.night-mode) .cognition-page > .cognition-panel {
+  background: transparent;
+  color: var(--ms-ink, #1d2738);
+}
+.app:not(.night-mode) .cognition-panel article,
+.app:not(.night-mode) .cognition-diff > div,
+.app:not(.night-mode) .cognition-message {
+  border: 1px solid rgba(255, 255, 255, 0.92);
+  border-radius: 14px;
+  background: var(--ms-glass, linear-gradient(160deg, rgba(255, 255, 255, 0.92), rgba(255, 255, 255, 0.66)));
+  box-shadow: var(--ms-bevel, inset 0 1px 0 rgba(255, 255, 255, 0.95));
+}
+.app:not(.night-mode) .cognition-panel small {
+  color: var(--ms-ink-soft, #66768e);
+}
+.app:not(.night-mode) .cognition-panel input:not([type=checkbox]),
+.app:not(.night-mode) .cognition-panel select,
+.app:not(.night-mode) .cognition-panel textarea {
+  border: 1px solid var(--ms-hair-2, rgba(70, 110, 160, 0.22));
+  border-radius: 10px;
+  background: rgba(255, 255, 255, 0.92);
+  color: var(--ms-ink, #1d2738);
+}

@@ -270,17 +270,6 @@ class BehaviorProfile:
                 "SELECT timestamp FROM conversation_messages WHERE role='user' "
                 "ORDER BY timestamp DESC LIMIT 1"
             ).fetchone()
-            # ⚠️ 2026-08-22 修复：旧写法 `sender!='AI'` 因 SQLite 文本比较大小写敏感，
-            #   群聊 sender 是小写 'k'，`'k' != 'AI'` 为真 → AI 自己的消息被当成"用户最后消息"；
-            #   peer/system 摘要、以及历史 AI 角色（nox/ash，8-13 一次性角色）同样会被算进去。
-            #   人类伙伴离开期间群聊任意 AI 动静都会把 last_message_seconds 刷新成几分钟 → 哨兵误判"刚离开"。
-            #   正确写法：**白名单**——群聊里人类伙伴的唯一 sender 是 'user'（router.py 硬编码），
-            #   只算它，彻底排除所有 AI 角色（k/peer/system/nox/ash 及未来变体）。
-            row2 = conn.execute(
-                "SELECT created_at FROM group_chat_messages "
-                "WHERE sender = 'user' "
-                "ORDER BY created_at DESC LIMIT 1"
-            ).fetchone()
             conn.close()
 
             def _safe_parse(ts_str: str):
@@ -299,9 +288,9 @@ class BehaviorProfile:
                     return None
 
             t1 = _safe_parse(row["timestamp"]) if row else None
-            t2 = _safe_parse(row2["created_at"]) if row2 else None
-            latest = max(t for t in (t1, t2) if t is not None)
-            return max(0, (now - latest).total_seconds())
+            if t1 is None:
+                return 999999.0
+            return max(0, (now - t1).total_seconds())
         except Exception:
             return 999999.0
 

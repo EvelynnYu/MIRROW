@@ -79,6 +79,8 @@ class InputOriginSnapshot:
     available: bool
     startup_complete: bool
     last_origin: Optional[InputOrigin]
+    last_packet_age: Optional[float] = None
+    listening_seconds: Optional[float] = None
     resume_suppressed: bool = False
 
 
@@ -191,6 +193,7 @@ class RawInputOriginTracker:
         self._wnd_class_ref: Optional[_WNDCLASSW] = None
         self._last_packet_at: Optional[float] = None
         self._last_pump_at: Optional[float] = None
+        self._listening_since: Optional[float] = None
         self._packet_count = 0
         self._unknown_count = 0
         self._parse_errors = 0
@@ -259,6 +262,7 @@ class RawInputOriginTracker:
         self._available = False
         self._startup_complete = False
         self._started = False
+        self._listening_since = None
 
     def snapshot(self, now: Optional[float] = None) -> InputOriginSnapshot:
         """返回物理输入和远程输入各自距最近事件的秒数。"""
@@ -270,13 +274,18 @@ class RawInputOriginTracker:
             last_origin = self._last_origin
             available = self._available
             startup_complete = self._startup_complete
+            last_packet_at = self._last_packet_at
+            listening_since = self._listening_since
+            resume_suppressed = current < self._resume_suppress_until
         return InputOriginSnapshot(
             physical_input_idle=(max(0.0, current - physical) if physical is not None else None),
             remote_input_idle=(max(0.0, current - remote) if remote is not None else None),
             available=available,
             startup_complete=startup_complete,
             last_origin=last_origin,
-            resume_suppressed=(current < self._resume_suppress_until),
+            last_packet_age=(max(0.0, current - last_packet_at) if last_packet_at is not None else None),
+            listening_seconds=(max(0.0, current - listening_since) if listening_since is not None else None),
+            resume_suppressed=resume_suppressed,
         )
 
     def mark_unattended_power_resume(
@@ -389,6 +398,7 @@ class RawInputOriginTracker:
             if not self._user32.SetTimer(self._hwnd, 1, 1000, None):
                 raise OSError("raw_input_timer_failed")
             self._last_pump_at = time.monotonic()
+            self._listening_since = self._last_pump_at
             self._available = True
             self._startup_complete = True
             logger.info("Raw Input 来源识别已启动（键盘+鼠标）")

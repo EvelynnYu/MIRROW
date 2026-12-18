@@ -84,6 +84,14 @@ ingredients; this structured view supports local inspection and exact sources.
             _configured_paths() if memory_paths is None else memory_paths, session_id=session_id)
         if material is not None:
             return material
+    from . import half_day_context
+    if formal and active_date >= half_day_context.START_DATE:
+        rows = source.read_active_date(active_date)
+        if completed_before and active_date < completed_before:
+            return half_day_context.material(active_date, rows, {}, corrected=corrections, session_id=session_id)
+        notes = cache.half_day_notes(active_date)
+        return half_day_context.material(active_date, rows, notes,
+                                         corrected=corrections, session_id=session_id, cache=cache)
     # A persisted divider can close the whole day before the calendar cutoff.
     # Reading still verifies closure, exact sources and divider geometry; it
     # never advances the separate generation cutoff or writes a new receipt.
@@ -162,7 +170,7 @@ ingredients; this structured view supports local inspection and exact sources.
                                                if mid in ids],
                 "communication_summaries": communication_summaries,
                 # Summary evidence is narrower than exact box source coverage.
-                # Consumers can retain AI-only rows without treating them as
+                # Consumers can retain K-only rows without treating them as
                 # accepted mainline memory events or changing the encoder.
                 "summary_source_message_ids": [ref.message_id for ref in segment_refs
                                                if current and ref.message_id in summary_ids],
@@ -201,7 +209,9 @@ def cross_day_projection(material):
     Partial or empty encodings do not replace the existing authoritative raw
     fallback. Raw expansion and its budget remain owned by that recipe.
     """
-    if not material['boxes'] or any(box['state'] != 'closed' for box in material['boxes']):
+    if material.get('reconstruction') == 'daytime' or not material['boxes']:
+        return None
+    if any(box['state'] != 'closed' for box in material['boxes']):
         return None
     segments = [segment for box in material['boxes'] for segment in box['segments']]
     if any(segment['kind'] != 'summary' for segment in segments):
@@ -222,7 +232,7 @@ def communication_texts(segment):
     for item in segment.get('communication_summaries', ()):
         message = messages.get(item['message_id'])
         if message is not None:
-            author = {'user': '人类伙伴', 'assistant': 'AI'}[message['role']]
+            author = {'user': '人类伙伴', 'assistant': 'K'}[message['role']]
             clock = parse_ts(message['timestamp']).strftime('%Y-%m-%d %H:%M')
             result.append(f"[{clock}｜{author}当时的通信摘要] {item['summary']}")
     return result

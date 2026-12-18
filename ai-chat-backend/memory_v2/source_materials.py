@@ -68,6 +68,9 @@ def read_materials(source, rows):
         fingerprint = raw_digest(row)
         if fingerprint in versions:
             message = _decode(versions[fingerprint])
+            if message.event_type == 'wander_activity':
+                from .source_sections import archived_reading_ranges
+                message = replace(message, archived_reading_ranges=archived_reading_ranges(dict(row), message.content))
             if message.event_type == 'tool_event' and not message.committed_schedule:
                 from .source_projection import committed_schedule_text
                 message = replace(message, committed_schedule=committed_schedule_text(dict(row), message.content))
@@ -186,6 +189,7 @@ def freeze_active_date(source, active_date, *, memory_db=None, expected_refs=(),
                 # The first frozen generation retains existing batch/checkpoint
                 # identities. Later raw edits carry their explicit new revision.
                 value = asdict(message)
+                value.pop('archived_reading_ranges')  # Derived from the same raw revision on read.
                 pending.append((message.message_id, fingerprint, VERSION,
                     json.dumps(value, ensure_ascii=False, sort_keys=True), digest(value),
                     'verified_manifest' if verified_legacy else 'first_use', datetime.now(timezone.utc).isoformat()))

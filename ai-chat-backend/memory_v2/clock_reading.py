@@ -13,7 +13,16 @@ from .source_reviews import reviewed_messages
 from .source_time import instant
 
 
-CLOCK_QUESTION = re.compile(r'几点(?:钟)?|什么时刻|哪个钟点')
+# The reader is for a clock value, rather than for every numerical question.
+# It accepts natural endpoint wording ("后来设在什么时候"), while duration and
+# date wording remain outside this grammar.
+CLOCK_QUESTION = re.compile(
+    r'^(?!.*(?:闹铃|闹钟).{0,12}(?:多长|多久|哪天|日期)).*?(?:'
+    r'几点(?:钟)?|几时|什么时刻|哪个钟点|(?:设|定|改|叫|喊|闹铃|闹钟).{0,8}(?:什么时候|何时)|'
+    r'(?:什么时候|何时).{0,8}(?:设|定|叫|喊|闹铃|闹钟)|'
+    r'(?:最后|后来).{0,8}(?:设|定).{0,8}(?:闹铃|闹钟).{0,8}(?:时间|几时)|'
+    r'(?:闹铃|闹钟).{0,12}(?:时间|几点|几时))'
+)
 _HOUR = r'(?:[01]?\d|2[0-3]|[一二两三四五六七八九十]{1,3})'
 _CLOCK = re.compile(r'(?<!\d)(?:[01]?\d|2[0-3])[:：][0-5]\d(?!\d)|'
                     + _HOUR + r'点(?:半|多|整|[零一二三四五六七八九十\d]{1,3}分)?(?!点|儿|都)')
@@ -86,6 +95,6 @@ def read_clock_answer(service, execution, before):
     if not candidates:
         return None
     _, row, excerpt = max(candidates, key=lambda item: item[0])
-    who = '人类伙伴' if row.role == 'user' else 'AI'
+    who = '人类伙伴' if row.role == 'user' else 'K'
     return Material('original', row.message_id, f'{_context_time_label(row.timestamp)} {who}（原话）\n{excerpt}',
                     (row.message_id,))

@@ -3,7 +3,7 @@
 
 管理定时任务的创建、查询、触发和通知推送。
 支持 LLM 生成个性化消息（触发时调用 AI 生成自然语言提醒）。
-支持回复复查机制（提醒发出后追踪用户是否回复，5min/10min 复查）。
+条件提醒由 AI 决定是否联系、结束或择时复看；原生闹钟保留按掉后的回应期。
 """
 import asyncio
 from api_sources.scope import routing_scope
@@ -33,12 +33,7 @@ ReplyChecker = Callable[[], Optional[float]]
 
 
 INCONSISTENCY_ALARM_AFTER_SECONDS = 5 * 60
-MOBILE_ALARM_DEVICE_DELAY_SECONDS = 1
-
-
-def _is_bedtime_reminder(task: ScheduledTask) -> bool:
-    material = " ".join((task.title or "", task.description or "", task.reason or "")).lower()
-    return any(word in material for word in ("睡觉", "睡眠", "晚安", "bedtime"))
+MOBILE_ALARM_DEVICE_DELAY_SECONDS = 15  # 留出手机端 >1s 校验、传输和一次短重试的余量
 
 
 class TaskManager:
@@ -133,6 +128,40 @@ class TaskManager:
             logger.info(f"定时任务已删除: {task_id}")
         return result
 
+    def skip_once(self, task_id: str) -> dict:
+        """周期任务「取消一次」：只跳过下一次触发，任务和之后的周期都保留。"""
+        task = self.get_task(task_id)
+        if not task:
+            return {"success": False, "error": "任务不存在"}
+        if task.trigger_type != "cron":
+            return {"success": False, "error": "一次性任务没有下一次可跳过，只能删除"}
+        parts = (task.trigger_config or {}).get("cron", "").strip().split()
+        if len(parts) < 5:
+            return {"success": False, "error": "任务没有有效的周期表达式"}
+
+        # 已经标记过跳过时，从那个时刻之后再算，避免连续两次跳过同一次
+        base = datetime.now()
+        if task.skip_occurrence:
+            try:
+                marked = datetime.strptime(task.skip_occurrence, "%Y-%m-%dT%H:%M")
+                if marked > base:
+                    base = marked
+            except ValueError:
+                pass
+        try:
+            nxt = db.next_cron_occurrence(parts, base)
+        except (TypeError, ValueError):
+            return {"success": False, "error": "任务的周期表达式无法解析"}
+        if not nxt:
+            return {"success": False, "error": "按当前周期找不到下一次触发时刻"}
+
+        key = nxt.strftime("%Y-%m-%dT%H:%M")
+        updated = db.update_task(task_id, {"skip_occurrence": key})
+        if not updated:
+            return {"success": False, "error": "跳过标记写入失败"}
+        logger.info(f"定时任务跳过下一次触发: {task.title} (id={task_id}, skipped={key})")
+        return {"success": True, "task": updated, "skipped_at": key}
+
     def get_task(self, task_id: str) -> Optional[ScheduledTask]:
         """获取任务"""
         return db.get_task(task_id)
@@ -165,7 +194,8 @@ class TaskManager:
             print(f"[TASK_SCHEDULER] check_due_tasks: 发现 {len(due)} 个到期任务", flush=True)
         triggered: List[ScheduledTask] = []
         message_coros = []
-        datetime_task_ids = []
+        datetime_tasks = []
+        schedules_changed = False
 
         if due:
             now_dt = datetime.now()
@@ -187,6 +217,7 @@ class TaskManager:
                                         flush=True
                                     )
                                     db.update_task(task.id, {"is_active": False})
+                                    schedules_changed = True
                                     continue
                             except (ValueError, TypeError):
                                 pass
@@ -194,16 +225,17 @@ class TaskManager:
                     now = now_dt.isoformat()
                     print(f"[TASK_SCHEDULER] 触发任务: {task.title} (type={task.trigger_type}, notify={task.notify_method})", flush=True)
 
-                    # 始终注入聊天消息 + 广播 task_trigger（前端自行判断是否弹卡片）
-                    message_coros.append(self._handle_message_task(task))
-
                     # 标记已触发
-                    db.update_task(task.id, {"last_triggered_at": now})
+                    claimed = db.update_task(task.id, {"last_triggered_at": now})
+                    if claimed is None:
+                        continue
+                    # 取得本次任务后执行；收尾只处理这个版本，不覆盖执行中的改期。
+                    message_coros.append(self._handle_message_task(task))
                     triggered.append(task)
 
-                    # datetime 一次性任务：收集待失活
+                    # datetime 一次性任务：收集本次已触发版本
                     if task.trigger_type == "datetime":
-                        datetime_task_ids.append(task.id)
+                        datetime_tasks.append(claimed)
                 except Exception as e:
                     logger.error(f"触发定时任务失败: {task.id} - {e}")
 
@@ -211,10 +243,17 @@ class TaskManager:
             if message_coros:
                 await asyncio.gather(*message_coros, return_exceptions=True)
 
-            # datetime 一次性任务触发后自动失活
-            for tid in datetime_task_ids:
-                db.update_task(tid, {"is_active": False})
-                logger.info(f"一次性任务已自动失活: {tid}")
+            # 本轮执行收尾：一次性查岗删除排期，其它一次性任务仍按原规则失活。
+            for task in datetime_tasks:
+                state = db.retire_triggered_once(task)
+                schedules_changed |= state != 'unchanged'
+                logger.info('一次性任务排期收尾: %s (%s)', task.id, state)
+
+        if schedules_changed:
+            try:
+                await self.broadcast_update()
+            except Exception:
+                logger.warning('排期已收尾，面板刷新通知未送达', exc_info=True)
 
         # 附带检查 pending reminders（回复复查机制）
         await self._check_pending_reminders()
@@ -236,18 +275,9 @@ class TaskManager:
         band_touch_request = None
         band_touch_parse_error = ""
 
-        # A bedtime reminder has no purpose once the authoritative current state
-        # already says 人类伙伴 is asleep. Suppress the whole delivery occurrence so
-        # it cannot create chat messages, cards, phone alerts or a recheck debt.
-        if not is_self and _is_bedtime_reminder(task):
-            try:
-                from wander_manager.user_status import UserStatus, get_user_status
-                if get_user_status() == UserStatus.SLEEPING:
-                    logger.info("[REMINDER] 人类伙伴已睡，静默跳过睡觉提醒: %s", task.title)
-                    return
-            except Exception:
-                logger.debug("bedtime reminder sleep-state check failed", exc_info=True)
-
+        generated = {}
+        schedule_calls = []
+        executed = {}
         # 1. 生成消息（self_task 走 Pro+tools 执行器）
         if is_self and self._self_task_executor:
             executed = await self._execute_self_task(task)
@@ -269,6 +299,14 @@ class TaskManager:
         else:
             generated = await self._generate_ai_message(task)
             if isinstance(generated, dict):
+                from .schedule_actions import execute_reminder_action
+                schedule_calls = await execute_reminder_action(generated, session_id=self._current_session_id or '')
+                if not task.alarm_enabled and generated.get("decision") in {"quiet", "defer"}:
+                    from .conditional_reminders import save_silent_decision
+                    occurrence = self._record_pending_reminder(task, "", reminder_type="task")
+                    if occurrence:
+                        await save_silent_decision(self, occurrence, generated)
+                    return
                 message = str(generated.get("message") or task.message_content or task.title)
                 thinking = str(generated.get("thinking") or "")
                 model_source = generated.get("model_source")
@@ -289,9 +327,11 @@ class TaskManager:
         if not is_self:
             pending_record = self._record_pending_reminder(task, message, reminder_type="task")
 
-        tool_calls = []
+        tool_calls = list(schedule_calls)
+        if is_self and isinstance(executed, dict):
+            tool_calls.extend(executed.get('tool_calls') or [])
         if not is_self and (band_touch_request is not None or band_touch_parse_error):
-            tool_calls = await self._execute_band_touch_request(
+            tool_calls += await self._execute_band_touch_request(
                 band_touch_request, band_touch_parse_error,
             )
 
@@ -347,6 +387,7 @@ class TaskManager:
                     "message_content": message,
                     "task_type": task.task_type,
                     "tool_calls": tool_calls,
+                    "modelSource": model_source,
                     "thinking": thinking or None,
                 },
             }
@@ -356,16 +397,23 @@ class TaskManager:
         # 5 分钟宽限期；期间任意聊天回复都会结束本次提醒。
         if not is_self and getattr(task, "alarm_enabled", False) and pending_record:
             await self._start_mobile_alarm(pending_record)
+        elif pending_record:
+            from .conditional_reminders import settle_after_delivery
+            settle_after_delivery(pending_record, generated if isinstance(generated, dict) else {})
 
     def _record_pending_reminder(self, task: ScheduledTask, message: str, reminder_type: str = "task"):
         """记录待复查提醒"""
         try:
+            from .task_context import task_context
+            from .reminder_presentation import schedule_snapshot
             pending = PendingReminder(
                 id=str(uuid.uuid4()),
                 task_id=task.id,
                 task_title=task.title,
                 reason=task.reason or "",
-                ai_context=task.ai_context or "",
+                ai_context=task_context(task),
+                task_created_at=task.created_at or "",
+                task_schedule_json=schedule_snapshot(task),
                 session_id=self._current_session_id or "",
                 original_message=message,
                 triggered_at=datetime.now().isoformat(),
@@ -383,6 +431,8 @@ class TaskManager:
 
     async def _check_pending_reminders(self):
         """检查所有待处理提醒，决定是否触发复查。每次 check_due_tasks 末尾附带调用。"""
+        from .conditional_reminders import poll_conditional_reviews
+        await poll_conditional_reviews(self)
         now = datetime.now()
         stage0 = db.get_pending_reminders(stage=0, resolved=0)
         stage1 = db.get_pending_reminders(stage=1, resolved=0)
@@ -435,6 +485,10 @@ class TaskManager:
     @ordinary
     async def _send_recheck_message(self, record: dict, stage: int):
         """发送复查消息；查岗第二次失败转入手机闹钟，不再记账。"""
+        if record.get("reminder_type", "task") != "inconsistency":
+            from .conditional_reminders import review_occurrence
+            await review_occurrence(self, record)
+            return
         original_message = record.get("original_message", "")
         task_title = record.get("task_title", "")
         reason = record.get("reason", "")
@@ -456,6 +510,7 @@ class TaskManager:
             return
 
         # 生成复查消息
+        generated = {}
         message = original_message  # fallback
         thinking = ""
         model_source = None
@@ -484,9 +539,10 @@ class TaskManager:
         if not latest or latest.get("resolved"):
             return
 
-        tool_calls = []
+        from .schedule_actions import execute_reminder_action
+        tool_calls = await execute_reminder_action(generated if isinstance(generated, dict) else {}, session_id=self._current_session_id or '')
         if band_touch_request is not None or band_touch_parse_error:
-            tool_calls = await self._execute_band_touch_request(
+            tool_calls += await self._execute_band_touch_request(
                 band_touch_request, band_touch_parse_error,
             )
 
@@ -532,26 +588,8 @@ class TaskManager:
 
         # 手机通知已由 ReminderInjector 在消息落库后统一推送一次。
 
-        # stage==2：普通日程提醒保留原账本；不一致查岗进入手机闹钟链路。
-        if stage == 2:
-            if reminder_type == "inconsistency":
-                await self._schedule_mobile_alarm(record)
-            else:
-                try:
-                    from ledger_manager import get_global_ledger_manager
-                    ledger = get_global_ledger_manager()
-                    debt_type = "wander_check"
-                    content = f"「{task_title}」提醒被忽略了"
-                    ledger.add(
-                        content=content,
-                        debt_type=debt_type,
-                        source_context=original_message[:200],
-                        session_id=record.get("session_id", ""),
-                    )
-                    logger.info(f"已将复查记录到小账本: {task_title} (普通提醒)")
-                except Exception as e:
-                    logger.error(f"记录小账本失败: {e}")
-                db.resolve_pending_reminder(reminder_id)
+        if stage == 2 and reminder_type == "inconsistency":
+            await self._schedule_mobile_alarm(record)
 
         # 静默通知前端刷新（无卡片）
         await self._broadcast({
@@ -747,10 +785,13 @@ class TaskManager:
         if not current or current.get("resolved"):
             return
         current_state = current.get("workflow_state") or "alarm_pending"
-        if current_state != "finalizing":
-            if not db.claim_pending_state(reminder_id, current_state, "finalizing"):
-                return
-            current = db.get_pending_reminder(reminder_id) or current
+        if current_state == "finalizing":
+            return  # 手机回传与后端到期检查可能重叠；在途/未知生成不自动重放。
+        phase_started_at = datetime.now().isoformat()
+        stage = int(current.get("recheck_stage") or 0) + 1
+        if not db.claim_pending_state(reminder_id, current_state, "finalizing", {"recheck_stage": stage}):
+            return
+        current = db.get_pending_reminder(reminder_id) or current
 
         original_message = current.get("original_message", "")
         task_title = current.get("task_title", "")
@@ -771,6 +812,7 @@ class TaskManager:
         model_source = None
         band_touch_request = None
         band_touch_parse_error = ""
+        generated = {}
         if self._recheck_llm_generator:
             try:
                 generated = await self._recheck_llm_generator(
@@ -778,7 +820,7 @@ class TaskManager:
                     task_title,
                     reason,
                     f"{ai_context}\n事件结果：{outcome_hint}",
-                    3,
+                    stage,
                     reminder_type,
                 )
                 if isinstance(generated, dict):
@@ -797,11 +839,15 @@ class TaskManager:
         latest = db.get_pending_reminder(reminder_id)
         if not latest or latest.get("resolved"):
             return
-
-
-        tool_calls = []
+        from .schedule_actions import execute_reminder_action
+        schedule_calls = await execute_reminder_action(generated, session_id=self._current_session_id or '')
+        if isinstance(generated, dict) and generated.get("decision") in {"quiet", "defer"}:
+            from .conditional_reminders import save_silent_decision
+            await save_silent_decision(self, latest, generated, phase_started_at=phase_started_at)
+            return
+        tool_calls = list(schedule_calls)
         if band_touch_request is not None or band_touch_parse_error:
-            tool_calls = await self._execute_band_touch_request(
+            tool_calls += await self._execute_band_touch_request(
                 band_touch_request, band_touch_parse_error,
             )
 
@@ -810,7 +856,7 @@ class TaskManager:
                 await self._chat_injector(
                     message,
                     is_recheck=True,
-                    msg_id=f"{current.get('task_id') or reminder_id}_outcome",
+                    msg_id=f"{reminder_id}_outcome",
                     is_reminder=True,
                     event_type="inconsistency" if is_checkup else "reminder",
                     thinking=thinking,
@@ -820,7 +866,8 @@ class TaskManager:
             except Exception as e:
                 logger.warning(f"[CHECKUP] 最终消息注入失败: {e}")
 
-        db.resolve_pending_reminder(reminder_id)
+        from .conditional_reminders import settle_after_delivery
+        settle_after_delivery(latest, generated if isinstance(generated, dict) else {})
         if outcome == "alarm_setup_failed":
             await self._broadcast({
                 "type": "checkup_alarm_status",
@@ -888,6 +935,10 @@ class TaskManager:
                 )
             elif current_state != "grace_wait":
                 return {"success": False, "error": f"alarm event state conflict: {current_state}"}
+            if self._checkup_notifier:
+                from .alarm_receipts import publish_dismissed
+                if not await publish_dismissed(self, db.get_pending_reminder(reminder_id) or record):
+                    return {"success": False, "error": "alarm receipt not persisted"}
         elif state == "grace_expired":
             await self._finalize_mobile_alarm(record, "grace_expired")
         elif state == "alarm_failed":
@@ -1154,6 +1205,18 @@ class TaskManager:
 
 _global_task_manager: Optional[TaskManager] = None
 
+
+def get_global_task_manager() -> TaskManager:
+    global _global_task_manager
+    if _global_task_manager is None:
+        _global_task_manager = TaskManager()
+    return _global_task_manager
+
+
+def init_global_task_manager() -> TaskManager:
+    manager = get_global_task_manager()
+    manager.initialize()
+    return manager
 
 def get_initialized_task_manager() -> Optional[TaskManager]:
     """Read the existing manager without constructing storage or starting work."""

@@ -17,6 +17,7 @@ TASK_ERRORS = {
     'instruction_required': '本次缺少浏览目标，尚未操作手机。',
     'xhs_compile_failed': '浏览动作解析没有取得有效结果，本次尚未操作手机。',
     'xhs_context_unavailable': '本次没有取得同一会话的目标上下文，尚未操作手机。',
+    'human_account_not_configured': '人类伙伴的小红书账号还没有配置，本次尚未操作手机。',
 }
 
 
@@ -29,20 +30,26 @@ def validate_task(value):
     if operation not in ('recommend', 'search', 'favorites', 'profile', 'continue'):
         raise ValueError('unsupported_xhs_operation')
     profile_target = value.get('profile_target', 'user')
-    if operation in {'recommend','favorites'} and (
-            profile_target is None or isinstance(profile_target, str) and not profile_target.strip()):
+    if profile_target is None or (isinstance(profile_target, str) and not profile_target.strip()):
         profile_target = 'user'
-    if profile_target not in ('user', 'self') or (
+    if profile_target not in ('user', 'self', 'human') or (
             profile_target != 'user' and operation != 'profile'):
         raise ValueError('invalid_profile_target')
     query = value.get('query') or ''
     task_id = value.get('task_id') or ''
-    scope = value.get('scope', 'count')
-    count = value.get('count', 3)
+    raw_scope = value.get('scope')
+    scope = 'count' if raw_scope is None or (isinstance(raw_scope, str) and not raw_scope.strip()) else raw_scope
+    raw_count = value.get('count')
+    count = (1 if scope == 'latest' else 3) if raw_count is None else raw_count
     goal_count = value.get('goal_count') or count
+    if scope == 'latest' and operation == 'profile':
+        count = goal_count = 1
+    elif scope == 'latest' and operation in {'search', 'recommend', 'favorites'}:
+        scope = 'count'
+        goal_count = value.get('goal_count') or count
     if (not isinstance(query, str) or len(query) > 120 or
             not isinstance(task_id, str) or len(task_id) > 80 or
-            scope not in ('count', 'all') or isinstance(count, bool) or
+            (scope not in ('count', 'all') and not (scope == 'latest' and operation == 'profile')) or isinstance(count, bool) or
             not isinstance(count, int) or not 1 <= count <= 5 or isinstance(goal_count, bool) or
             not isinstance(goal_count, int) or not 1 <= goal_count <= 500):
         raise ValueError('invalid_xhs_task')
@@ -59,16 +66,33 @@ def validate_task(value):
             **({'profile_target': profile_target} if profile_target != 'user' else {})}
 
 
+PROFILE_RANGE = ('主页“看最新的笔记”用 scope=latest，取一篇及其全部配图。'
+                 '明确想看多篇时用 scope=count，全部用 scope=all；range_quote 逐字摘取本次委托里表达多篇或全部的词句。')
+
+
+def profile_range(task, instruction):
+    """Apply the scope of a fresh delegation before the phone sees the task."""
+    if not isinstance(task, dict) or task.get('operation') != 'profile':
+        return task
+    task = dict(task)
+    quote = task.pop('range_quote', None)
+    if task.get('scope') in (None, 'count', 'all', 'latest') and (
+            task.get('scope') == 'latest' or not isinstance(quote, str) or not quote.strip() or quote not in instruction):
+        task.update(scope='latest', count=1, goal_count=1)
+    return task
+
+
 COMPILE_CONTRACT = (
-        '把 AI 已经决定的小红书只读行动编译为JSON，保持原目标和范围。可用operation：'
-        'recommend首页、search搜索公开主题、favorites浏览或在 AI 的账号收藏中搜索并读原帖（query可为空）、profile搜索账号并读主页笔记、continue按已有task_id续读。'
-        '看 AI 自己的主页用profile并带profile_target=self，由执行器核验绑定账号；'
+        '把AI已经决定的小红书只读行动编译为JSON，保持原目标和范围。可用operation：'
+        'recommend首页、search搜索公开主题、favorites浏览或在AI的账号收藏中搜索并读原帖（query可为空）、profile搜索账号并读主页笔记、continue按已有task_id续读。'
+        '看AI自己的主页用profile并带profile_target=self，由执行器核验绑定账号；'
+        '看人类伙伴的主页或她发的帖子用profile并带profile_target=human，系统已有她的账号，不要猜账号名；'
         '其他账号用profile且query指定账号。query原样保留目标账号/主题（含符号）；'
-        'scope=count或all（只有明确全部主页才用all）；'
+        + PROFILE_RANGE +
         'count是本批篇数1至5默认3，goal_count保留要求的总篇数（未指定则等于count），超过5篇仅支持主页续读。'
         'continue须原样提取回执的task_id。输出{operation,query,scope,count,goal_count,task_id}；'
-        'profile_target仅在选择自己的主页时附加，首页推荐省略该字段。'
-        '结合当前会话中已经明确的账号、帖子和先前浏览任务解析“她”“刚才那篇”等指代，保留 AI 已选择的阅读对象。'
+        'profile_target仅在选择自己或人类伙伴的主页时附加，首页推荐省略该字段。'
+        '结合当前会话中已经明确的账号、帖子和先前浏览任务解析“她”“刚才那篇”等指代，保留K已选择的阅读对象。'
         '一句话里有多个目标时只编译最先要做的那一件，其余留到下一轮；'
         '含读后动作时只编译其阅读目标，包内读完当篇后接着处理。'
         '想看某人的帖子属于profile阅读；她准备分享、发布的背景不等于本次要替她发布。'
@@ -81,7 +105,7 @@ COMPILE_CONTRACT = (
 
 async def compile_task(instruction, *, compiler=None, context=None, builder=None, history_scope=None,
                        route_inbox=False, correction=''):
-    """Compile the AI's chosen action; no keyword intent inference or new decisions."""
+    """Compile AI's chosen action; no keyword intent inference or new decisions."""
     if not isinstance(instruction, str) or not instruction.strip() or len(instruction) > 2000:
         raise ValueError('instruction_required')
     if compiler is None:
@@ -100,7 +124,7 @@ async def compile_task(instruction, *, compiler=None, context=None, builder=None
         enable_thinking=False, route_label='xhs_action_compiler')
     if result.status != 'ok':
         raise ValueError('xhs_compile_failed')
-    # A deictic target can genuinely depend on earlier conversation.
+    # A deictic target can genuinely depend on AI's earlier conversation.
     # Resolve only that case in context instead of attaching a life history to navigation.
     if context is not None and isinstance(result.parsed, dict) and result.parsed.get('operation') == 'needs_target':
         messages = await task_messages(instruction, contract, context=context, builder=builder,
@@ -116,7 +140,7 @@ async def compile_task(instruction, *, compiler=None, context=None, builder=None
         if route_inbox and isinstance(result.parsed, dict) and result.parsed.get('operation') == 'received_interaction':
             return {'operation':'received_interaction'}
         try:
-            return validate_task(result.parsed)
+            return validate_task(profile_range(result.parsed, instruction))
         except ValueError as exc:
             note = TASK_ERRORS[str(exc)]
             if correction:
@@ -170,12 +194,12 @@ def resolve_profile_resume(store, session_id, task_id):
     cursor = latest_cursor(nodes, record.get('initial_cursor'))
     end = any((node.get('source_payload') or {}).get('status') == 'profile_end_observed' for node in nodes)
     if (spec['operation'] != 'profile' or end or
-            (spec['scope'] == 'count' and cursor.get('read_count', 0) >= spec['goal_count'])):
+            (spec['scope'] != 'all' and cursor.get('read_count', 0) >= spec['goal_count'])):
         raise ValueError('task_not_resumable')
     return run, activity, spec, cursor
 
 
-def progress_for_ai(task_id, spec, cursor):
+def progress_for_k(task_id, spec, cursor):
     """Objective continuation facts, shared by live review and frozen events."""
     if not task_id or not isinstance(spec, dict) or spec.get('operation') != 'profile':
         return None
@@ -193,18 +217,18 @@ def activity_progress(activity, nodes):
     for node in nodes:
         payload = node.get('source_payload') or {}
         if node.get('execution_status') == 'succeeded' and payload.get('material_version') == 1:
-            progress = progress_for_ai(activity.get('activity_id'), payload.get('task_spec'),
+            progress = progress_for_k(activity.get('activity_id'), payload.get('task_spec'),
                                       payload.get('cursor_after'))
         elif progress and payload.get('status') == 'profile_end_observed':
             progress['listing_coverage'] = 'explicit_end'
     return progress
 
 
-def material_for_ai(payload):
+def material_for_k(payload):
     """Exactly the same bounded article material at foreground/background delivery."""
     result = {key: deepcopy(payload[key]) for key in (
         'title', 'source_id', 'source_provider', 'retrieved_at', 'article_text',
-        'image_observations', 'coverage', 'limitations', 'content_summary', 'unread_notice') if key in payload}
+        'image_observations', 'coverage', 'limitations', 'content_summary') if key in payload}
     if 'image_observations' in result:
         gallery = payload.get('gallery_capture', payload.get('gallery'))
         if isinstance(gallery, dict):
@@ -212,3 +236,6 @@ def material_for_ai(payload):
         result['image_observations'] = [{key: item[key] for key in ('page', 'observation', 'omitted_chars') if key in item}
                                         for item in result['image_observations'] if isinstance(item, dict)]
     return result
+
+
+material_for_ai = material_for_k

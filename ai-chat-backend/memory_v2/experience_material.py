@@ -147,8 +147,8 @@ def project_material(item):
     elif kind == 'game':
         lines = ['AI在虚构游戏中实际推进的章节：']
         if item.get('results'):
-            from wander_manager.game_results import result_text
-            lines = [result_text(fact) for fact in item['results']]
+            from wander_manager.game_results import key_results, result_text
+            lines = [result_text(fact) for fact in key_results(item['results'])]
         for chapter in item.get('chapters') or []:
             lines.append(f"第{chapter.get('number')}章《{chapter.get('title') or '未命名'}》")
             choices = chapter.get('choices') or []

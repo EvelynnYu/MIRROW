@@ -22,3 +22,25 @@
 .workshop-private-archives li{display:flex;flex-direction:column;gap:4px;border:1px solid var(--gallery-line);border-radius:12px;padding:12px;background:var(--gallery-paper);min-width:0}
 .workshop-private-archives strong{font-size:12px;font-weight:500}.workshop-private-archive-state{font-size:11px;line-height:1.7}
 .workshop-gallery-filters{display:flex;gap:6px;flex-wrap:wrap;margin:0 0 20px}.workshop-cabinet .workshop-gallery-filters button{border:1px solid #cdbd9a70;background:transparent;color:var(--gallery-muted);border-radius:30px;padding:7px 13px;margin:0;font-size:11px}.workshop-cabinet .workshop-gallery-filters button[aria-pressed=true]{background:#788462;color:#fff;border-color:#788462}.workshop-gallery-grid{grid-template-columns:repeat(auto-fill,minmax(150px,1fr));gap:24px 18px}.workshop-gallery-grid .workshop-exhibit{padding:0;min-width:0}.workshop-gallery-grid .workshop-exhibit-thumbnail{aspect-ratio:1/1.05}.workshop-gallery-grid .workshop-exhibit-plinth{height:9px;margin:0 -2px 10px}.workshop-gallery-grid .workshop-collection-label{display:flex;flex-direction:column;gap:4px}.workshop-gallery-grid .workshop-collection-label strong{font-size:12px;line-height:1.6;display:-webkit-box;-webkit-line-clamp:2;-webkit-box-orient:vertical;overflow:hidden;overflow-wrap:anywhere}.workshop-gallery-grid .workshop-collection-label small{font-size:10px;line-height:1.6;white-space:normal}.workshop-gallery-grid .workshop-exhibit-thumbnail>img{padding:7px}@media(max-width:650px){.workshop-gallery-grid{grid-template-columns:repeat(2,minmax(0,1fr));gap:22px 13px}.workshop-work-viewer footer{font-size:11px}.workshop-work-viewer footer button{font-size:11px;padding:7px}}
+/* A collection of small windows: show the first fold at full width, not a shrunken long page. */
+.workshop-cabinet .workshop-gallery-heading{text-align:left;padding:0 0 10px}
+.workshop-cabinet .workshop-gallery-heading>small{font-size:9px;letter-spacing:.16em}
+.workshop-cabinet .workshop-gallery-heading p{font:400 17px/1.6 Georgia,'Songti SC',serif;color:var(--gallery-ink);margin:5px 0 0}
+.workshop-gallery-meta{border:0;padding:0;margin:0 0 14px;font-size:10px;letter-spacing:0}
+.workshop-gallery-filters{gap:6px;margin-bottom:18px}
+.workshop-cabinet .workshop-gallery-filters button{font-size:11px;padding:6px 11px}
+.workshop-gallery-grid{gap:22px 16px}
+.workshop-gallery-grid .workshop-exhibit{background:none;border-radius:12px}
+.workshop-cabinet .workshop-gallery-grid .workshop-exhibit-open{overflow:hidden;border:1px solid #c3b69680;border-radius:12px;background:var(--gallery-paper);box-shadow:0 6px 18px #54442c12}
+.workshop-exhibit-windowbar{display:flex;align-items:center;justify-content:space-between;gap:4px;padding:7px 9px;background:#e8dfcc85;border-bottom:1px solid #c3b69660;font-size:9px;color:var(--gallery-muted)}
+.workshop-exhibit-windowbar small{font-size:9px;white-space:nowrap}
+.workshop-cabinet .workshop-gallery-grid .workshop-exhibit-thumbnail{aspect-ratio:4/5;border:0;border-radius:0;background:#eee7d7}
+.workshop-cabinet .workshop-exhibit-thumbnail iframe{height:100%;width:100%;border:0}
+.workshop-gallery-grid .workshop-exhibit-plinth{height:5px;margin:0 3px 11px;border:0;border-radius:0 0 6px 6px;box-shadow:0 5px 8px #58432215;background:linear-gradient(#d1be96,#c0aa7f)}
+.workshop-gallery-grid .workshop-collection-label{padding:0 3px;gap:5px}
+.workshop-gallery-grid .workshop-collection-label strong{font-size:13px;line-height:1.5;font-weight:500;min-height:3em}
+.workshop-gallery-grid .workshop-collection-label small{font-size:10px;color:var(--gallery-muted)}
+.workshop-exhibit-zoom{width:27px;height:27px;line-height:27px;right:8px;bottom:8px;box-shadow:0 2px 8px #433b2326;background:#fff9eced}
+.workshop-page[data-theme=dark] .workshop-exhibit-windowbar{background:#484d3d}
+.workshop-page[data-theme=dark] .workshop-cabinet .workshop-exhibit-thumbnail{background:#353b30}
+@media(max-width:650px){.workshop-gallery-grid{gap:20px 12px}.workshop-exhibit-windowbar{font-size:8px;padding:6px 7px}.workshop-gallery-grid .workshop-collection-label strong{font-size:12px}.workshop-cabinet .workshop-gallery-heading p{font-size:16px}}

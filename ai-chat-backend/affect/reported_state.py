@@ -1,10 +1,10 @@
-"""Read current AI-authored strength from its exact accepted source, without writes."""
+"""Read current K-authored strength from its exact accepted source, without writes."""
 from contextlib import closing
 from pathlib import Path
 import json
 import sqlite3
 
-from .feeling_contract import normalize_wander_feelings
+from .feeling_contract import feeling_words, normalize_wander_feelings
 from .sidecar import OPEN, CLOSE, parse_affect_sidecar
 
 HALF_LIVES = {'momentary': 1200, 'situational': 10800, 'lingering': 64800}
@@ -51,7 +51,7 @@ def reported_state(db, folder, component, *, normalize_label, parse_time):
             if len(rows) != 1:
                 return original
             raw = json.loads(rows[0]['payload_json'])
-            allowed = {'operation','feeling','family','reason','intensity','persistence','target'}
+            allowed = {'operation','feeling','family','reason','intensity','persistence','target','previous_feeling'}
             bound = {'_bound_assistant_source_id','_bound_user_source_id','_bound_user_source_revision'}
             if set(raw) - allowed - bound or raw.get('_bound_assistant_source_id', source_id) != source_id:
                 return original
@@ -78,9 +78,12 @@ def reported_state(db, folder, component, *, normalize_label, parse_time):
             report = dict(normalized, feeling=normalized['to_emotion'], reason=normalized['delta'])
         else:
             return original
+        labels = [report['feeling']]  # Historical compound labels keep their exact source match.
+        if report.get('operation') in {'add', 'reinforce'}:
+            labels.extend(feeling_words(report['feeling']))
         if (not when or not component.get('last_reinforced_at')
                 or parse_time(when) != parse_time(component['last_reinforced_at'])
-                or normalize_label(report['feeling']) != normalize_label(component.get('label'))
+                or normalize_label(component.get('label')) not in {normalize_label(label) for label in labels}
                 or str(report['reason']).strip() != str(component.get('reason') or '').strip()):
             return original
         result = dict(original)

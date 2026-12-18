@@ -5,7 +5,7 @@ import re
 from .recurrence import family_key
 
 
-_NUMBERED = re.compile(r'第\s*([0-9０-９]{1,9}|[一二两三四五六七八九十]{1,3})\s*次')
+_NUMBERED = re.compile(r'第\s*([0-9０-９]{1,9}|[一二两三四五六七八九十]{1,3})\s*(?:次|回|遍|轮)')
 _CANONICAL = re.compile(r'第[0-9]+次')
 _DIGITS = '零一二三四五六七八九'
 _CHINESE = {word: str(n) for n, word in enumerate(_DIGITS)}
@@ -16,7 +16,7 @@ for _n in range(10, 100):
 
 
 def normalize_occurrences(text):
-    if '第' not in text or '次' not in text:
+    if '第' not in text:
         return text
 
     def normalize(match):

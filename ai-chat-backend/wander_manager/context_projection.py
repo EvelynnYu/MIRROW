@@ -50,7 +50,8 @@ def execution_receipt(node: dict[str, Any], *, activity_type: str = "") -> dict[
                            if node.get("execution_status") == "succeeded" else None),
         )
         if node.get('execution_status') == 'succeeded' and (game_result := result_fact(payload)):
-            receipt['game_result'] = game_result
+            from .game_results import human_fact
+            receipt['game_result'] = human_fact(game_result)
     elif payload.get("netease_song_id") or (activity_type == "listen_music" and payload.get("fingerprint")):
         from .music_receipt import music_execution
         receipt.update(song_id=payload.get("netease_song_id"), title=payload.get("title"),
@@ -83,6 +84,11 @@ def execution_overview(activity: dict[str, Any], nodes: list[dict[str, Any]]) ->
         result['immediate_retries'] = retries
     if stop_reason := stop_reason_text(activity, nodes):
         result['stop_reason'] = stop_reason
+    if activity.get('activity_type') == 'browse_xiaohongshu' and confirmed:
+        from xhs_actions.node_actions import reading_outcome
+        posts, partial = reading_outcome(nodes)
+        if posts:
+            result['xhs_reading'] = {'posts':posts,'partial':partial}
     games = [row for row in confirmed if row.get("game")]
     if games:
         last = games[-1]

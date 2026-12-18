@@ -16,6 +16,8 @@ async def request(*,session_id,source_key,action,task_id='',draft=None,store=Non
         record=store.create(session_id,source_key,draft,account_config())
     if action=='status': return receipt(record)
     if record['account']!=account_config(): raise ValueError('bound_account_changed')
+    if action == 'publish' and record['state'] == 'published':
+        return {**receipt(record), 'already_published': True}
     if action=='reconcile':
         if record['state'] not in {'submitting','submitted_unverified'}: return receipt(record)
         p=publisher or NativePublisher()
@@ -36,6 +38,6 @@ def experience(value):
           'preparing':'准备过程未确认完成'}.get(state,'发布状态未知')
     return ('AI的小红书创作记录：'+verb+'；任务='+value['task_id']+
         '；账号='+str(value.get('account',{}).get('account_name',''))+
-        '\nAI创作的标题：'+str(value.get('title',''))+'\nAI创作的正文：'+str(value.get('body',''))+
-        '\nAI创作的文字封面：'+str(value.get('cover_text',''))+
+        '\nK创作的标题：'+str(value.get('title',''))+'\nK创作的正文：'+str(value.get('body',''))+
+        '\nK创作的文字封面：'+str(value.get('cover_text',''))+
         ('\n执行阻碍：'+value['error'] if value.get('error') else ''))

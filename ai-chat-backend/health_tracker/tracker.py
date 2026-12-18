@@ -3,7 +3,7 @@
 
 职责：
 - 监听状态切换事件
-- 触发步数/睡眠数据采集
+- 采集步数并记录睡眠状态区间
 - 管理缓存
 - 提供 band_tool 查询接口
 """
@@ -44,7 +44,9 @@ def _is_cache_valid(key: str) -> bool:
     if not ts:
         return False
     try:
-        age = (datetime.now() - datetime.fromisoformat(ts)).total_seconds()
+        captured = datetime.fromisoformat(ts)
+        now = datetime.now(tz=captured.tzinfo)
+        age = (now - captured).total_seconds()
     except (ValueError, TypeError):
         return False
 
@@ -52,11 +54,8 @@ def _is_cache_valid(key: str) -> bool:
 
     # 睡眠特殊处理：到次日 10:00 前都有效
     if key == "sleep":
-        now = datetime.now()
-        next_10am = now.replace(hour=10, minute=0, second=0, microsecond=0)
-        if now >= next_10am:
-            next_10am += timedelta(days=1)
-        return now < next_10am
+        expires = (captured + timedelta(days=1)).replace(hour=10, minute=0, second=0, microsecond=0)
+        return captured <= now < expires
 
     return age < ttl
 
@@ -175,15 +174,7 @@ class HealthTracker:
     def __init__(self):
         self._log = get_status_log()
         # 这些回调由 main.py 注入
-        self._chat_injector = None  # 聊天注入回调
         self._step_callback = None  # 步数传感器读取回调 (async () -> Optional[int])
-        self._sleep_prompt_callback = None  # 睡眠弹窗推送回调 (async (sleep_type) -> None)
-
-    def set_sleep_prompt_callback(self, callback):
-        self._sleep_prompt_callback = callback
-
-    def set_chat_injector(self, injector):
-        self._chat_injector = injector
 
     def set_step_callback(self, callback):
         """设置步数传感器读取回调。callback: async () -> Optional[int] (累计步数)"""
@@ -284,9 +275,8 @@ class HealthTracker:
         logger.info(f"[HealthTracker] 睡眠开始 ({sleep_type})")
 
     async def _on_sleep_end(self, sleep_type: str, new_status: str):
-        """睡眠结束：记录区间 + 大睡觉(sleeping)时推送睡眠弹窗。"""
+        """睡眠结束时记录状态区间。"""
         logger.info(f"[HealthTracker:SLEEP_END] 睡眠结束: {sleep_type}→{new_status}")
-        today = datetime.now().strftime("%Y-%m-%d")
         start_entry = _cache.get("sleep_start")
         if start_entry:
             start_ts = start_entry["value"].get("start_ts")
@@ -296,46 +286,25 @@ class HealthTracker:
                 "end_ts": datetime.now().strftime("%Y-%m-%dT%H:%M:%S")
             })
 
-        # 大睡觉(sleeping)结束时推送弹窗——napping 不弹
-        if sleep_type == "sleeping" and self._sleep_prompt_callback:
-            # 清除旧状态，设置为 pending
-            put_cache("sleep_data_status", {"status": "pending", "date": today})
-            try:
-                await self._sleep_prompt_callback(sleep_type)
-            except Exception as e:
-                logger.warning(f"[HealthTracker] 睡眠弹窗推送失败: {e}")
-
-    async def trigger_manual_capture(self, data_type: str) -> Dict[str, Any]:
+    async def capture_steps(self) -> Dict[str, Any]:
         """手动触发采集（供 API 调用）。"""
         from .sync_manager import get_sync_manager
         sm = get_sync_manager()
 
         # 步数：传感器差值法（当前累计值 − 今日基线 = 今日步数）
-        if data_type == "steps":
-            if self._step_callback:
-                try:
-                    data = await self.get_steps()
-                    steps = data.get("steps")
-                    if steps is None:
-                        return {"success": False, "error": "步数传感器不可用（手机未连接或传感器无数据）。请确认手机已连接且已授权活动识别权限。"}
-                    await sm.on_capture_success("steps")
-                    return {"success": True, "data": {"steps": steps, "value": steps}, "source": "sensor", "freshness": data.get("freshness")}
-                except asyncio.TimeoutError:
-                    return {"success": False, "error": "步数传感器读取超时"}
-                except Exception as e:
-                    return {"success": False, "error": f"步数传感器失败: {e}"}
-            return {"success": False, "error": "步数传感器不可用（手机未连接）"}
-
-        # 睡眠：手动上传截图 → GLM-4V 分析（唯一路径）
-        if data_type == "sleep":
-            # 清除之前的 skip 状态 + 重新推送弹窗
-            put_cache("sleep_data_status", {"status": "pending", "date": datetime.now().strftime("%Y-%m-%d")})
-            if self._sleep_prompt_callback:
-                try:
-                    await self._sleep_prompt_callback("sleeping")
-                except Exception as e:
-                    logger.warning(f"[HealthTracker] 手动采集睡眠弹窗推送失败: {e}")
-            return {"success": False, "error": "请在弹出的对话框中上传睡眠报告截图。如未弹出，请检查手机MIRROW是否在前台。"}
+        if self._step_callback:
+            try:
+                data = await self.get_steps()
+                steps = data.get("steps")
+                if steps is None:
+                    return {"success": False, "error": "步数传感器不可用（手机未连接或传感器无数据）。请确认手机已连接且已授权活动识别权限。"}
+                await sm.on_capture_success("steps")
+                return {"success": True, "data": {"steps": steps, "value": steps}, "source": "sensor", "freshness": data.get("freshness")}
+            except asyncio.TimeoutError:
+                return {"success": False, "error": "步数传感器读取超时"}
+            except Exception as e:
+                return {"success": False, "error": f"步数传感器失败: {e}"}
+        return {"success": False, "error": "步数传感器不可用（手机未连接）"}
 
     # ─── 步数计算核心（唯一入口，所有路径必须经此计算今日步数）────────
 

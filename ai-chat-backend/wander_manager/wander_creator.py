@@ -194,11 +194,11 @@ class WanderCreator:
         from .runtime_decision_adapters import DecisionContext
         from .runtime_runner import RuntimeContextBundle
         from .self_reflection_adapter import SelfReflectionContext
-        from .user_status import get_user_status_context
+        from .user_status import get_user_status_context_rich
         persona = get_latest_persona_prompt() or ''
         session_id = get_active_session_id() or ''
         mood = self._readings.mood()
-        user_status = get_user_status_context() or ''
+        user_status = get_user_status_context_rich() or ''
         away = self._readings.away_context()
         physical_idle = _format_elapsed(self._readings.physical_idle_seconds())
         status_duration = _status_duration_text()
@@ -219,6 +219,10 @@ class WanderCreator:
         except Exception:
             capability_catalog = '本次未取得现役身体事实。'
         return RuntimeContextBundle(plan=RuntimeContext(persona=persona, session_id=session_id, mood=mood, user_status=user_status, away_duration=away, status_duration=status_duration, private_message_idle=private_message_idle, physical_idle=physical_idle, today_wander=today_wander, today_facts=today_facts, today_counts=today_counts), decision=decision, self_reflection=SelfReflectionContext(persona=persona, session_id=session_id, user_status=user_status, trigger_reason='自主倾向', capability_catalog=capability_catalog, wish_context=wish_context))
+
+    def get_probability_status(self) -> dict:
+        """获取旧引擎概率状态；v3 不把它冒充当前活动倾向。"""
+        return {'active': False, 'selection': 'v3_model_plan'}
 
     async def _create_loop(self):
         """后台事件创建循环"""

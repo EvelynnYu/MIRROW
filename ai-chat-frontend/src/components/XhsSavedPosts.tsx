@@ -23,11 +23,11 @@ export default function XhsSavedPosts() {
   };
   useEffect(() => { void load(''); }, []);
   return <div className="xhs-post-shelf">
-    <p>这里是 AI 在 MIRROW 本地留下的帖子，不是小红书平台收藏夹。只有 AI 实际读过并选择留下的帖子会出现。</p>
+    <p>这里保存 AI 以前在 MIRROW 留下的帖子。新收藏在你已连接的小红书账号里，可以请 AI 在收藏中搜索。</p>
     <div className="xhs-post-shelf-search"><input value={query} onChange={event => setQuery(event.target.value)} onKeyDown={event => { if (event.key === 'Enter') void load(); }} placeholder="搜标题、可见内容或 AI 的理由" /><button onClick={() => void load()} disabled={busy}>查找</button></div>
     {error && <p role="alert">{error}</p>}
     {busy && <p>正在翻看…</p>}
-    {!busy && !items.length && <p>还没有留帖。AI 以后遇见想留下的帖子，会把真实阅读记录放在这里。</p>}
+    {!busy && !items.length && <p>没有匹配的本地留帖。</p>}
     <div className="xhs-post-shelf-list">{items.map(item => <article key={item.post_key}>
       <small>🍠 AI 留帖 · {item.first_seen_at.slice(0, 16).replace('T', ' ')}</small><h4>{item.title || '无标题帖子'}</h4>
       <p>{item.summary}</p>{item.last_reason && <blockquote>AI 当时想留下：{item.last_reason}</blockquote>}

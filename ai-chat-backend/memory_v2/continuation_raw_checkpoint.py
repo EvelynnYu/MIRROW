@@ -149,16 +149,20 @@ def returned_dates(connection, source_namespace, before_active_date, *, target_a
     if not folder.is_dir():
         return ()
     from .repair_batches import current_settlement_clause
-    rows = connection.execute(f"""SELECT s.active_date,r.id,r.input_digest FROM day_settlements s
+    from .continuation_replan import current_page_refs
+    from .continuation_queue import date_scope
+    scope, params = date_scope(target_active_dates)
+    rows = connection.execute(f"""SELECT s.active_date,r.id,r.input_digest,r.settlement_id,r.candidate_refs_json FROM day_settlements s
         JOIN continuation_page_requests r ON r.settlement_id=s.id
         LEFT JOIN {output_relation(connection)} o ON o.page_id=r.id
         LEFT JOIN continuation_page_commits c ON c.page_id=r.id
         LEFT JOIN continuation_page_blocks b ON b.page_id=r.id
         WHERE s.source_namespace=? AND s.active_date<? AND c.page_id IS NULL AND b.page_id IS NULL
-          AND (o.page_id IS NULL OR o.status!='validated') AND {current_settlement_clause(connection)}""", (source_namespace, before_active_date))
+          AND (o.page_id IS NULL OR o.status!='validated') AND {current_settlement_clause(connection)}{scope}""",
+        (source_namespace, before_active_date, *params))
     dates = set()
     for row in rows:
-        if target_active_dates is not None and row['active_date'] not in target_active_dates:
+        if not current_page_refs(connection, row['settlement_id'], json.loads(row['candidate_refs_json'])):
             continue
         try:
             value = json.loads((folder / (row['id'] + '.json')).read_text('utf8'))

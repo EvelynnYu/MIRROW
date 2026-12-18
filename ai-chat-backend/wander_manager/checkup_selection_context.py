@@ -63,8 +63,7 @@ def passive_selection_context(*, now):
         'source': '与主聊天共用的 activity_summary 已有事实投影，非本次新采集',
         'text': build_activity_summary_section() or '当前没有可用的统一活动摘要',
     }
-    return ('[感官选择前的被动设备事实]\n'
-            '来源：哨兵已有非图像采样，不是本节点新执行的感官结果。'
-            '键鼠空闲秒数截至各自采样时刻，本地物理输入与远程输入分别记录；'
-            '手机亮屏或熄屏是设备状态，不代表本人正在操作或已经入睡。\n'
+    return ("""[先前采样｜哨兵]
+键鼠闲了多久，看各自采样时间；本机和远程操作分开记。手机亮没亮能看见，人类伙伴在用还是睡着，还得看别的线索。
+"""
             + json.dumps(facts, ensure_ascii=False))

@@ -41,19 +41,16 @@ def experience_overview(items: list[dict], subject_label: str, *, provided_node_
             key = ("unresolved", index)
         groups.setdefault(key, []).append((index + 1, item))
 
+    owner = "你" if subject_label == "K" else subject_label
     lines = [
-        f"{subject_label}的近期音乐经历概览（所选窗口共 {len(items)} 条记录）：",
-        "归组依据为原记录中相同的曲名、歌手与体验主体，歌曲版本未另行核对。",
-        "次数是记录次数，不等于实际播放次数或稳定偏好。感受属于各自发生时间；"
-        "首末原述是样本，中间原述仍保存在来源记录中，并未被判定为同义。",
-        "本段回看已结束的音乐经历。选歌前的起意与体验后感受分开存放；"
-        "起意仍在逐次来源记录，本概览不将其列作体验维度或当前待办。",
+        f"{owner}的近期音乐经历（共 {len(items)} 条记录；按曲名与歌手归组，首末原述为样本，中间原述仍存原档、并未被判定为同义）：",
     ]
     # Last occurrence orders groups, not their first appearance in the window.
     for group in sorted(groups.values(), key=lambda group: group[-1][0]):
         first, last = group[0][1], group[-1][1]
-        lines.append(f"歌曲：《{last['title']}》— {last['artist']}；记录 {len(group)} 次；"
-                     f"时间：{first['created_at']} 至 {last['created_at']}")
+        when = (first['created_at'] if first['created_at'] == last['created_at']
+                else f"{first['created_at']} 至 {last['created_at']}")
+        lines.append(f"歌曲：《{last['title']}》— {last['artist']}；记录 {len(group)} 次；时间：{when}")
         modes = Counter(item["mode"] for _, item in group)
         lines.append("材料构成：" + "；".join(
             f"{_MODES.get(mode, '未确认材料类型')} {count} 条"
@@ -61,7 +58,7 @@ def experience_overview(items: list[dict], subject_label: str, *, provided_node_
 
         provided = provided_node_reflections or {}
         represented = {index for index, item in group
-                       if item.get("source") == "AI 漫想节点反思"
+                       if item.get("source") == "K 漫想节点反思"
                        and item["source_id"].startswith("wander-node:")
                        and item["reaction"]
                        and provided.get(item["source_id"][len("wander-node:"):]) == item["reaction"]}

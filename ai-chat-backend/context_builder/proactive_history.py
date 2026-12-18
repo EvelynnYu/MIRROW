@@ -20,7 +20,7 @@ from diary_structured import structured_data_is_usable
 from context_builder.event_history_adapter import adapt_history_for_context
 
 
-PROACTIVE_RECIPES = frozenset({"WANDER_PUSH", "SENTINEL_PUSH", "REMINDER_PUSH"})
+PROACTIVE_RECIPES = frozenset({"WANDER_PUSH", "SENTINEL_PUSH", "REMINDER_PUSH", "SELF_TASK"})
 SCENE_GAP_SECONDS = 2 * 60 * 60
 SCENE_MAX_MESSAGES = 12
 SCENE_MAX_CHARS = 4200
@@ -53,14 +53,14 @@ def _role_label(message: Dict[str, Any]) -> str:
     if role == "user":
         return "人类伙伴"
     if message.get("is_wander"):
-        return "AI·漫想"
+        return "K·漫想"
     if message.get("is_sentinel"):
-        return "AI·哨兵"
+        return "K·哨兵"
     if message.get("is_reminder"):
-        return "AI·提醒"
+        return "K·提醒"
     if role == "system":
         return "系统"
-    return "AI"
+    return "K"
 
 
 def _normalise_messages(messages: Iterable[Dict[str, Any]]) -> List[Dict[str, Any]]:

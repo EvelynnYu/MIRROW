@@ -1,10 +1,60 @@
 """Attach verified complete source units to continuation judgment requests."""
 import copy
+from itertools import groupby
 import json
 from dataclasses import asdict
 
 from .conversation_source import digest_text
 from .models import SourceRef
+
+
+def expand_owned_parts(parts, source_map):
+    """Expand whole_source references back into source-bound span dicts."""
+    from .formal_box_parts import locations
+
+    for part in parts:
+        ref = part.get("whole_source")
+        if ref is None:
+            yield part
+            continue
+        body = source_map[ref]
+        for span in locations(ref, body).values():
+            start, end = span["span_start"], span["span_end"]
+            yield {"ref": ref, "span_start": start, "span_end": end, "text": body[start:end]}
+
+
+def compact_owned_parts(sources, event_evidence):
+    """Replace contiguous complete-source owned_parts spans with lossless whole_source tokens."""
+    source_map = {item["ref"]: item["text"] for item in sources}
+    if len(source_map) != len(sources):
+        raise ValueError("continuation_source_key_conflict")
+    compacted = []
+    for entry in event_evidence:
+        if "owned_parts" not in entry:
+            compacted.append(entry)
+            continue
+        before = entry["owned_parts"]
+        out = []
+        for ref, seq in groupby(before, key=lambda v: v["ref"]):
+            pieces = list(seq)
+            text = source_map[ref]
+            for item in pieces:
+                start, end = item["span_start"], item["span_end"]
+                if not 0 <= start <= end <= len(text) or item["text"] != text[start:end]:
+                    raise ValueError("continuation_owned_parts_changed")
+            if (
+                "".join(p["text"] for p in pieces) == text
+                and pieces == list(expand_owned_parts([{"whole_source": ref}], source_map))
+            ):
+                out.append({"whole_source": ref})
+            else:
+                out.extend(pieces)
+        if list(expand_owned_parts(out, source_map)) != before:
+            raise ValueError("continuation_owned_parts_compaction_mismatch")
+        updated = dict(entry)
+        updated["owned_parts"] = out
+        compacted.append(updated)
+    return compacted
 
 
 def manifest(connection, events):
@@ -35,7 +85,7 @@ class SourceBoundContinuationModel:
         self.source, self.model = source, model
         self.capture_returned = capture_returned
 
-    def _material(self, entries):
+    def _material(self, entries, *, compact_owned: bool = False):
         refs, hashes = [], {}
         for entry in entries:
             for row in entry['sources']:
@@ -72,11 +122,16 @@ class SourceBoundContinuationModel:
                                   'text': by_id[mid].content[part['span_start']:part['span_end']]})
                 item['owned_parts'] = owned
             event_evidence.append(item)
+        sources_payload = [
+            {'ref': numbered[m.message_id], 'time': m.timestamp, 'active_date': m.active_date,
+             'role': m.role, 'source_kind': m.source_kind, 'event_type': m.event_type,
+             'text': m.content, 'recorded_music': copy.deepcopy(list(m.recorded_music))}
+            for m in messages
+        ]
+        if compact_owned:
+            event_evidence = compact_owned_parts(sources_payload, event_evidence)
         return {
-            'sources': [{'ref': numbered[m.message_id], 'time': m.timestamp, 'active_date': m.active_date,
-                         'role': m.role, 'source_kind': m.source_kind, 'event_type': m.event_type,
-                         'text': m.content, 'recorded_music': copy.deepcopy(list(m.recorded_music))}
-                        for m in messages],
+            'sources': sources_payload,
             'event_evidence': event_evidence,
         }
 
@@ -84,9 +139,10 @@ class SourceBoundContinuationModel:
         messages = copy.deepcopy(kwargs['messages'])
         payload = json.loads(messages[-1]['content'])
         entries = payload.pop('source_manifest', None)
+        compact_owned = bool(payload.pop('compact_owned_parts', False))
         if entries is None:
             return kwargs
-        payload.update(self._material(entries))
+        payload.update(self._material(entries, compact_owned=compact_owned))
         messages[-1]['content'] = json.dumps(payload, ensure_ascii=False, separators=(',', ':'))
         return {**kwargs, 'messages': messages}
 
@@ -94,15 +150,16 @@ class SourceBoundContinuationModel:
         messages = copy.deepcopy(kwargs['messages'])
         payload = json.loads(messages[-1]['content'])
         entries = payload.pop('source_manifest', None)
+        compact_owned = bool(payload.pop('compact_owned_parts', False))
         if entries is None:  # Original wire for an explicit legacy retry.
             return await self.model(**kwargs)
-        evidence = self._material(entries)
+        evidence = self._material(entries, compact_owned=compact_owned)
         payload.update(evidence)
         messages[-1]['content'] = json.dumps(payload, ensure_ascii=False, separators=(',', ':'))
         result = await self.model(**{**kwargs, 'messages': messages})
         if self.capture_returned is not None:
             self.capture_returned(result)
-        if self._material(entries) != evidence:
+        if self._material(entries, compact_owned=compact_owned) != evidence:
             raise ValueError('continuation_sources_changed_during_request')
         return result
 

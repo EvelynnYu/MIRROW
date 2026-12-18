@@ -53,6 +53,14 @@ def _call_with_optional_chronicle(func: Callable, value: Any, chronicle: Any) ->
         return func(value)
 
 
+# Shared chat/Wander bookmark context window.
+_bookmark_context_window = 3
+
+def set_bookmark_context_window(n: int):
+    global _bookmark_context_window
+    _bookmark_context_window = max(1, min(10, n))
+
+
 class HistoricalConversationReader:
     """Read one bounded snapshot from a scene anchor or historical day.
 
@@ -86,6 +94,30 @@ class HistoricalConversationReader:
         self.max_messages = max(1, int(max_messages))
         self.max_chars = max(200, int(max_chars))
         self.date_limit = max(1, int(date_limit))
+
+    def bookmark_context_rows(self, bookmark: dict[str, Any]) -> list[dict[str, Any]]:
+        """Read context through the chronicle, then normalize it as raw rows."""
+        rows: list[dict[str, Any]] = []
+        session_id = str(bookmark.get("session_id") or "")
+        message_id = str(bookmark.get("original_msg_id") or "")
+        if session_id and message_id:
+            try:
+                before, target, after = self.chronicle.get_message_context_by_id(
+                    session_id, message_id, before=_bookmark_context_window, after=_bookmark_context_window
+                )
+                rows = list(before or []) + ([target] if target else []) + list(after or [])
+            except Exception:
+                rows = []
+        if not rows:
+            rows = [{
+                "message_id": message_id,
+                "session_id": session_id,
+                "timestamp": bookmark.get("original_timestamp") or "",
+                "active_date": str(bookmark.get("original_timestamp") or "")[:10],
+                "role": bookmark.get("role") or "assistant",
+                "content": bookmark.get("content") or "",
+            }]
+        return self.bound_snapshot(rows, source_date=str(bookmark.get("original_timestamp") or "")[:10])
 
     def _picker(self) -> Callable[..., Optional[dict]]:
         if self.scene_picker is not None:

@@ -14,15 +14,11 @@ from typing import Any, Optional
 TOOL_NAME = "band_touch"
 
 
-def output_instruction(*, additional_action: bool = False) -> str:
-    return (
-        "\n你可以自主选择是否用手环吸引人类伙伴注意；这是可选的小手段，不必每次使用。"
-        "不用时只输出消息正文。使用时只在正文末尾另起一行追加一次："
-        "纯震动整行写 @band_touch@；附纸条整行写 @band_touch 纸条正文@，"
-        "纸条正文放在两个 @ 之间，送出后同时震动。"
-        + ("其他可用动作见后续工具合同。" if additional_action else "除此之外没有可用工具。")
-        + "动作请求不等于执行成功，正文不得声称已经写入或人类伙伴已经看到。"
-    )
+def output_instruction() -> str:
+    from behavior_scheduler.band_touch_tool import BandTouchTool
+
+    return ("\n想和人类伙伴说的话写在聊天里就好。" + BandTouchTool.wrist_note_guide
+            + "手环动作写在正文末尾，每条消息最多一次。")
 
 
 def split_output(content: str) -> tuple[str, Optional[dict[str, Any]], str]:

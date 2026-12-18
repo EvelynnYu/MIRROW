@@ -31,7 +31,7 @@ const ConversationCovenantOverlay: React.FC<Props> = ({
 
     {activationNotice && (
       <div className="covenant-activation-notice" role="status">
-        约定已生效，30:00 后自动聊到这里
+        晚安约定已生效
       </div>
     )}
 

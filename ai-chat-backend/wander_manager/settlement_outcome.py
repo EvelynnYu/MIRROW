@@ -27,6 +27,20 @@ def constrain_unexecuted(decision, activity, nodes, reason):
                       for n in nodes))
     decision.summary = ('没有新评论或艾特，本次查看已结束。' if no_new
                         else '本次尚未执行就结束了，没有新增经历。')
+    if reason == SettlementReason.EXECUTION_ERROR:
+        from .stop_reason import xhs_inbox_failure
+        decision.summary = xhs_inbox_failure(activity,nodes) or decision.summary
+    if activity.get('activity_type') == 'browse_bookmarks' and nodes and reason != SettlementReason.USER_INTERRUPT:
+        selection = (nodes[-1].get('source_payload') or {}).get('material_selection') or {}
+        if selection.get('reason'):
+            from .bookmark_selection import describe
+            decision.summary = describe(selection['reason'], selection)
+    if activity.get('activity_type') == 'sleep' and reason == SettlementReason.USER_INTERRUPT:
+        decision.summary = ('人类伙伴发来消息，这次休息中断了。' if activity.get('abort_reason') == 'user_message'
+                            else '这次休息中断了。')
+    if activity.get('activity_type') == 'browse_xiaohongshu' and any(
+            n.get('execution_error') == 'profile_not_found' for n in nodes):
+        decision.summary = '在小红书搜索了账号，没有找到能核对的主页，这次没读到帖子。'
     decision.retained_impression = ''
     decision.retained_node_ids = []
     decision.purpose_outcome = None

@@ -11,7 +11,7 @@ Agent Tools 适配器
 使用方式：
     from agent_tools_adapter import AgentToolsAdapter
 
-    adapter = AgentToolsAdapter.for_deepseek(api_key="...")
+    adapter = AgentToolsAdapter.for_deepseek(api_key=key, model=profile.model)
     adapter.register_tools([weather_tool, screenshot_tool])
 
     result = await adapter.execute("北京天气怎么样？")
@@ -48,7 +48,7 @@ class AgentToolsAdapter:
     def for_deepseek(
         cls,
         api_key: str = None,
-        model: str = "deepseek-v4-pro",
+        model: str = None,
         base_url: str = None,
     ) -> "AgentToolsAdapter":
         """创建DeepSeek适配器"""
@@ -78,6 +78,7 @@ class AgentToolsAdapter:
         base_url: str,
         model: str,
         compact_flash_responses: bool = True,
+        auth_mode: str = "",
     ) -> "AgentToolsAdapter":
         """创建通用OpenAI兼容适配器"""
         wrapper = OpenAICompatibleWrapper(
@@ -85,6 +86,7 @@ class AgentToolsAdapter:
             base_url=base_url,
             model=model,
             compact_flash_responses=compact_flash_responses,
+            auth_mode=auth_mode,
         )
         return cls(wrapper)
 
@@ -176,20 +178,15 @@ class AgentToolsAdapter:
             "action_directives": action_directives,
             "vision_envelope": vision_envelope,
             "request_user_content": result.get("request_user_content"),
-            "has_tool_call": tool_call is not None or bool(action_directives),
+            "has_tool_call": bool(tool_call or action_directives or (vision_envelope or {}).get("action_blocks")),
             "error": result.get("error"),
             "refusal": bool(result.get("refusal")),
         }
 
     def get_tools_description(self) -> str:
         """获取工具描述（兼容现有接口）"""
-        tools_desc = []
-        for name, info in self._wrapper.tools.items():
-            tools_desc.append(
-                f"- {name}: {info['description']}\n"
-                f"  参数: {info['schema_nl']}"
-            )
-        return "\n".join(tools_desc)
+        from .tool_guidance import build_stable_tool_guidance
+        return build_stable_tool_guidance(self._wrapper.tools)
 
     async def aclose(self) -> None:
         """Close an initialized provider client after a runtime profile swap."""
@@ -218,7 +215,12 @@ class ToolAdapter:
         self.flash_description = getattr(base_tool, 'flash_description', '')
         self.input_schema = getattr(base_tool, 'parameters_schema', {})
         self.pro_guide = getattr(base_tool, 'pro_guide', '')
-        self.visible_to_pro = getattr(base_tool, 'visible_to_pro', True)
+        self.turn_scoped = getattr(base_tool, 'turn_scoped', False)
+        self._registered_visibility = getattr(base_tool, 'visible_to_pro', True)
+
+    @property
+    def visible_to_pro(self):
+        return self._base_tool.visible_to_pro if self.turn_scoped else self._registered_visibility
 
     def run(self, params: Dict[str, Any]) -> Dict[str, Any]:
         """执行工具（同步包装）"""

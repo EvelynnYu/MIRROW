@@ -2,6 +2,7 @@
 from typing import Any, Callable
 
 from .sidecar import FAMILIES
+from .resonance import resonance_origin
 
 SHORT_LABEL_LIMIT = 16
 BACKGROUND_LIMIT = 3
@@ -20,14 +21,6 @@ def foreground_feelings(items: list[dict[str, Any]]) -> list[dict[str, Any]]:
             if len(result) == 3:
                 break
     return result
-
-
-def resonance_origin(authorship, *, display=False):
-    if authorship == 'human_explicit':
-        return '你主动记录' if display else '人类伙伴主动记录'
-    if authorship == 'human_correction':
-        return '你手工纠正' if display else '人类伙伴手工纠正'
-    return '近期表达中识别' if display else '近期表达中识别到'
 
 
 def background_feelings(items: list[dict[str, Any]]) -> list[dict[str, Any]]:
@@ -50,7 +43,8 @@ def background_feelings(items: list[dict[str, Any]]) -> list[dict[str, Any]]:
             continue
         seen.add(label)
         result.append({'label': label, 'effective_intensity': item.get('effective_intensity', 0),
-                       'authorship': item.get('authorship', 'observer_inferred')})
+                       'authorship': item.get('authorship', 'observer_inferred'),
+                       'source_refs': [{'source_type': ref.get('source_type')} for ref in item.get('source_refs', [])]})
         if len(result) == BACKGROUND_LIMIT:
             break
     return result
@@ -67,12 +61,12 @@ def background_sentence(state, *, clean, level_word, resonance=False, display=Fa
         if not label:
             continue
         level = level_word(float(item.get('effective_intensity', 0) or 0))
-        origin = resonance_origin(item.get('authorship'), display=display) if resonance else ''
+        origin = resonance_origin(item, display=display, background=True) if resonance else ''
         groups.setdefault((origin, level), []).append(label)
     for (origin, level), labels in groups.items():
         prefix = ('心底还留着淡淡的' if level == '轻微的' else '背景里还留有' + level)
         if resonance:
-            prefix = origin + '的背景余韵：' + ('淡淡的' if level == '轻微的' else level)
+            prefix = origin + ('淡淡的' if level == '轻微的' else level)
         parts.append(prefix + '、'.join(labels))
     return '；'.join(parts) + '。' if parts else ''
 
@@ -85,8 +79,8 @@ def render_self_context(state: dict[str, Any], *, clean: Callable, level_word: C
     cap = max(100, int(cap))
     background_line = background_sentence(state, clean=clean, level_word=level_word)
     if not items and not background_line:
-        return '[AI自身当前的情绪]\n目前没有新的持久化情绪投影。'
-    lines = ['[AI自身当前的情绪]']
+        return '[你此刻的心情]\n此刻心境平和，暂无新的明显情绪波动。'
+    lines = ['[你此刻的心情]']
     details = []
     for index, item in enumerate(items):
         # Reserve space for a complete background sentence before reasons.
@@ -94,7 +88,7 @@ def render_self_context(state: dict[str, Any], *, clean: Callable, level_word: C
         level = level_word(float(item.get('effective_intensity', 0) or 0))
         lines.append(('当前主导：' if index == 0 else '仍有余留：') + level + label)
         age_text = item.get('continuity_text') or ''
-        reason = clean(item.get('reason') or '', 120)
+        reason = clean(item.get('reason') or '', 120) or '未知原因'
         details.append('；'.join(part for part in (age_text, reason) if part))
     suffix = '\n' + background_line if background_line else ''
     while len('\n'.join(lines) + suffix) > cap and len(lines) > 2:
@@ -104,9 +98,9 @@ def render_self_context(state: dict[str, Any], *, clean: Callable, level_word: C
         suffix = ''
     remaining = cap - len('\n'.join(lines) + suffix)
     for index, detail in enumerate(details):
-        if detail and remaining >= 5:
+        if detail and remaining >= 3:
             budget = min(len(detail) + 2, remaining // max(1, len(details) - index))
-            if budget >= 5:
+            if budget >= len(detail) + 2 or budget >= 5:
                 text = detail if len(detail) + 2 <= budget else detail[:budget - 3] + '…'
                 addition = '（' + text + '）'
                 lines[index + 1] += addition

@@ -6,6 +6,7 @@ from types import SimpleNamespace
 
 from .encoding import EncodingContractError
 from .day_settlement_checkpoint import CheckpointError, _digest, atomic_write
+from .formal_box_sanitize import decode_json_object
 from .formal_box_summary import messages
 
 
@@ -97,9 +98,13 @@ def validate_return(raw, storage, rows, groups, *, parser):
     Only local parser aliases change. Original messages, offsets, returned JSON
     and day-wide addresses remain intact for final assembly and checkpoints.
     """
-    value = json.loads(raw) if isinstance(raw, str) else raw
-    if not isinstance(value, dict) or set(value) != {'boxes'} or not isinstance(value['boxes'], list):
-        raise EncodingContractError('formal_summary_root')
+    notes = []
+    value = decode_json_object(raw, root_error='formal_summary_root', required=('boxes',), notes=notes)
+    if not isinstance(value['boxes'], list):
+        raise EncodingContractError(
+            'formal_summary_root',
+            repair_details=(f'root.boxes 必须是数组，实际类型：{type(value["boxes"]).__name__}',),
+        )
     wanted = {ref for box in groups['boxes'] for ref in box['source_refs']}
     wanted.update(groups['non_event_source_refs'])
     selected = [(f's{i}', row) for i, row in enumerate(rows, 1) if f's{i}' in wanted]
@@ -113,18 +118,31 @@ def validate_return(raw, storage, rows, groups, *, parser):
             raise EncodingContractError('formal_summary_batch_evidence_ref')
         return aliases[parent] + separator + part
 
+    def translate_evidence_ref(ref):
+        if not isinstance(ref, str):
+            return ref
+        parent, separator, part = ref.rpartition(':p')
+        if not separator or parent not in aliases:
+            return f'__out_of_batch__:{ref}'
+        return aliases[parent] + separator + part
+
     local_groups = {'boxes': [{**box, 'source_refs': [aliases[ref] for ref in box['source_refs']],
                      'owned_part_refs': [local_part(ref) for ref in box['owned_part_refs']]}
                     for box in groups['boxes']],
                     'non_event_source_refs': [aliases[ref] for ref in groups['non_event_source_refs']]}
     translated = deepcopy(value)
-    for box in translated['boxes']:
-        if not isinstance(box, dict) or not isinstance(box.get('behavior_evidence'), list):
-            raise EncodingContractError('formal_summary_fields')
-        for evidence in box['behavior_evidence']:
-            if not isinstance(evidence, dict):
-                raise EncodingContractError('formal_box_behavior')
-            evidence['evidence_ref'] = local_part(evidence.get('evidence_ref'))
+    for idx, box in enumerate(translated['boxes']):
+        if not isinstance(box, dict):
+            raise EncodingContractError(
+                'formal_summary_fields',
+                repair_details=(f'boxes[{idx}] 必须是 JSON 对象，实际类型：{type(box).__name__}',),
+            )
+        raw_evidence = box.get('behavior_evidence')
+        if not isinstance(raw_evidence, list):
+            continue
+        for evidence in raw_evidence:
+            if isinstance(evidence, dict) and 'evidence_ref' in evidence:
+                evidence['evidence_ref'] = translate_evidence_ref(evidence.get('evidence_ref'))
     local_rows = tuple(row for _, row in selected)
     local_plan = SimpleNamespace(batch=storage.batch,
         batch_sources=tuple(row.as_batch_source_ref() for row in local_rows))

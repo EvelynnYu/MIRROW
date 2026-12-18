@@ -40,6 +40,23 @@ class DayEndAnalysisError(RuntimeError):
         super().__init__('话题分析部分失败，请查看任务与认知维护记录')
 
 
+def memory_failure_metadata(error):
+    """Use complete failure identities, never the bounded display message."""
+    failures = getattr(error, 'failures', ())
+    if not failures:
+        return {}
+    dates = sorted({item['source_date'] for item in failures})
+    continuation_only = all(item['stage'] == 'continuation' for item in failures)
+    title = '历史事件关联' if continuation_only else '记忆维护'
+    return {
+        'label': f'Memory V2 {title}（{"、".join(dates)}）',
+        'purpose': 'memory_continuation' if continuation_only else 'memory_recovery',
+        'source_date': dates[0] if len(dates) == 1 else '',
+        'failed_dates': dates,
+        'failures': [dict(item) for item in failures],
+    }
+
+
 async def stop_tracked_tasks(registry):
     """Finish cancellation and receipt cleanup before shared clients close."""
     current = asyncio.current_task()

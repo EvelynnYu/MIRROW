@@ -18,9 +18,16 @@ class DaySettlementProviderError(RuntimeError):
 class FlashDaySettlementModelAdapter:
     """Keep provider content in-memory and expose only bounded usage diagnostics."""
 
-    def __init__(self, *, usage_tag: str = "memory_v2_day_settlement_experiment", authority_source=None) -> None:
+    def __init__(
+        self,
+        *,
+        usage_tag: str = "memory_v2_day_settlement_experiment",
+        authority_source=None,
+        enable_independent_review: bool = False,
+    ) -> None:
         self.usage_tag = usage_tag
         self.authority_source = authority_source
+        self.enable_independent_review = enable_independent_review
         self.call_count = 0
         self.prompt_tokens = 0
         self.completion_tokens = 0

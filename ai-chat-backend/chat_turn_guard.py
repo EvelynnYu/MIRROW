@@ -21,6 +21,7 @@ class _TurnRecord:
     updated_at: float
     completed: bool
     stable_identity: bool
+    source_key: str = ""
 
 
 class ChatTurnGuard:
@@ -40,11 +41,11 @@ class ChatTurnGuard:
         self._lock = threading.Lock()
         self._mutations: set[str] = set()
 
-    def _running_locked(self, session_id: str) -> bool:
-        return any(record.session_id == session_id and not record.completed
+    def _running_locked(self, session_id: str | None) -> bool:
+        return any((session_id is None or record.session_id == session_id) and not record.completed
                    for record in self._records.values())
 
-    def is_running(self, session_id: str) -> bool:
+    def is_running(self, session_id: str | None = None) -> bool:
         with self._lock:
             return self._running_locked(session_id)
 
@@ -99,6 +100,7 @@ class ChatTurnGuard:
         user_message_id: str,
         content: str,
         fallback_anchor: str = "",
+        source_message_id: str = "",
     ) -> Optional[str]:
         """Return an opaque claim token, or ``None`` for a replay."""
         key, stable = self._key(
@@ -112,9 +114,10 @@ class ChatTurnGuard:
             if key in self._records:
                 return None
             self._terminal.pop(key, None)
+            source_key = self._key(session_id, source_message_id, "")[0] if source_message_id else ""
             self._records[key] = _TurnRecord(
                 session_id=session_id,
-                updated_at=now, completed=False, stable_identity=stable,
+                updated_at=now, completed=False, stable_identity=stable, source_key=source_key,
             )
         return key
 
@@ -125,9 +128,13 @@ class ChatTurnGuard:
         key, _ = self._key(session_id, user_message_id, "")
         with self._lock:
             record = self._records.get(key)
-            if record is not None:
-                return "completed" if record.completed else "running"
-            return self._terminal.get(key, "unknown")
+            if record and not record.completed:
+                return "running"
+            # A restored client knows the original user row, even when the new
+            # reply is owned by a separate regeneration operation.
+            if any(r.source_key == key and not r.completed for r in self._records.values()):
+                return "running"
+            return self._terminal.get(key, "completed" if record else "unknown")
 
     def _remember_terminal(self, token: str, status: str) -> None:
         self._terminal[token] = status
@@ -145,6 +152,8 @@ class ChatTurnGuard:
                 record.updated_at = self._clock()
                 if record.stable_identity:
                     self._remember_terminal(token, "completed")
+                if record.source_key:
+                    self._remember_terminal(record.source_key, "completed")
 
     def fail(self, token: Optional[str]) -> None:
         """Release a turn that failed before producing an authoritative reply."""
@@ -156,6 +165,8 @@ class ChatTurnGuard:
                 self._records.pop(token, None)
                 if record.stable_identity:
                     self._remember_terminal(token, "failed")
+                if record.source_key:
+                    self._remember_terminal(record.source_key, "failed")
 
 
 _GUARD = ChatTurnGuard()

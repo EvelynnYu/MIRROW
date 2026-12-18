@@ -5,7 +5,9 @@ resolved 只改变状态，不复制到其他存储。
 """
 
 import os
+import re
 import sqlite3
+import unicodedata
 import uuid
 from contextlib import contextmanager
 from datetime import datetime, timedelta
@@ -16,6 +18,51 @@ from typing import Iterator, Optional
 DEFAULT_DB_PATH = Path(__file__).parent.parent / "events" / "open_loops.db"
 FOREGROUND_HOURS = max(1, int(os.environ.get("MIRROW_OPEN_LOOP_FOREGROUND_HOURS", "48")))
 FADE_HOURS = max(FOREGROUND_HOURS + 1, int(os.environ.get("MIRROW_OPEN_LOOP_FADE_HOURS", "168")))
+
+_LOOP_ID_RE = re.compile(r"\bloop_[0-9a-f]{8,16}\b", re.IGNORECASE)
+_ACTION_PREFIX_RE = re.compile(
+    r"^(?:结束|结算|放下|关闭|完成|取消|删除|移除|延续|继续保留|保留|暂放|推迟|修改|更新|改写|原句|挂念|线索|release|reinforce|snooze|revise)"
+    r"(?:(?:这条|那条|此条|该条)?(?:挂念|线索|念头))?"
+    r"(?:[\s:：,，、-]+|(?=[\"'“”‘’「」『』《》【】]))",
+    re.IGNORECASE,
+)
+_QUOTE_PAIRS = (
+    ('"', '"'), ("'", "'"), ("“", "”"), ("‘", "’"),
+    ("「", "」"), ("『", "』"), ("《", "》"), ("【", "】"),
+)
+_SUFFIX_PATTERNS = (
+    re.compile(r"\s*\(很久没再留意[,，]\s*正慢慢淡出\)\s*$"),
+    re.compile(r"\s*\(之前记下的近况原话已变动或暂不可核对\)\s*$"),
+    re.compile(r"\s*\([^()]*确认进展[:：][^()]*\)\s*$"),
+)
+
+
+def normalize_loop_reference(text: str) -> str:
+    """Strip common wrapper words, bullets, quotes, context suffixes, and width diffs."""
+    value = unicodedata.normalize("NFKC", str(text or "")).strip()
+    if not value:
+        return ""
+    value = re.sub(r"^\s*[-•*]\s+", "", value)
+    for _ in range(3):
+        changed = False
+        stripped = _ACTION_PREFIX_RE.sub("", value, count=1).strip()
+        if stripped != value:
+            value = stripped
+            changed = True
+        for left, right in _QUOTE_PAIRS:
+            if len(value) >= 2 and value.startswith(left) and value.endswith(right):
+                value = value[len(left): len(value) - len(right)].strip()
+                changed = True
+        if not changed:
+            break
+    for _ in range(3):
+        prev = value
+        for pattern in _SUFFIX_PATTERNS:
+            value = pattern.sub("", value).strip()
+        if value == prev:
+            break
+    value = re.sub(r"\s+", " ", value).strip()
+    return value.rstrip("。！？.!?；;")
 
 
 def _now_iso() -> str:
@@ -124,7 +171,7 @@ class OpenLoopStore:
     def hold(self, content: str) -> dict:
         text = (content or "").strip()
         if not text:
-            raise ValueError("开放线索内容不能为空")
+            raise ValueError("挂念内容不能为空")
         loop_id = f"loop_{uuid.uuid4().hex[:12]}"
         now = _now_iso()
         with self._connect() as conn:
@@ -148,25 +195,83 @@ class OpenLoopStore:
         return self._row(row)
 
     def resolve_reference(self, reference: str) -> str:
-        """Accept a durable ID or one exact existing sentence, never fuzzy match."""
+        """Accept an ID, exact line, normalized phrase, or unique active fragment."""
+        raw = str(reference or "").strip()
+        if not raw:
+            raise ValueError("请用要调整的那条挂念的原句，重名时请带上挂念编号")
+        # Tier 1: Exact durable ID or single embedded loop ID.
         with self._connect() as conn:
-            rows = conn.execute("SELECT id FROM open_loops WHERE id=?", (reference,)).fetchall()
+            rows = conn.execute("SELECT id FROM open_loops WHERE id=?", (raw,)).fetchall()
             if not rows:
-                rows = conn.execute("SELECT id FROM open_loops WHERE content=? AND status IN ('active','snoozed')",
-                                    (reference,)).fetchall()
-        if not rows:
-            from .presentation import concern_line
-            rows = [(item['id'],) for item in self.list_for_context()
-                    if item['status'] in {'active', 'snoozed'}
-                    and reference in {concern_line(item), concern_line(item).removeprefix('- ')}]
-        if len(rows) != 1:
-            raise ValueError("请用要修改的那条挂念的完整原句，重名时使用线索ID")
-        return rows[0][0]
+                embedded = list(dict.fromkeys(m.lower() for m in _LOOP_ID_RE.findall(raw)))
+                if embedded:
+                    placeholders = ",".join("?" for _ in embedded)
+                    rows = conn.execute(
+                        f"SELECT id FROM open_loops WHERE LOWER(id) IN ({placeholders})",
+                        embedded,
+                    ).fetchall()
+            if len(rows) == 1:
+                return rows[0][0]
+            # Tier 2: Exact active/snoozed content match.
+            rows = conn.execute(
+                "SELECT id FROM open_loops WHERE content=? AND status IN ('active','snoozed')",
+                (raw,),
+            ).fetchall()
+        if len(rows) > 1:
+            raise ValueError("请用要调整的那条挂念的原句，重名时请带上挂念编号")
+        if len(rows) == 1:
+            return rows[0][0]
+
+        from .presentation import concern_line
+
+        open_items = [
+            item for item in self.list_for_context()
+            if item.get("status") in {"active", "snoozed"}
+        ]
+        # Tier 3: Exact context line match (normal or fading, with or without bullet).
+        line_matches = [
+            item["id"] for item in open_items
+            if raw in {
+                concern_line(item, fading=False),
+                concern_line(item, fading=False).removeprefix("- "),
+                concern_line(item, fading=True),
+                concern_line(item, fading=True).removeprefix("- "),
+            }
+        ]
+        if len(line_matches) > 1:
+            raise ValueError("请用要调整的那条挂念的原句，重名时请带上挂念编号")
+        if len(line_matches) == 1:
+            return line_matches[0]
+
+        # Tier 4: Normalized content match after stripping action prefixes/wrappers/suffixes.
+        cleaned = normalize_loop_reference(raw)
+        if cleaned:
+            norm_matches = [
+                item["id"] for item in open_items
+                if normalize_loop_reference(item.get("content", "")) == cleaned
+            ]
+            if len(norm_matches) > 1:
+                raise ValueError("请用要调整的那条挂念的原句，重名时请带上挂念编号")
+            if len(norm_matches) == 1:
+                return norm_matches[0]
+
+        # Tier 5: Unique containment match for fragments >= 6 chars (never when ambiguous).
+        if len(cleaned) >= 6:
+            partial_matches = []
+            for item in open_items:
+                norm_content = normalize_loop_reference(item.get("content", ""))
+                if not norm_content:
+                    continue
+                if cleaned in norm_content or (len(norm_content) >= 6 and norm_content in cleaned):
+                    partial_matches.append(item["id"])
+            if len(partial_matches) == 1:
+                return partial_matches[0]
+        raise ValueError("请用要调整的那条挂念的原句，重名时请带上挂念编号")
 
     def revise(self, loop_id: str, content: str) -> Optional[dict]:
         text = (content or "").strip()
         if not text:
-            raise ValueError("修改后的开放线索不能为空")
+            raise ValueError("修改后的挂念内容不能为空")
         now = _now_iso()
         with self._connect() as conn:
             old = conn.execute("SELECT status FROM open_loops WHERE id=?", (loop_id,)).fetchone()
@@ -187,7 +292,7 @@ class OpenLoopStore:
     def snooze(self, loop_id: str, wake_at: str) -> Optional[dict]:
         wake = (wake_at or "").strip()
         if not wake:
-            raise ValueError("暂放开放线索需要 wake_at")
+            raise ValueError("暂放挂念需要指定时间（wake_at）")
         try:
             datetime.fromisoformat(wake)
         except ValueError as exc:
@@ -455,16 +560,16 @@ class OpenLoopStore:
             )
             return {**dict(offer), "settled_at": now_value, "outcome": outcome}
 
-    def list_resolved(self, limit: int = 100) -> list[dict]:
+    def list_resolved(self, limit: int = 100, *, offset: int = 0) -> list[dict]:
         with self._connect() as conn:
             rows = conn.execute(
                 """
                 SELECT * FROM open_loops
                 WHERE status IN ('resolved','expired')
-                ORDER BY COALESCE(NULLIF(resolved_at,''),NULLIF(expired_at,''),updated_at) DESC
-                LIMIT ?
+                ORDER BY COALESCE(NULLIF(resolved_at,''),NULLIF(expired_at,''),updated_at) DESC, id
+                LIMIT ? OFFSET ?
                 """,
-                (max(1, int(limit)),),
+                (max(1, int(limit)), max(0, offset)),
             ).fetchall()
         return [dict(row) for row in rows]
 

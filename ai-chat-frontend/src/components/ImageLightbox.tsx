@@ -1,9 +1,9 @@
 import { useEffect, useMemo, useRef, useState } from 'react';
 import { createPortal } from 'react-dom';
-import { getApiBase } from '../config';
+import { saveOriginalImage } from '../lib/saveOriginalImage';
 import './ImageLightbox.css';
 
-export type LightboxImage = { src: string; filename?: string; alt?: string };
+export type LightboxImage = { src: string; caption?:string; filename?: string; alt?: string; prompt?: string; date?: string; category?: string };
 
 type ImageLightboxProps = {
   src: string;
@@ -13,77 +13,12 @@ type ImageLightboxProps = {
   initialIndex?: number;
   onClose: () => void;
   onLocateMessage?: () => void;
-  galleryCategory?: 'daily' | 'night' | 'unknown';
-  onGalleryCategoryChange?: (category: 'daily' | 'night') => void;
+  galleryCategory?: 'daily' | 'night' | 'other' | 'unknown';
+  onGalleryCategoryChange?: (category: 'daily' | 'night' | 'other', index: number) => void;
+  onDeleteVersion?: (index: number) => void;
   galleryCategorySaving?: boolean;
   galleryCategoryError?: string;
 };
-
-type MobileToolResult = { success?: boolean; content?: string };
-type MobileTool = { execute(args: { tool: string; params: string }): Promise<MobileToolResult> };
-type CapacitorWindow = Window & { Capacitor?: { Plugins?: { MobileTool?: MobileTool } } };
-
-function extensionForMime(mime: string): string {
-  if (mime === 'image/jpeg') return 'jpg';
-  if (mime === 'image/webp') return 'webp';
-  if (mime === 'image/gif') return 'gif';
-  return 'png';
-}
-
-function safeFilename(source: string | undefined, mime: string): string {
-  const fallback = `MIRROW_${new Date().toISOString().replace(/[-:]/g, '').replace(/\..+/, '')}`;
-  let name = source || '';
-  try {
-    if (!name) name = new URL(source || '', window.location.href).pathname.split('/').pop() || '';
-  } catch { /* use fallback */ }
-  name = (name || fallback)
-    .replace(/[\\/:*?"<>|]/g, '_')
-    .split('')
-    .map(char => char.charCodeAt(0) < 32 ? '_' : char)
-    .join('')
-    .slice(0, 120);
-  if (!/\.(png|jpe?g|webp|gif)$/i.test(name)) name += `.${extensionForMime(mime)}`;
-  return name;
-}
-
-function blobAsDataUrl(blob: Blob): Promise<string> {
-  return new Promise((resolve, reject) => {
-    const reader = new FileReader();
-    reader.onload = () => resolve(String(reader.result || ''));
-    reader.onerror = () => reject(reader.error || new Error('读取图片失败'));
-    reader.readAsDataURL(blob);
-  });
-}
-
-function dataUrlAsBlob(dataUrl: string): Blob {
-  const match = /^data:(image\/(?:png|jpeg|webp|gif));base64,([A-Za-z0-9+/=\s]+)$/i.exec(dataUrl);
-  if (!match) throw new Error('历史图片数据格式无法识别');
-  const binary = window.atob(match[2].replace(/\s/g, ''));
-  const bytes = new Uint8Array(binary.length);
-  for (let index = 0; index < binary.length; index++) bytes[index] = binary.charCodeAt(index);
-  return new Blob([bytes], { type: match[1].toLowerCase() });
-}
-
-async function readImageBlob(src: string): Promise<Blob> {
-  // Older MIRROW tool records embedded screenshots as data URLs. Android
-  // WebView can render them in <img> but fetch(data:) is not reliable.
-  if (src.startsWith('data:')) return dataUrlAsBlob(src);
-  try {
-    const url = new URL(src, window.location.href);
-    if (url.pathname.startsWith('/static/generated_images/') || url.pathname.startsWith('/static/chat_images/')) {
-      const response = await fetch(`${getApiBase()}/api/local-images/data?path=${encodeURIComponent(url.pathname)}`);
-      const body = await response.json().catch(() => ({}));
-      if (!response.ok) throw new Error(body.detail || `读取历史图片失败（${response.status}）`);
-      if (typeof body.data_url !== 'string') throw new Error('历史图片读取接口未返回图片数据');
-      return dataUrlAsBlob(body.data_url);
-    }
-  } catch (cause) {
-    if (cause instanceof Error && !cause.message.includes('Invalid URL')) throw cause;
-  }
-  const response = await fetch(src);
-  if (!response.ok) throw new Error(`读取图片失败（${response.status}）`);
-  return response.blob();
-}
 
 export default function ImageLightbox({
   src,
@@ -95,6 +30,7 @@ export default function ImageLightbox({
   onLocateMessage,
   galleryCategory,
   onGalleryCategoryChange,
+  onDeleteVersion,
   galleryCategorySaving = false,
   galleryCategoryError = '',
 }: ImageLightboxProps) {
@@ -103,7 +39,8 @@ export default function ImageLightbox({
   const [index, setIndex] = useState(initialIndex);
   const touchStart = useRef<{ x: number; y: number } | null>(null);
   const imageCount = images?.length || 1;
-  const currentImage = images?.[index] || { src, filename, alt };
+  const visibleIndex = Math.min(index, imageCount - 1);
+  const currentImage = images?.[visibleIndex] || { src, filename, alt };
   const currentSrc = currentImage.src;
   const displayName = useMemo(() => currentImage.filename || currentSrc.split(/[?#]/, 1)[0].split('/').pop() || '', [currentImage.filename, currentSrc]);
 
@@ -140,27 +77,7 @@ export default function ImageLightbox({
     setStatus('saving');
     setError('');
     try {
-      const blob = await readImageBlob(currentSrc);
-      if (!blob.type.startsWith('image/')) throw new Error('返回内容不是图片');
-      const finalName = safeFilename(displayName, blob.type);
-      const mobileTool = (window as CapacitorWindow).Capacitor?.Plugins?.MobileTool;
-      if (mobileTool) {
-        const dataUrl = await blobAsDataUrl(blob);
-        const result = await mobileTool.execute({
-          tool: 'save_image',
-          params: JSON.stringify({ data_url: dataUrl, filename: finalName }),
-        });
-        if (!result?.success) throw new Error(result?.content || '保存到相册失败');
-      } else {
-        const objectUrl = URL.createObjectURL(blob);
-        const anchor = document.createElement('a');
-        anchor.href = objectUrl;
-        anchor.download = finalName;
-        document.body.appendChild(anchor);
-        anchor.click();
-        anchor.remove();
-        window.setTimeout(() => URL.revokeObjectURL(objectUrl), 1000);
-      }
+      await saveOriginalImage(currentSrc, displayName);
       setStatus('saved');
       window.setTimeout(() => setStatus('idle'), 1800);
     } catch (cause) {
@@ -172,7 +89,8 @@ export default function ImageLightbox({
   return createPortal(
     <div className="image-lightbox-overlay" role="dialog" aria-modal="true" aria-label="图片预览" onClick={onClose}>
       <header className="image-lightbox-header" onClick={event => event.stopPropagation()}>
-        {imageCount > 1 ? <div className="image-lightbox-counter">{index + 1} / {imageCount}</div> : <span>图片预览</span>}
+        {currentImage.caption && <span className="image-lightbox-caption">{currentImage.caption}</span>}
+        {imageCount > 1 ? <div className="image-lightbox-counter">{index + 1} / {imageCount}</div> : !currentImage.caption && <span>图片预览</span>}
         <button type="button" className="image-lightbox-close" onClick={onClose} aria-label="关闭图片预览">×</button>
       </header>
       <div className="image-lightbox-stage" onClick={event => event.stopPropagation()}
@@ -201,22 +119,25 @@ export default function ImageLightbox({
           )}
         </div>
         <div className="image-lightbox-details">
+        {onDeleteVersion && <button type="button" className="album-delete-version" disabled={galleryCategorySaving} onClick={()=>onDeleteVersion(visibleIndex)}>删除这张图</button>}
         {onGalleryCategoryChange && (
           <div className="image-lightbox-category-wrap">
             <span>相册分类</span>
             <div className="image-lightbox-category" role="group" aria-label="切换相册分类">
               <button
                 type="button"
-                className={galleryCategory === 'daily' ? 'active' : ''}
+                className={(currentImage.category || galleryCategory) === 'daily' ? 'active' : ''}
                 disabled={galleryCategorySaving}
-                onClick={() => onGalleryCategoryChange('daily')}
+                onClick={() => onGalleryCategoryChange('daily',visibleIndex)}
               >日常</button>
               <button
                 type="button"
-                className={galleryCategory === 'night' ? 'active night' : ''}
+                className={(currentImage.category || galleryCategory) === 'night' ? 'active night' : ''}
                 disabled={galleryCategorySaving}
-                onClick={() => onGalleryCategoryChange('night')}
+                onClick={() => onGalleryCategoryChange('night',visibleIndex)}
               >成人</button>
+              <button type="button" className={(currentImage.category || galleryCategory) === 'other' ? 'active' : ''}
+                disabled={galleryCategorySaving} onClick={() => onGalleryCategoryChange('other',visibleIndex)}>其他图</button>
             </div>
           </div>
         )}

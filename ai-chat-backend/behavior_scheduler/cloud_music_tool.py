@@ -58,13 +58,8 @@ class CloudMusicTool(BaseTool):
     name = "cloud_music"
     description = "按当前消息来源控制电脑或手机上的网易云音乐 App，支持搜索播放、推荐和播放控制。"
     flash_description = "网易云歌曲卡片与歌单——分享推荐、按来源设备单曲播放、读取已绑定歌单曲目、建歌单加减歌、安静陪听、读取歌词和保存感想"
-    share_guide = "想用歌曲表达心情时，可分享歌曲卡片，附歌名和歌手；歌曲卡片不自动播放。"
-    pro_guide = (share_guide + "也可引用真实歌曲标识。可分享歌单共听、点播、暂停或恢复共听，"
-                 "以及调整单曲、列表、循环、跟随外部播放或结束共听。点播默认单曲播完停止；恢复只作用于已暂停会话。"
-                 "播放控制按当前消息来源设备执行，状态以回执为准。可查已绑定歌单与曲目（每页至多30首），按查询结果推荐。"
-                 "可建私密歌单、改名、加减歌曲，并指定漫想默认收藏处；AI 与共有歌单可编辑，删除限 AI 唱片架中当前账号创建的歌单。"
-                 "操作引用真实歌单或歌曲标识，或能唯一定位的名称；保存歌曲、设置循环都需要真实调用。"
-                 "还可读具体歌曲歌词、保存听歌感想或设置安静偏好。独立操作成功只呈现回执；需要根据查询结果继续行动时说明后续目的。")
+    share_guide = "你可以给人类伙伴寄一张歌曲卡片，用音乐传递心情。带上歌名和歌手。"
+    pro_guide = '你可以给人类伙伴寄歌曲或歌单卡片，也可以点歌陪她听，暂停、恢复、切歌、结束共听，选择单曲或列表循环、跟随她的播放，或安静地一起听。还能翻歌单、读歌词、留下感想，创建私密歌单，给自己的或共有的歌单改名、加减歌曲，删除自己创建的歌单，选择漫想收藏歌曲的歌单。说清歌曲、歌手、歌单或想做的事；需要连续做几步时，把整个打算一起说清。'
     ui_only_actions = frozenset({"share", "recommend_by_style", "playlist_share", "playlist_create", "playlist_rename", "playlist_delete", "playlist_add", "playlist_remove", "playlist_play", "playlist_wander_default", "session_mode", "session_follow", "play", "resume", "pause", "next", "end", "quiet", "like", "search_play"})
 
     def get_result_delivery(self, **kwargs):
@@ -247,7 +242,7 @@ class CloudMusicTool(BaseTool):
                         device, result.extra_data["song"]
                     )
             except Exception as exc:
-                logger.warning("AI 单曲托管注册失败: %s", exc)
+                logger.warning("K 单曲托管注册失败: %s", exc)
         return result
 
     async def play_song_by_id(

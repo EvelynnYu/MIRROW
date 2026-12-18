@@ -58,7 +58,7 @@ def _cleanup_old_tts_cache():
 async def voice_tts_rest(request: dict):
     """文字转AI的语音 — 支持 content_hash 磁盘缓存"""
     try:
-        from voice_manager.tts_pipeline import text_to_voice_sync
+        from voice_manager.tts_pipeline import text_to_k_voice_sync, cache_tag
 
         text = (request.get("text", "") or "").strip()
         if not text:
@@ -66,9 +66,15 @@ async def voice_tts_rest(request: dict):
         pitch = int(request.get("pitch", -15))
         content_hash = (request.get("content_hash", "") or "").strip()
 
+        # 缓存身份并入当前引擎/音色/模型：切换语音引擎后不能播到旧声音
+        if content_hash:
+            content_hash = hashlib.sha256(
+                f"{cache_tag()}\0{content_hash}".encode()
+            ).hexdigest()
+
         # 无 hash → 走旧路径（返回 base64，不缓存）
         if not content_hash:
-            audio_bytes, _ext = await asyncio.to_thread(text_to_voice_sync, text, pitch)
+            audio_bytes, _ext = await asyncio.to_thread(text_to_k_voice_sync, text, pitch)
             return {
                 "audio": base64.b64encode(audio_bytes).decode(),
                 "format": _ext,
@@ -83,7 +89,7 @@ async def voice_tts_rest(request: dict):
 
         # 缓存未命中 → 合成（线程池，不阻塞事件循环）→ 落盘
         logger.info(f"TTS 合成中: {content_hash[:12]}... ({len(text)} 字)")
-        audio_bytes, _ext = await asyncio.to_thread(text_to_voice_sync, text, pitch)
+        audio_bytes, _ext = await asyncio.to_thread(text_to_k_voice_sync, text, pitch)
         os.makedirs(_TTS_OUTPUT_DIR, exist_ok=True)
         cache_path = _tts_cache_path(content_hash, _ext)
         with open(cache_path, "wb") as f:

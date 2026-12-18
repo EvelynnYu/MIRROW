@@ -25,6 +25,7 @@ _SOURCE_TIMEOUT = 15  # 手机 relay 超时
 
 class CheckPhoneTool(BaseTool):
     name = "check_phone"
+    pro_guide = '你可以看看人类伙伴在手机上干什么：正在用的应用、屏幕里的内容，也能了解亮屏状态、电量和使用时长。说清想了解什么、是否需要看屏幕。'
     description = (
         "查人类伙伴手机：获取当前前台应用与亮屏状态、电量、屏幕使用统计和可选截屏。"
         "前台应用是手机实时观测；可选截屏原图交给本轮统一视觉分析，两个来源分别标注。"
@@ -107,7 +108,7 @@ class CheckPhoneTool(BaseTool):
         # 截屏（可选）
         if include_screenshot:
             tasks["screenshot"] = asyncio.create_task(
-                self._relay_screenshot(), name="screenshot"
+                self.capture_screenshot(), name="screenshot"
             )
         # 哨兵手机数据（本地 HealthStore，无需手机连接）
         tasks["sentinel"] = asyncio.create_task(
@@ -290,9 +291,9 @@ class CheckPhoneTool(BaseTool):
         except Exception as e:
             return {"success": False, "error": str(e)}
 
-    async def _relay_screenshot(self) -> Dict:
+    async def capture_screenshot(self) -> Dict:
         """Capture only; conversational vision is owned by the caller."""
-        if not self._mobile_relay or self._mobile_disabled:
+        if not self._mobile_relay:
             return {"success": False, "error": "手机未连接"}
         try:
             import uuid

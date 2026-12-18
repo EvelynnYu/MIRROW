@@ -1,7 +1,7 @@
 """
 世界书 (World Book)
 加载 Markdown+YAML 词条文件，按关键词触发，按需注入上下文。
-词条独立注入（不分组），最多 3 条。
+与 SCP 百科不同：词条独立注入（不分组），最多 3 条。
 """
 
 import os
@@ -10,6 +10,7 @@ from dataclasses import dataclass, field
 from typing import List, Dict, Optional, Any
 
 import frontmatter
+from cognition.read_contract import directory_stamp, effective, ranked_candidates
 
 logger = logging.getLogger(__name__)
 
@@ -25,6 +26,8 @@ class WorldBookEntry:
     category: str = ""
     body: str = ""       # LLM 注入用（已剥离 "## 编辑记录" 审核元数据）
     body_full: str = ""  # 文件原文（含编辑记录，前端浏览页用）
+    state: str = 'active'
+    expires_at: str = ''
 
 
 class WorldBook:
@@ -39,17 +42,20 @@ class WorldBook:
         self._loaded = False
         self._vector_embedder = vector_embedder  # VectorEmbedder 实例（可选，用于语义检索）
         self._entry_embeddings: Dict[str, Any] = {}  # filename → embedding vector
+        self._source_stamp = None
 
     def load_all(self) -> bool:
         if self._loaded:
             return len(self._entries) > 0
 
+        self._entries.clear()
+        self._keyword_index.clear()
+        self._entry_embeddings.clear()
         if not os.path.isdir(self.entries_dir):
             logger.warning(f"世界书目录不存在: {self.entries_dir}")
             return False
 
-        self._entries.clear()
-        self._keyword_index.clear()
+        load_stamp = directory_stamp(self.entries_dir)
 
         for fname in sorted(os.listdir(self.entries_dir)):
             if not fname.endswith(".md"):
@@ -61,7 +67,7 @@ class WorldBook:
                 logger.warning(f"世界书词条解析失败: {fname}: {e}")
                 continue
 
-            if isinstance(post.get('cognition'), dict) and post['cognition'].get('state', 'active') != 'active':
+            if not effective(post.get('cognition') or {}):
                 continue
             name = post.get("name", "")
             if not name:
@@ -83,6 +89,8 @@ class WorldBook:
             if "## 编辑记录" in body:
                 body = body.rsplit("## 编辑记录", 1)[0].strip()
 
+            cognition = post.get('cognition')
+            cognition = cognition if isinstance(cognition, dict) else {}
             entry = WorldBookEntry(
                 filename=fname,
                 name=name,
@@ -91,6 +99,8 @@ class WorldBook:
                 category=post.get("category", ""),
                 body=body,
                 body_full=body_full,
+                state=cognition.get('state', 'active'),
+                expires_at=cognition.get('expires_at', ''),
             )
             self._entries[fname] = entry
 
@@ -111,6 +121,7 @@ class WorldBook:
                     self._keyword_index[term].append(fname)
 
         self._loaded = True
+        self._source_stamp = load_stamp
         logger.info(f"世界书加载完成: {len(self._entries)} 个词条, {len(self._keyword_index)} 个关键词")
 
         # 预计算条目 embedding（语义检索用）
@@ -135,6 +146,8 @@ class WorldBook:
             q_embed = self._vector_embedder.embed_text(query)
             scores = []
             for fname, emb in self._entry_embeddings.items():
+                if not effective(self._entries[fname]):
+                    continue
                 sim = float(np.dot(q_embed, emb) / (np.linalg.norm(q_embed) * np.linalg.norm(emb) + 1e-8))
                 if sim > 0.6:
                     scores.append((fname, sim))
@@ -145,8 +158,9 @@ class WorldBook:
             return []
 
     def search(self, user_message: str, session_id: str = "") -> List[WorldBookEntry]:
-        """搜索命中词条（子串匹配优先，回退语义检索），最多返回 MAX_ENTRIES_PER_INJECT 条。
+        """词面与语义共同提名，最多返回 MAX_ENTRIES_PER_INJECT 条。
         session_id 参数保留用于 API 兼容，当前不再追踪冷却。"""
+        self._ensure_current()
         if not self._loaded or not user_message:
             return []
         from cognition.entity_names import expand_query
@@ -158,25 +172,25 @@ class WorldBook:
                 for fn in fnames:
                     matched_fnames[fn] = matched_fnames.get(fn, 0) + 1
 
-        if not matched_fnames:
-            # 子串匹配未命中 → 回退语义检索
-            semantic_fnames = self._semantic_search(user_message)
-            if semantic_fnames:
-                matched_fnames = {fn: 1 for fn in semantic_fnames}
-            else:
-                return []
+        available = {fn for fn, entry in self._entries.items() if effective(entry)}
+        selected = ranked_candidates(
+            {fn: count for fn, count in matched_fnames.items() if fn in available},
+            [fn for fn in self._semantic_search(user_message) if fn in available],
+            limit=MAX_ENTRIES_PER_INJECT)
+        return [self._entries[fn] for fn in selected]
 
-        # 按匹配关键词数排序，取前 N
-        sorted_fns = sorted(matched_fnames.keys(), key=lambda fn: -matched_fnames[fn])
-        selected = sorted_fns[:MAX_ENTRIES_PER_INJECT]
-
-        return [self._entries[fn] for fn in selected if fn in self._entries]
+    def _ensure_current(self):
+        if not self._loaded or directory_stamp(self.entries_dir) != self._source_stamp:
+            self.reload()
 
     def get_all_entries(self) -> List[WorldBookEntry]:
-        return sorted(self._entries.values(), key=lambda e: e.name)
+        self._ensure_current()
+        return sorted((e for e in self._entries.values() if effective(e)), key=lambda e: e.name)
 
     def get_all_keywords(self) -> List[str]:
-        return sorted(self._keyword_index.keys())
+        self._ensure_current()
+        return sorted(key for key, names in self._keyword_index.items()
+                      if any(effective(self._entries[name]) for name in names))
 
     def reload(self) -> bool:
         self._loaded = False

@@ -81,6 +81,7 @@ public class MirrowRelayService extends Service {
     private boolean shouldRun = false;
     private final AtomicBoolean wsConnected = new AtomicBoolean(false);
     private final AtomicBoolean wsConnecting = new AtomicBoolean(false);
+    private final AtomicBoolean heartRateBusy = new AtomicBoolean(false);
     private final AtomicInteger wsGeneration = new AtomicInteger(0);
     private volatile long lastMessageTime = 0;
     private volatile int reconnectDelay = BASE_RECONNECT_DELAY;
@@ -1277,17 +1278,35 @@ public class MirrowRelayService extends Service {
                     }
                     break;
                 case "mobile_heart_rate": {
-                    JSONObject hr = readHeartRateBle(params.optString("mac", HR_MAC));
-                    boolean ok = hr.optBoolean("_success", false);
-                    hr.remove("_success");
-                    if (ok) {
-                        result.put("data", hr);
-                        result.put("content", "心率: " + hr.optInt("heart_rate") + " bpm (原生后台)");
-                        sendRelayResult(requestId, true, result);
-                    } else {
-                        result.put("content", hr.optString("_error", "[BLE] 心率读取失败"));
+                    if (!heartRateBusy.compareAndSet(false, true)) {
+                        result.put("content", "[BLE] 心率读取进行中");
                         sendRelayResult(requestId, false, result);
+                        break;
                     }
+                    final String hrMac = params.optString("mac", HR_MAC);
+                    new Thread(() -> {
+                        JSONObject hrResult = new JSONObject();
+                        try {
+                            JSONObject hr = readHeartRateBle(hrMac);
+                            boolean ok = hr.optBoolean("_success", false);
+                            hr.remove("_success");
+                            if (ok) {
+                                hrResult.put("data", hr);
+                                hrResult.put("content", "心率: " + hr.optInt("heart_rate") + " bpm (原生后台)");
+                                sendRelayResult(requestId, true, hrResult);
+                            } else {
+                                hrResult.put("content", hr.optString("_error", "[BLE] 心率读取失败"));
+                                sendRelayResult(requestId, false, hrResult);
+                            }
+                        } catch (Exception e) {
+                            try {
+                                hrResult.put("content", "[BLE] 心率读取异常: " + e.getClass().getSimpleName());
+                            } catch (Exception ignored) {}
+                            sendRelayResult(requestId, false, hrResult);
+                        } finally {
+                            heartRateBusy.set(false);
+                        }
+                    }, "mirrow-hr-relay").start();
                     break;
                 }
                 case "mobile_ble_scan": {

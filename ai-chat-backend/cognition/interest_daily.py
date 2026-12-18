@@ -16,6 +16,7 @@ def evidence_for_day(source_date: str, *, game_db_path: Path | None = None,
                      event_lookup: Callable[[str], dict | None] | None = None) -> list[dict]:
     """Use detailed source records only here; ordinary context gets event impressions."""
     evidence: list[dict] = []
+    purpose_activities: dict[str, dict] = {}
     path = game_db_path or books.ROOT / "events" / "wander_runtime.db"
     store = None
     if path.exists():
@@ -66,6 +67,8 @@ def evidence_for_day(source_date: str, *, game_db_path: Path | None = None,
         mode = str(item.get("mode") or "")
         if mode not in {"analysis", "observed_playback", "manual_note", "listening"}:
             continue
+        if origin_activity_id:
+            purpose_activities[origin_activity_id] = activity
         evidence.append({
             "id": "music-experience:" + str(item["id"]),
             "speaker": "k", "source_kind": "music_experience",
@@ -115,6 +118,7 @@ def evidence_for_day(source_date: str, *, game_db_path: Path | None = None,
             if not day_rows:
                 continue
             retained = store.get_settlement_impression(activity_id)
+            purpose_activities[activity_id] = activity
             first = day_rows[0].get("source_payload") or {}
             experience = {
                 "game": first.get("game_name") or first.get("game") or "游戏",
@@ -139,6 +143,19 @@ def evidence_for_day(source_date: str, *, game_db_path: Path | None = None,
                 "timestamp": max(str(row.get("completed_at") or "") for row in day_rows),
                 "identity_basis": "AI 的真实游戏选择与回顾；作品剧情是虚构的",
                 "text": json.dumps(experience, ensure_ascii=False),
+            })
+    from wander_manager.activity_purpose import outcome_text
+    for activity_id, activity in purpose_activities.items():
+        purpose = outcome_text(store.get_settlement_impression(activity_id).get('purpose_outcome'))
+        if purpose:
+            # One account per whole activity, not repeated for each song/chapter.
+            evidence.append({
+                'id': 'activity-purpose:' + activity_id, 'speaker': 'k',
+                'source_kind': 'music_experience' if activity['activity_type'] == 'listen_music' else 'game_experience',
+                'timestamp': activity.get('ended_at') or activity['created_at'],
+                'origin_activity_id': activity_id, 'origin_run_id': activity['run_id'],
+                'identity_basis': 'AI 对这次整轮活动的主观判断，不是每首歌或每章各发生一次，也不是长期偏好',
+                'text': purpose,
             })
     return sorted(evidence, key=lambda item: (item["timestamp"], item["id"]))
 

@@ -28,6 +28,7 @@ class ScheduledTask(BaseModel):
     max_rounds: int = 2                # 最大 tool calling 轮次
     trigger_window_seconds: int = 300  # 保鲜窗口（秒），超时静默跳过
     last_triggered_at: Optional[str] = None
+    skip_occurrence: str = ""          # 周期任务被跳过的触发分钟（YYYY-MM-DDTHH:MM），空=不跳过
     created_at: str
     updated_at: str
 
@@ -73,8 +74,8 @@ class TaskUpdateRequest(BaseModel):
 class PendingReminder(BaseModel):
     """待复查提醒/查岗事件。
 
-    ``workflow_state`` 只描述查岗闹钟链路；普通日程提醒仍沿用
-    ``recheck_stage`` + ``resolved`` 的旧语义。
+    ``workflow_state`` 同时描述原生闹钟与条件提醒本次生命周期。
+    ``recheck_stage`` 是复看序号，不再表示固定 5/10 分钟追问。
     """
     id: str = ""
     task_id: str = ""
@@ -96,3 +97,7 @@ class PendingReminder(BaseModel):
     resolved_at: str = ""
     last_error: str = ""
     alarm_cancel_pending: int = 0
+    task_created_at: str = ""
+    task_schedule_json: str = ""  # 本次触发时冻结的日程；不随后续任务编辑变化
+    review_due_at: str = ""
+    decision_json: str = ""  # 已取得的公开决定；用于零模型恢复事件卡投递

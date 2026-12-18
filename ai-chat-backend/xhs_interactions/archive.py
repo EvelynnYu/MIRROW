@@ -65,7 +65,7 @@ def _detail_text(sources, receipts):
             lines.append('原帖文字：'+str(item.get('note_body') or ''))
             lines.append('读取范围：'+str(item.get('note_body_scope') or '当时记录的可见文字'))
         comment=(item.get('identity'),item.get('actor_name'),item.get('comment_text'))
-        if comment not in comments:
+        if item.get('target_kind')!='post' and comment not in comments:
             comments.add(comment)
             lines.append('原评论；'+str(item.get('actor_name') or '作者未核验')+'：'+str(item.get('comment_text') or ''))
             if item.get('actor_account_id'):
@@ -80,11 +80,13 @@ def _detail_text(sources, receipts):
         replies.add(receipt.get('id'))
         if receipt.get('target'):target(receipt['target'])
         state=receipt.get('state') or 'unknown'
-        lines.append('AI当时写的回复：'+str(receipt.get('text') or ''))
+        prefix='comment_' if (receipt.get('target') or {}).get('target_kind')=='post' else ''
+        state=prefix+state
+        lines.append(('AI当时写的评论：' if prefix else 'AI当时写的回复：')+str(receipt.get('text') or ''))
         lines.append('当时回执：'+LABELS.get(state,'状态未确认'))
         live=current.get(receipt.get('id'))
-        if live and live.get('state') != state:
-            lines.append('本次查询的后续回执：'+LABELS.get(live['state'],'状态未确认'))
+        if live and prefix+live.get('state','unknown') != state:
+            lines.append('本次查询的后续回执：'+LABELS.get(prefix+live['state'],'状态未确认'))
     for source in sources:
         received=source.get('k_received') is True or source.get('status')=='completed'
         for item in source.get('materials') or []:

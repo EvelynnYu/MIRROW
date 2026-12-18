@@ -1,7 +1,8 @@
-"""Source-bound, lossless historical regrouping with recoverable publication.
+"""Source-bound regrouping and a recoverable publication transaction.
 
-The semantic model chooses themes; the program carries whole old sections.
-This is structural maintenance, not a new daily writer or cognition authority.
+The historical build contract carries whole old sections without rewriting.
+The theme writer may also publish independently reviewed semantic plans through
+the same identity, backup and redirect transaction; books remain authoritative.
 """
 import json
 from datetime import datetime
@@ -149,12 +150,13 @@ def publish(plans, approved):
                     evidence_ids = list(dict.fromkeys(mid for link in prior_links for mid in link.get('evidence_ids', [])
                         if isinstance(mid, str)))
                     source_dates = [link['source_date'] for link in prior_links if isinstance(link.get('source_date'), str) and link['source_date']]
-                    entry = books.save(target['domain'], target['name'], {**target, 'body': plan['after'], 'topics': plan['topics']},
-                        receipt='consolidation:' + rid, editor='人类伙伴确认的原文保真归并',
+                    entry = books.save(target['domain'], target['name'], {**target, **plan.get('target_data', {}), 'body': plan['after'], 'topics': plan['topics']},
+                        receipt='consolidation:' + rid, editor=plan.get('editor', '人类伙伴确认的原文保真归并'),
                         provenance={'consolidation_id': rid, 'merged_from': origins,
-                            'evidence_ids': evidence_ids, 'source_date': max(source_dates) if source_dates else ''},
+                            'evidence_ids': list(dict.fromkeys([*evidence_ids, *plan.get('evidence_ids', [])])),
+                            'source_date': plan.get('source_date') or (max(source_dates) if source_dates else '')},
                         notify=False, before_write=intent)
-                    path = books.locate(target['domain'], target['name'])
+                    path = books.locate(target['domain'], entry['name'])
                     relative = path.relative_to(books.ROOT).as_posix()
                     written[relative] = path.read_text('utf8')
                     post = frontmatter.loads(written[relative])
@@ -214,7 +216,7 @@ def restore(rid):
             allowed = [before, *report.get('write_intents', {}).get(relative, [])]
             if books.revision(raw) != before or books.revision(path.read_text('utf8')) not in allowed:
                 raise books.RevisionConflict('归并后已有新修改，保留现状等待核对')
-            domain = next((domain for domain in ('self', 'other', 'world')
+            domain = next((domain for domain in books.DOMAINS
                 if path.resolve().is_relative_to(books.folder(domain).resolve())), None)
             if domain is None:
                 raise books.BookError('恢复目标不在原认知书中')

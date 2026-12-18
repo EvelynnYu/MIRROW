@@ -27,13 +27,14 @@ def _get_ledger_ctx_cap() -> int:
 class LedgerManager:
     """记账本管理器（单例）"""
 
-    def __init__(self):
+    def __init__(self, db_path: Optional[Path] = None):
+        self.db_path = Path(db_path) if db_path is not None else DB_PATH
         self._conn: Optional[sqlite3.Connection] = None
 
     def _get_conn(self) -> sqlite3.Connection:
         if self._conn is None:
-            os.makedirs(DB_PATH.parent, exist_ok=True)
-            self._conn = sqlite3.connect(str(DB_PATH), check_same_thread=False)
+            os.makedirs(self.db_path.parent, exist_ok=True)
+            self._conn = sqlite3.connect(str(self.db_path), check_same_thread=False)
             self._conn.row_factory = sqlite3.Row
             self._conn.execute("PRAGMA journal_mode=WAL")
             self._init_table()
@@ -79,6 +80,9 @@ class LedgerManager:
             )
         except sqlite3.OperationalError:
             pass
+        columns = {row[1] for row in self._conn.execute("PRAGMA table_info(ledger_entries)")}
+        if "settlement_note" not in columns:
+            self._conn.execute("ALTER TABLE ledger_entries ADD COLUMN settlement_note TEXT DEFAULT ''")
         self._conn.execute("""
             CREATE INDEX IF NOT EXISTS idx_ledger_status ON ledger_entries(status)
         """)
@@ -127,7 +131,7 @@ class LedgerManager:
         return LedgerEntry(
             id=entry_id, content=content, debt_type=debt_type,
             source_context=source_context, wander_event_id=wander_event_id,
-            created=created, status="active"
+            created=created, status="active", session_id=session_id or "", last_active=created
         )
 
     def _store_memory_context(self, entry_id: str, session_id: str,
@@ -182,10 +186,10 @@ class LedgerManager:
         return [self._row_to_entry(r) for r in rows]
 
     def get_entry_with_context(self, entry_id: str) -> Optional[dict]:
-        """获取单条账目 + 对话上下文 + 备注。已过期(dormant)条目也可查详情。"""
+        """只读展开未销、已销和旧历史；删除条目不可见。"""
         conn = self._get_conn()
         row = conn.execute(
-            "SELECT * FROM ledger_entries WHERE id=? AND status IN ('active','dormant')",
+            "SELECT * FROM ledger_entries WHERE id=? AND status IN ('active','settled','dormant','archived')",
             (entry_id,)
         ).fetchone()
         if not row:
@@ -202,28 +206,7 @@ class LedgerManager:
                 context_msgs = json.loads(mem_row["messages_snapshot"])
             except json.JSONDecodeError:
                 pass
-        # 回退恢复：ledger_memory 无记录但 entry 有 session_id 时，从 conversation_messages 重新捕获
-        if not context_msgs and entry.session_id:
-            logger.info(f"Ledger 上下文回退恢复: entry={entry_id}, session={entry.session_id}")
-            try:
-                from event_chronicle import get_global_chronicle
-                chronicle = get_global_chronicle()
-                msgs = chronicle.get_messages_by_session_id(entry.session_id, limit=100)
-                if msgs:
-                    cap = _get_ledger_ctx_cap()
-                    truncated = []
-                    total_chars = 0
-                    for msg in reversed(msgs):
-                        msg_chars = len(msg.get("content", ""))
-                        if total_chars + msg_chars > cap and truncated:
-                            break
-                        truncated.insert(0, msg)
-                        total_chars += msg_chars
-                    context_msgs = truncated
-                    # 补写 ledger_memory 以便下次直接命中
-                    self._store_memory_context(entry_id, entry.session_id, context_msgs, entry.created)
-            except Exception:
-                pass
+        # 缺失快照保持缺失；会话末尾不代表这笔账发生时的对话。
         return {
             "entry": entry,
             "context_messages": context_msgs,
@@ -251,6 +234,7 @@ class LedgerManager:
             session_id=row["session_id"] if "session_id" in row.keys() else "",
             last_active=row["last_active"] if "last_active" in row.keys() else "",
             settled_at=row["settled_at"] if "settled_at" in row.keys() else "",
+            settlement_note=row["settlement_note"] or "",
         )
 
     def get_latest_entry(self) -> Optional[LedgerEntry]:
@@ -302,34 +286,41 @@ class LedgerManager:
             rank=rank, total_types=total_types, recent_entries=recent_entries
         )
 
-    def list_entries(self, debt_type: str = None, limit: int = 20, offset: int = 0) -> List[LedgerEntry]:
-        """列出条目（时间倒序，分页）。"""
-        conn = self._get_conn()
+    @staticmethod
+    def _entry_filter(debt_type=None, view="active", keyword=""):
+        statuses = {
+            "active": ("active",),
+            "history": ("settled", "dormant", "archived"),
+            "all": ("active", "settled", "dormant", "archived"),
+        }
+        if view not in statuses:
+            raise ValueError("未知账本视图")
+        values = list(statuses[view])
+        clauses = ["status IN (" + ",".join("?" for _ in values) + ")"]
         if debt_type:
-            rows = conn.execute(
-                "SELECT * FROM ledger_entries WHERE debt_type=? AND status='active' ORDER BY created DESC LIMIT ? OFFSET ?",
-                (debt_type, limit, offset)
-            ).fetchall()
-        else:
-            rows = conn.execute(
-                "SELECT * FROM ledger_entries WHERE status='active' ORDER BY created DESC LIMIT ? OFFSET ?",
-                (limit, offset)
-            ).fetchall()
+            clauses.append("debt_type=?")
+            values.append(debt_type)
+        if keyword:
+            clauses.append("instr(content, ?) > 0")
+            values.append(keyword)
+        return " AND ".join(clauses), values
+
+    def list_entries(self, debt_type: str = None, limit: int = 20, offset: int = 0,
+                     view: str = "active", keyword: str = "") -> List[LedgerEntry]:
+        """按视图查询；搜索先于分页，读账不改变状态。"""
+        where, values = self._entry_filter(debt_type, view, keyword)
+        rows = self._get_conn().execute(
+            f"SELECT * FROM ledger_entries WHERE {where} ORDER BY created DESC, id DESC LIMIT ? OFFSET ?",
+            (*values, max(1, min(limit, 100)), max(0, offset)),
+        ).fetchall()
         return [self._row_to_entry(r) for r in rows]
 
-    def count_entries(self, debt_type: str = None) -> int:
-        """统计活跃条目总数。"""
-        conn = self._get_conn()
-        if debt_type:
-            row = conn.execute(
-                "SELECT COUNT(*) as cnt FROM ledger_entries WHERE debt_type=? AND status='active'",
-                (debt_type,)
-            ).fetchone()
-        else:
-            row = conn.execute(
-                "SELECT COUNT(*) as cnt FROM ledger_entries WHERE status='active'"
-            ).fetchone()
-        return row["cnt"] if row else 0
+    def count_entries(self, debt_type: str = None, view: str = "active", keyword: str = "") -> int:
+        where, values = self._entry_filter(debt_type, view, keyword)
+        row = self._get_conn().execute(
+            f"SELECT COUNT(*) AS cnt FROM ledger_entries WHERE {where}", values,
+        ).fetchone()
+        return row["cnt"]
 
     def get_all_stats(self) -> Dict[str, Any]:
         """获取所有类型的统计概览。"""
@@ -343,11 +334,12 @@ class LedgerManager:
             "type_breakdown": [{"debt_type": r["debt_type"], "count": r["cnt"]} for r in rows]
         }
 
-    def get_distinct_types(self) -> List[str]:
-        """获取所有活跃条目的不重复债务类型。"""
+    def get_distinct_types(self, view: str = "active") -> List[str]:
+        """获取指定视图的全部类型，不受当前页影响。"""
         conn = self._get_conn()
+        where, values = self._entry_filter(view=view)
         rows = conn.execute(
-            "SELECT DISTINCT debt_type FROM ledger_entries WHERE status='active' ORDER BY debt_type"
+            f"SELECT DISTINCT debt_type FROM ledger_entries WHERE {where} ORDER BY debt_type", values,
         ).fetchall()
         return [r["debt_type"] for r in rows]
 
@@ -371,130 +363,44 @@ class LedgerManager:
         ).fetchone())
 
     def delete(self, entry_id: str = "", content_keyword: str = "", delete_last: bool = False) -> tuple[bool, Optional[str]]:
-        """删除条目（软删除）。支持 entry_id 精确匹配、content 模糊匹配、或删除最新一条。返回 (是否成功, 匹配到的内容)。"""
+        """独立软删除；保留原文与快照，读取永不复活。"""
         conn = self._get_conn()
-        if delete_last:
-            latest = self.get_latest_entry()
-            if latest:
-                conn.execute(
-                    "UPDATE ledger_entries SET status='dormant' WHERE id=? AND status='active'",
-                    (latest.id,)
-                )
-                conn.commit()
-                return True, latest.content
+        if not entry_id:
+            if delete_last:
+                entry = self.get_latest_entry()
+            elif content_keyword:
+                matches = self.list_entries(keyword=content_keyword, limit=2)
+                if len(matches) != 1:
+                    return False, None
+                entry = matches[0]
+            else:
+                return False, None
+            if not entry:
+                return False, None
+            entry_id = entry.id
+        row = conn.execute(
+            "SELECT content FROM ledger_entries WHERE id=? AND status IN ('active','settled','dormant','archived')",
+            (entry_id,),
+        ).fetchone()
+        if not row:
             return False, None
-        if entry_id:
-            cur = conn.execute(
-                "UPDATE ledger_entries SET status='dormant' WHERE id=? AND status='active'",
-                (entry_id,)
-            )
-            conn.commit()
-            return cur.rowcount > 0, None
-        if content_keyword:
-            # 模糊匹配：找最新一条包含关键词的活跃条目
-            row = conn.execute(
-                "SELECT id, content FROM ledger_entries WHERE status='active' AND content LIKE ? ORDER BY created DESC LIMIT 1",
-                (f"%{content_keyword}%",)
-            ).fetchone()
-            if row:
-                conn.execute("UPDATE ledger_entries SET status='dormant' WHERE id=?", (row["id"],))
-                conn.commit()
-                return True, row["content"]
-        return False, None
+        conn.execute("UPDATE ledger_entries SET status='deleted' WHERE id=?", (entry_id,))
+        conn.commit()
+        return True, row["content"]
 
-    def touch(self, entry_id: str) -> bool:
-        """触碰条目：刷新 last_active，若为 dormant 则复活为 active。返回是否成功。"""
+    def settle(self, entry_id: str, settlement_note: str = "") -> bool:
+        """明确销账；旧历史不猜改为已销，同一笔重复结算保留原收尾。"""
         conn = self._get_conn()
-        now_ts = datetime.now().strftime("%Y-%m-%dT%H:%M:%S")
+        note = (settlement_note or "").strip()
+        if len(note) > 200:
+            raise ValueError("销账备注最多200字")
         cur = conn.execute(
-            "UPDATE ledger_entries SET last_active=?, "
-            "status=CASE WHEN status='dormant' THEN 'active' ELSE status END "
-            "WHERE id=? AND status IN ('active','dormant')",
-            (now_ts, entry_id)
+            "UPDATE ledger_entries SET status='settled', settled_at=?, settlement_note=? "
+            "WHERE id=? AND status='active'",
+            (datetime.now().strftime("%Y-%m-%dT%H:%M:%S"), note, entry_id),
         )
         conn.commit()
         return cur.rowcount > 0
-
-    def settle(self, entry_id: str) -> bool:
-        """手动结算：直接归档(archived)，写 settled_at。不可逆——archived 不能被 touch 复活。"""
-        conn = self._get_conn()
-        now_ts = datetime.now().strftime("%Y-%m-%dT%H:%M:%S")
-        cur = conn.execute(
-            "UPDATE ledger_entries SET status='archived', settled_at=? WHERE id=? AND status IN ('active','dormant')",
-            (now_ts, entry_id)
-        )
-        conn.commit()
-        return cur.rowcount > 0
-
-    def run_decay_cycle(self) -> dict:
-        """执行一轮衰减：active→dormant→archived 自动过渡。返回变更计数。"""
-        conn = self._get_conn()
-        now = datetime.now()
-        now_ts = now.strftime("%Y-%m-%dT%H:%M:%S")
-
-        # 类型→重要性乘数（值越大越慢衰减）
-        type_multiplier = {
-            "wander_check": 0.5,    # 传感器异常，快速过期
-            "serious_flirt": 1.0,   # 情趣记账，中等
-            "promise_broken": 1.5,  # 失信，较慢
-            "hidden_truth": 1.5,    # 隐瞒，较慢
-        }
-        DEFAULT_MULTIPLIER = 1.0
-
-        active_to_dormant = 0
-        dormant_to_archived = 0
-
-        # 1. active → dormant：连续无人提超过阈值天数
-        rows = conn.execute(
-            "SELECT id, debt_type, last_active FROM ledger_entries WHERE status='active' AND last_active!=''"
-        ).fetchall()
-        for r in rows:
-            try:
-                last_active = datetime.fromisoformat(r["last_active"])
-                days = max(0, (now - last_active).days)
-                multiplier = type_multiplier.get(r["debt_type"], DEFAULT_MULTIPLIER)
-                threshold = int(14 * multiplier)  # 基值 14 天 × 类型乘数
-                if days >= threshold:
-                    conn.execute("UPDATE ledger_entries SET status='dormant' WHERE id=?", (r["id"],))
-                    active_to_dormant += 1
-                    logger.info(f"Ledger 衰减: {r['id']} active→dormant ({days}d, threshold={threshold}d, type={r['debt_type']})")
-            except (ValueError, TypeError):
-                pass
-
-        # 2. dormant → archived：超过更长阈值且未手动结算
-        rows = conn.execute(
-            "SELECT id, debt_type, last_active FROM ledger_entries WHERE status='dormant' AND settled_at=''"
-        ).fetchall()
-        for r in rows:
-            try:
-                last_active = datetime.fromisoformat(r["last_active"])
-                days = max(0, (now - last_active).days)
-                multiplier = type_multiplier.get(r["debt_type"], DEFAULT_MULTIPLIER)
-                threshold = int(30 * multiplier)  # 基值 30 天 × 类型乘数
-                if days >= threshold:
-                    conn.execute(
-                        "UPDATE ledger_entries SET status='archived', settled_at=? WHERE id=?",
-                        (now_ts, r["id"])
-                    )
-                    dormant_to_archived += 1
-                    logger.info(f"Ledger 衰减: {r['id']} dormant→archived ({days}d, threshold={threshold}d, type={r['debt_type']})")
-            except (ValueError, TypeError):
-                pass
-
-        conn.commit()
-        return {"active_to_dormant": active_to_dormant, "dormant_to_archived": dormant_to_archived}
-
-    def get_old_active_entries(self, min_days: int = 7) -> list:
-        """获取超过 N 天未 touch 的活跃条目（供上下文注入提醒 AI）。"""
-        conn = self._get_conn()
-        cutoff = (datetime.now() - timedelta(days=min_days)).strftime("%Y-%m-%dT%H:%M:%S")
-        rows = conn.execute(
-            "SELECT content, debt_type, last_active FROM ledger_entries "
-            "WHERE status='active' AND last_active!='' AND last_active<? "
-            "ORDER BY last_active ASC LIMIT 10",
-            (cutoff,)
-        ).fetchall()
-        return [{"content": r["content"], "debt_type": r["debt_type"], "last_active": r["last_active"]} for r in rows]
 
 
 # 全局单例

@@ -4,7 +4,8 @@ FIELDS = {'finish_reason': 'TEXT', 'thinking_control': 'TEXT', 'content_chars': 
           'non_whitespace_chars': 'INTEGER', 'reasoning_chars': 'INTEGER',
           'reasoning_tokens': 'INTEGER', 'requested_max_tokens': 'INTEGER', 'requested_format': 'TEXT'}
 REASONS = {'stop', 'length', 'incomplete', 'tool_calls', 'function_call',
-           'content_filter', 'completed', 'refusal', 'STOP', 'MAX_TOKENS', 'SAFETY', 'RECITATION'}
+           'content_filter', 'completed', 'refusal', 'STOP', 'MAX_TOKENS', 'SAFETY', 'RECITATION',
+           'BLOCKLIST', 'PROHIBITED_CONTENT', 'SPII', 'IMAGE_SAFETY'}
 CONTROLS = {'disabled', 'enabled', 'none', 'low', 'medium', 'high', 'max', 'unspecified'}
 
 

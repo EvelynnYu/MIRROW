@@ -34,8 +34,9 @@ async def persist_settlement_emotion(store, activity_id: str, *, service=None) -
             logger.warning('wander affect rejected: invalid_effect activity=%s', activity_id)
             return
         payload = {key: normalized[key] for key in ('family', 'intensity', 'target', 'persistence')}
-        if 'operation' in effect:
-            payload['operation'] = effect['operation']
+        payload['operation'] = normalized['operation']
+        if normalized.get('previous_feeling'):
+            payload['previous_feeling'] = normalized['previous_feeling']
         payload.update(operation=payload.get('operation', 'add'),
                        feeling=normalized['to_emotion'], reason=normalized['delta'])
         parsed = parse_affect_sidecar(OPEN + json.dumps(payload, ensure_ascii=False) + CLOSE)

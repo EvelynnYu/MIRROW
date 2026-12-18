@@ -88,7 +88,7 @@ async def _end_topic_once(session_id: str, reason: str):
     pre_start_time = pre_status.get('start_time', '')
 
     # 深夜"聊到这里"（≥ 配置的深夜窗口，默认 22:00）预约次日 00:00 结束——保证"一天一话题"：
-    # 00:00 前话题保持活跃（AI 推送归当天话题），00:00 后结束开新话题归新一天。
+    # 00:00 前话题保持活跃（K 推送归当天话题），00:00 后结束开新话题归新一天。
     # 约定倒计时的到期已由 covenant._wait_and_expire 处理（reason="covenant" 不走此分支）。
     if reason == "manual" and datetime.now().hour >= get_late_night_hour():
         _covenant = get_conversation_covenant_service()

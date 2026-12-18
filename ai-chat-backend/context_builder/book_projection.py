@@ -39,16 +39,23 @@ def with_interest_overview(entries, related=()):
 
 
 def render_self_book(entries, *, top_k=3, cap=0, separator='\n\n'):
-    """Project whole effective pages; legacy character caps never truncate prose."""
+    """Select whole pages. Legacy character caps no longer cut recognition prose."""
+    from .provider_event_humanizer import format_local_clock
+
     parts, sources = [], []
-    for entry in [entry for entry in entries if effective(entry)][:top_k]:
+    for entry in [e for e in entries if effective(e)][:top_k]:
         def field(key, default=''):
             return entry.get(key, default) if isinstance(entry, Mapping) else getattr(entry, key, default)
         name, body = str(field('name')), str(field('body') or '')
+        updated_raw = str(field('updated_at') or '')
+        clock = format_local_clock(updated_raw, seconds=False) or updated_raw if updated_raw else ''
+        source = str(field('source') or '')
+        if source.startswith('K '):
+            source = source[2:].strip()
         metadata = '；'.join(filter(None, (
-            'AI 的既有主观认识',
-            '修订于 ' + str(field('updated_at')) if field('updated_at') else '',
-            '来源：' + str(field('source')) if field('source') else '',
+            '你的既有自我认识',
+            f'修订于 {clock}' if clock else '',
+            f'来源：{source}' if source else '',
         )))
         parts.append(f'### {name}\n[{metadata}]\n{body}')
         # Unknown/manual strings remain fully available, but cannot establish

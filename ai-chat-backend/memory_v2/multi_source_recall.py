@@ -392,6 +392,12 @@ class MultiSourceRecallIndex(EventRecallIndex):
                     layer_query,
                     limit=candidate_limit,
                 )
+            if layer == 'event' and query.source_match_box_ids:
+                missing = set(query.source_match_box_ids).difference(d.document_id for d in ranked_documents)
+                ranked_documents = (
+                    *ranked_documents,
+                    *(d for d in documents if d.document_id in missing and self._matches_filters(d, layer_query)),
+                )
             evaluated_count += len(ranked_documents)
             evaluated_counts_by_layer[layer] = len(ranked_documents)
             layer_index = _StaticRecallIndex(

@@ -8,6 +8,7 @@ import json
 import logging
 import re
 import asyncio
+from .intent_recovery import can_recover
 
 logger = logging.getLogger(__name__)
 
@@ -252,7 +253,7 @@ class IntentRecognizer:
 - 如果不需要调用工具：{{"intent": "no_tool", "reason": "简短理由"}}
 
 ## 注意
-1. 只有当回复明确表达了执行某个动作（如"我去刷小红书"、"让我查天气"）时才识别为工具调用
+1. 根据回复中明确决定执行的动作选择工具
 2. 如果只是普通对话或回答问题，不要识别为工具调用
 3. 工具名必须是上述可用工具之一
 4. 参数根据工具要求填写，如果不确定可以留空{{}}"""
@@ -305,7 +306,7 @@ class IntentRecognizer:
                 parameters = data.get("parameters", {})
 
                 # 验证工具是否存在
-                if tool_name not in self.available_tools:
+                if not isinstance(tool_name, str) or not can_recover(tool_name, self.available_tools, parameters):
                     print(f"[IntentRecognizer] 未知工具: {tool_name}")
                     return IntentResult(has_intent=False, clean_content=original_content)
 
@@ -327,6 +328,8 @@ class IntentRecognizer:
         """构建工具描述"""
         descriptions = []
         for name, tool in self.available_tools.items():
+            if not can_recover(name, self.available_tools):
+                continue
             desc = f"- {name}: {tool.description}"
             schema = getattr(tool, 'parameters_schema', {})
             if schema.get("properties"):

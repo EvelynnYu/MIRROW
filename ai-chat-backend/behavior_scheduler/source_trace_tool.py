@@ -51,10 +51,8 @@ class SourceTraceTool(BaseTool):
         "原文追溯：memory_id 查看 Memory V2 事件／事件链的精确来源分页；bucket_id 兼容旧档案，scene_id 查看历史场景。"
         "返回来源时间、摘录和明确的分页／截取状态。"
     )
-    flash_description = "查记忆对应的历史原文和前因后果"
-    pro_guide = ("需要核对记忆原话、原因或过程时追溯来源；原样引用已有检索结果中的 memory_id、旧 bucket_id 或 scene_id。"
-                 "Memory V2 来源可分页继续读，历史场景可按已有 scene_id 追溯；历史材料仍按发生时间理解。"
-                 "没有来源标识时先检索，不自造标识。")
+    flash_description = "用检索返回的 memory_id 追溯历史原文；只有线索时先用 deep_recall 回想"
+    pro_guide = '你可以顺着一段记忆，回到当时的原话，看看事情的来龙去脉。带上这段记忆已有的来源标识，说清想读哪部分。'
     parameters_schema = {
         "type": "object",
         "properties": {
@@ -154,14 +152,27 @@ class SourceTraceTool(BaseTool):
                 offset = kwargs.get("source_offset", 0)
                 if isinstance(offset, bool) or not isinstance(offset, int) or offset < 0:
                     return ToolResult(status=ToolStatus.ERROR, content="", error="source_offset 应为非负整数")
-                sources = await asyncio.to_thread(memory_detail, current_id, offset=offset, limit=5, sources=True)
-                lines = ["【记忆来源原文】", f"来源总数：{sources['total']}；本页起点：{offset}"]
+                try:
+                    sources = await asyncio.to_thread(memory_detail, current_id, offset=offset, limit=5, sources=True)
+                except KeyError as exc:
+                    if exc.args != ('memory_not_found',):
+                        raise
+                    return ToolResult(status=ToolStatus.ERROR, content='',
+                        error='没有找到这个记忆 ID。memory_id 需要填写检索结果中的来源标识；按线索回想请用 deep_recall；按日期翻原始对话请用 bookshelf。',
+                        extra_data={'source_state': 'memory_not_found'})
+                lines = ["【记忆来源原文】", f"来源标识：{sources['id']}",
+                         f"来源总数：{sources['total']}；本页起点：{offset}"]
                 for message in sources["messages"]:
                     suffix = "（摘录已截取）" if message["content_truncated"] else ""
                     lines.append(f"{_iso_label(message['timestamp'])} | {message['role']}\n{message['content']}{suffix}")
                 next_offset = offset + sources["limit"]
                 more = next_offset < sources["total"]
                 lines.append(f"仍有后续来源：{'是' if more else '否'}")
+                if more:
+                    lines.append(
+                        f"可继续读取本来源的下一页：工具 fetch_source_details，"
+                        f"来源标识 {sources['id']}，下一页起点 {next_offset}（source_offset）。"
+                    )
                 return ToolResult(status=ToolStatus.SUCCESS, content="\n".join(lines),
                     extra_data={"memory_id": sources["id"], "source_total": sources["total"],
                                 "source_offset": offset, "next_source_offset": next_offset if more else None,

@@ -47,7 +47,7 @@ _user_status_custom_text: str = ""
 _status_history: list = []  # [{time: "ISO", from: "idle", to: "gaming"}, ...]
 
 # 固定描述（IDLE 专用）
-IDLE_FIXED_DESCRIPTION = "用户不知道在干嘛"
+IDLE_FIXED_DESCRIPTION = "不确定人类伙伴在做什么"
 
 # 状态显示名称映射
 STATUS_DISPLAY_NAMES = {
@@ -64,14 +64,14 @@ STATUS_DISPLAY_NAMES = {
 
 # 仅有状态名时的默认描述（当用户未填写自定义文本时用）
 DEFAULT_DESCRIPTIONS = {
-    UserStatus.GAMING: "用户在玩游戏",
-    UserStatus.OUT: "用户当前不在主家",
-    UserStatus.BATHING: "用户正在洗澡",
-    UserStatus.EATING: "用户正在吃饭",
-    UserStatus.NAPPING: "用户正在小憩",
-    UserStatus.SLEEPING: "用户正在睡觉",
-    UserStatus.OTHER: "用户有其它行程",
-    UserStatus.CODING: "用户在写代码",
+    UserStatus.GAMING: "人类伙伴在玩游戏",
+    UserStatus.OUT: "人类伙伴当前不在主家",
+    UserStatus.BATHING: "人类伙伴正在洗澡",
+    UserStatus.EATING: "人类伙伴正在吃饭",
+    UserStatus.NAPPING: "人类伙伴正在小憩",
+    UserStatus.SLEEPING: "人类伙伴正在睡觉",
+    UserStatus.OTHER: "人类伙伴有其它行程",
+    UserStatus.CODING: "人类伙伴在写代码",
 }
 
 # 快捷短语预设（前端 focus 输入框时弹出下拉，点击填入后可继续编辑）
@@ -607,15 +607,15 @@ def get_user_status_context() -> str:
         if mode == "manual":
             description = IDLE_FIXED_DESCRIPTION
         else:
-            description = "用户状态未知（未检测到特定活动）"
+            description = "人类伙伴状态未知（未检测到特定活动）"
     elif custom:
         description = custom
     else:
         description = DEFAULT_DESCRIPTIONS.get(_user_status, "")
 
     if description:
-        return f"用户状态：{status_display}，{description}"
-    return f"用户状态：{status_display}"
+        return f"人类伙伴状态：{status_display}，{description}"
+    return f"人类伙伴状态：{status_display}"
 
 
 def get_user_status_context_rich() -> str:
@@ -642,26 +642,26 @@ def get_user_status_context_rich() -> str:
             mode = None
         if mode == "manual":
             if meta.location == "home":
-                description = "用户在家，没特意说在做什么"
+                description = "人类伙伴在家，没特意说在做什么"
             elif meta.location == "out":
-                description = "用户当前不在主家，没特意说在做什么"
+                description = "人类伙伴当前不在主家，没特意说在做什么"
             else:
                 description = IDLE_FIXED_DESCRIPTION
         else:
             if meta.location == "home":
-                description = "用户在家，未检测到特定活动"
+                description = "人类伙伴在家，未检测到特定活动"
             elif meta.location == "out":
-                description = "用户当前不在主家，未检测到特定活动"
+                description = "人类伙伴当前不在主家，未检测到特定活动"
             else:
-                description = "用户状态未知（未检测到特定活动）"
+                description = "人类伙伴状态未知（未检测到特定活动）"
     elif custom:
         description = custom
     else:
         description = DEFAULT_DESCRIPTIONS.get(legacy, "")
 
     if description:
-        return f"用户状态：{label}，{description}"
-    return f"用户状态：{label}"
+        return f"人类伙伴状态：{label}，{description}"
+    return f"人类伙伴状态：{label}"
 
 
 # ============================================================================
@@ -673,7 +673,6 @@ def get_user_status_context_rich() -> str:
 # 睡眠切出（唤醒） -- 两套规则共存，任一满足即切。
 # 规则A: page_visible（前端启动/打开）-> 无门槛直接切（开前端就是要用）
 # 规则B: user_message / phone_activity --> 需睡够阈值（默认4h,设置sleep_wake_threshold_hours可配）
-# 详细设计见 plan: ./local-user\.claude\plans\peer-playful-wadler.md
 # ============================================================================
 
 def _sleep_wake_threshold_hours() -> float:

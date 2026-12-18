@@ -1,7 +1,7 @@
 import { useEffect, useState } from 'react';
 import { getApiBase } from '../config';
 
-export type Playthrough = { playthrough_key: string; game: string; slot: number; steps: number; completed: boolean; last_played_at: string; summary: string; last_action: string; checkpoint?: Record<string, unknown> };
+export type Playthrough = { playthrough_key: string; game: string; slot: number; steps: number; completed: boolean; last_played_at: string; summary: string; last_action: string; result?: string; checkpoint?: Record<string, unknown> };
 type Step = { node_id: string; index: number; at: string; status: 'completed' | 'unconfirmed'; action: string; choice: string; reason: string; scene: string; options: { label: string; text: string }[]; outcome: string; result_summary: string; reflection: string };
 type Chronicle = { playthrough_key: string; game: string; slot: number; chapters: { key: string; title: string; steps: Step[] }[] };
 
@@ -33,8 +33,9 @@ export default function GamePlaythrough({ item }: { item: Playthrough }) {
   return <details className="machine-life-playthrough" onToggle={event => {
     if (event.target === event.currentTarget) setOpen(event.currentTarget.open);
   }}>
-    <summary>槽位 {item.slot} · {item.game === 'fishing' ? '持续收集' : item.completed ? '已完成' : '进行中'} · {item.steps} 步 <small>{item.last_played_at.slice(0, 16).replace('T', ' ')}</small></summary>
+    <summary>槽位 {item.slot} · {({ fishing: '持续收集', delve: '持续探索', burger: '持续经营', garden_cat: '持续养护' } as Record<string, string>)[item.game] || (item.completed ? '已完成' : '进行中')} · {item.steps} 步 <small>{item.last_played_at.slice(0, 16).replace('T', ' ')}</small></summary>
     {item.summary && <p className="machine-life-playthrough-summary">本段心得：{item.summary}</p>}
+    {item.result && <section><strong>已记录的结果／结局</strong><p style={{ whiteSpace: 'pre-wrap' }}>{item.result}</p></section>}
     {error && <p role="status">{error}</p>}
     {open && !chronicle && !error && <p>正在翻开游玩记录…</p>}
     {chronicle?.chapters.map((chapter, chapterIndex) => <details className="machine-life-chapter" key={`${chapter.key}-${chapterIndex}`}>

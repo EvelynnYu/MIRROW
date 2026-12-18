@@ -3,10 +3,9 @@
 
 两阶段过滤：
   1. 关键词粗筛（零成本，挡掉日常对话）
-  2. Flash LLM 评分（加权打分，精判）
+  2. 事件候选模型评分（按五项分数加权）
 """
 import re
-import json
 import hashlib
 import logging
 from datetime import datetime
@@ -14,6 +13,16 @@ from typing import Dict, Optional
 from dataclasses import dataclass
 
 logger = logging.getLogger(__name__)
+
+SCORE_WEIGHTS = {"has_date": 0.25, "emotion": 0.25, "milestone": 0.25,
+                 "marked_important": 0.15, "non_routine": 0.10}
+
+
+def valid_scores(scores) -> bool:
+    return isinstance(scores, dict) and all(
+        type(scores.get(key)) in (int, float) and 0 <= scores[key] <= 10
+        for key in SCORE_WEIGHTS
+    )
 
 # ── 第一阶段关键词 ──────────────────────────────
 
@@ -141,7 +150,7 @@ async def evaluate_event_suggestion(
     _suggest_cooldowns[session_id] = datetime.now()
     _suggestion_counts[session_id] = _suggestion_counts.get(session_id, 0) + 1
 
-    # 第二阶段：Flash LLM 评分
+    # 第二阶段：模型评分
     extracted_date = _extract_date_from_text(user_text)
 
     prompt = f"""分析以下用户消息，判断是否值得记录为"重要事件"。
@@ -160,19 +169,11 @@ async def evaluate_event_suggestion(
 
     try:
         raw = await flash_llm_func(prompt)
-        raw = raw.strip()
-        # 容错：去掉可能的 markdown 代码块包裹
-        if raw.startswith("```"):
-            lines = raw.split("\n")
-            raw = "\n".join(lines[1:-1] if lines[-1].strip() == "```" else lines[1:])
-        data = json.loads(raw)
-        scores = data.get("scores", {})
-
-        weights = {"has_date": 0.25, "emotion": 0.25, "milestone": 0.25,
-                   "marked_important": 0.15, "non_routine": 0.10}
-        confidence = sum(
-            weights.get(k, 0) * scores.get(k, 0) / 10.0 for k in weights
-        )
+        from wander_manager.flash_structured import parse_json_object
+        data = parse_json_object(raw)
+        if data is None or not valid_scores(data.get("scores")):
+            raise ValueError("invalid_event_scores")
+        confidence = sum(weight * data["scores"][key] / 10.0 for key, weight in SCORE_WEIGHTS.items())
 
         if confidence >= 0.7:
             return SuggestionResult(
@@ -197,11 +198,11 @@ async def evaluate_event_suggestion(
                 reason=f"评分 {confidence:.2f} < 0.4"
             )
     except Exception as e:
-        logger.warning(f"事件建议 Flash 评分失败: {e}")
+        logger.warning(f"事件建议候选评分失败: {e}")
         return SuggestionResult(
             should_suggest=False, confidence=0.0,
             suggested_text="", suggested_date="", suggested_emotion="",
-            reason=f"Flash 评分异常: {e}"
+            reason=f"候选评分异常: {e}"
         )
 
 

@@ -168,10 +168,17 @@ def _normalize_cross_compact_duplicate_refs(
     return normalized_body, tuple(codes)
 
 
+_DEFAULT_THREAD_JUDGMENT_REASON = {
+    "continue": "same_specific_occurrence",
+    "separate": "explicit_different_occurrence",
+    "unknown": "insufficient_evidence",
+}
+
+
 def _normalize_inconsistent_thread_judgments(
     value: Any,
 ) -> tuple[Any, tuple[str, ...]]:
-    """Normalize duplicate reasons and conservatively downgrade contradictions."""
+    """Fill missing/empty reasons, drop duplicates, and downgrade contradictions."""
 
     if isinstance(value, str):
         try:
@@ -187,17 +194,27 @@ def _normalize_inconsistent_thread_judgments(
         return value, ()
 
     removed_duplicate = False
-    downgraded_empty = False
+    defaulted_empty = False
     downgraded_overlong = False
     downgraded_mismatch = False
     downgraded_unsupported = False
     normalized_judgments: list[Any] = []
     for raw in raw_judgments:
-        if not isinstance(raw, dict) or not isinstance(raw.get("reason_codes"), list):
+        if not isinstance(raw, dict):
             normalized_judgments.append(raw)
             continue
         outcome = str(raw.get("outcome") or "").strip()
-        reasons = tuple(str(item).strip() for item in raw["reason_codes"])
+        raw_reasons = raw.get("reason_codes")
+        if not isinstance(raw_reasons, list) or not raw_reasons:
+            if outcome in _DEFAULT_THREAD_JUDGMENT_REASON:
+                normalized = dict(raw)
+                normalized["reason_codes"] = [_DEFAULT_THREAD_JUDGMENT_REASON[outcome]]
+                normalized_judgments.append(normalized)
+                defaulted_empty = True
+            else:
+                normalized_judgments.append(raw)
+            continue
+        reasons = tuple(str(item).strip() for item in raw_reasons)
         normalized = dict(raw)
         unique_reasons = tuple(dict.fromkeys(reasons))
         if len(unique_reasons) != len(reasons):
@@ -205,19 +222,11 @@ def _normalize_inconsistent_thread_judgments(
             removed_duplicate = True
         reason_class = classify_thread_judgment_reasons(outcome, unique_reasons)
         if (
-            not unique_reasons
-            and outcome in {"continue", "separate", "unknown"}
-        ):
-            normalized["outcome"] = "unknown"
-            normalized["confidence"] = 0.0
-            normalized["reason_codes"] = ["insufficient_evidence"]
-            downgraded_empty = True
-        elif (
             len(unique_reasons) > 3
             and outcome in {"continue", "separate", "unknown"}
             and all(
                 isinstance(item, str) and item.strip()
-                for item in raw["reason_codes"]
+                for item in raw_reasons
             )
         ):
             normalized["outcome"] = "unknown"
@@ -235,7 +244,7 @@ def _normalize_inconsistent_thread_judgments(
             and 1 <= len(unique_reasons) <= 3
             and all(
                 isinstance(item, str) and item.strip()
-                for item in raw["reason_codes"]
+                for item in raw_reasons
             )
         ):
             normalized["outcome"] = "unknown"
@@ -246,7 +255,7 @@ def _normalize_inconsistent_thread_judgments(
 
     if (
         not removed_duplicate
-        and not downgraded_empty
+        and not defaulted_empty
         and not downgraded_overlong
         and not downgraded_mismatch
         and not downgraded_unsupported
@@ -257,8 +266,8 @@ def _normalize_inconsistent_thread_judgments(
     codes: list[str] = []
     if removed_duplicate:
         codes.append("duplicate_thread_judgment_reason_removed")
-    if downgraded_empty:
-        codes.append("empty_thread_judgment_reasons_downgraded_to_unknown")
+    if defaulted_empty:
+        codes.append("default_thread_judgment_reason_filled")
     if downgraded_overlong:
         codes.append("overlong_thread_judgment_reasons_downgraded_to_unknown")
     if downgraded_mismatch:
@@ -313,12 +322,47 @@ def _normalize_thread_judgment_candidate_refs(
     ):
         return value, ()
 
-    known_refs = {candidate.ref for candidate in plan.continuation_candidates}
-    known_counts: dict[str, int] = {}
+    all_candidate_refs = [candidate.ref for candidate in plan.continuation_candidates]
+    known_refs = set(all_candidate_refs)
+    present_known = {
+        str(raw["candidate_ref"] or "").strip()
+        for raw in raw_judgments
+        if str(raw["candidate_ref"] or "").strip() in known_refs
+    }
+    clipped_candidates: list[str | None] = []
+    target_counts: dict[str, int] = {}
     for raw in raw_judgments:
         candidate_ref = str(raw["candidate_ref"] or "").strip()
+        resolved_target: str | None = None
+        if candidate_ref and candidate_ref not in known_refs:
+            matches = [
+                full_ref
+                for full_ref in all_candidate_refs
+                if len(full_ref) == len(candidate_ref) + 1
+                and full_ref.startswith(candidate_ref)
+                and full_ref not in present_known
+            ]
+            if len(matches) == 1:
+                resolved_target = matches[0]
+                target_counts[resolved_target] = target_counts.get(resolved_target, 0) + 1
+        clipped_candidates.append(resolved_target)
+
+    recovered_clipped = False
+    known_counts: dict[str, int] = {}
+    resolved_rows: list[tuple[dict[str, Any], str]] = []
+    for raw, clipped_target in zip(raw_judgments, clipped_candidates):
+        candidate_ref = str(raw["candidate_ref"] or "").strip()
+        if clipped_target is not None and target_counts.get(clipped_target) == 1:
+            normalized = dict(raw)
+            normalized["candidate_ref"] = clipped_target
+            candidate_ref = clipped_target
+            recovered_clipped = True
+        else:
+            normalized = raw
         if candidate_ref in known_refs:
             known_counts[candidate_ref] = known_counts.get(candidate_ref, 0) + 1
+        resolved_rows.append((normalized, candidate_ref))
+
     duplicate_refs = {
         candidate_ref for candidate_ref, count in known_counts.items() if count > 1
     }
@@ -326,8 +370,7 @@ def _normalize_thread_judgment_candidate_refs(
     collapsed_duplicate = False
     seen_known: set[str] = set()
     normalized_judgments: list[Any] = []
-    for raw in raw_judgments:
-        candidate_ref = str(raw["candidate_ref"] or "").strip()
+    for item, candidate_ref in resolved_rows:
         if candidate_ref not in known_refs:
             removed_unknown = True
             continue
@@ -335,21 +378,23 @@ def _normalize_thread_judgment_candidate_refs(
             if candidate_ref in seen_known:
                 collapsed_duplicate = True
                 continue
-            normalized = dict(raw)
+            normalized = dict(item)
             normalized["outcome"] = "unknown"
             normalized["confidence"] = 0.0
             normalized["reason_codes"] = ["insufficient_evidence"]
             normalized_judgments.append(normalized)
             collapsed_duplicate = True
         else:
-            normalized_judgments.append(raw)
+            normalized_judgments.append(item)
         seen_known.add(candidate_ref)
 
-    if not removed_unknown and not collapsed_duplicate:
+    if not recovered_clipped and not removed_unknown and not collapsed_duplicate:
         return value, ()
     normalized_body = dict(body)
     normalized_body["thread_judgments"] = normalized_judgments
     codes: list[str] = []
+    if recovered_clipped:
+        codes.append("clipped_thread_judgment_candidate_ref_restored")
     if removed_unknown:
         codes.append("unknown_thread_judgment_candidate_removed")
     if collapsed_duplicate:

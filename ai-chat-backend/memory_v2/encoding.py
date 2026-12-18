@@ -138,6 +138,12 @@ _CORE_PERSON_ALIASES = {
 class EncodingContractError(ValueError):
     """A model response cannot be safely interpreted as Memory V2 events."""
 
+    def __init__(self, code: str, *, repair_details: Sequence[str] = ()):
+        super().__init__(code)
+        self.repair_details = tuple(
+            d.strip() for d in repair_details if isinstance(d, str) and d.strip()
+        )
+
 
 def _is_k_action_source(message: ConversationMessage) -> bool:
     return message.role == "assistant" or (
@@ -148,7 +154,7 @@ def _is_k_action_source(message: ConversationMessage) -> bool:
             message.event_type in _K_ACTION_EVENT_TYPES or _music_action_actor(message) == "k"
             or _gift_subject(message).get('core_actor_id') == 'k'
             or _is_persisted_k_wish_action(message)
-            or (message.event_type == 'workshop_event' and 'k' in message.action_actor_ids)
+            or (message.event_type in {'workshop_event', 'qq_group_summary'} and 'k' in message.action_actor_ids)
         )
     )
 
@@ -175,7 +181,7 @@ def _music_action_actor(message: ConversationMessage) -> str:
 def _is_human_action_source(message: ConversationMessage) -> bool:
     return (message.role == "user" or _music_action_actor(message) == "human"
             or _gift_subject(message).get('core_actor_id') == 'human'
-            or (message.role == "event" and message.event_type == "workshop_event"
+            or (message.role == "event" and message.event_type in {"workshop_event"}
                 and "human" in message.action_actor_ids))
 
 
@@ -492,7 +498,7 @@ def build_encoding_messages(
             "U" if message.role == "user" else (
                 "E" if message.role == "event" or message.event_type == "ambient_listening_observation" else (
                     "N" if message.role == "notification" else (
-                        "G" if message.role == "system" else "AI"
+                        "G" if message.role == "system" else "K"
                     )
                 )
             ),
@@ -530,19 +536,22 @@ def build_encoding_messages(
         "a meaningful turn in this experience. A retained feeling requires actual prose, "
         "not a node identifier or a field saying that a feeling exists. A lifecycle receipt "
         "without experienced material is source accounting, not an independent occurrence. "
+        "Lounge speech is attributed to its actual speaker; an external friend's household "
+        "or partner is not AI's household or 人类伙伴. A derived visit summary is only a lead, "
+        "not independent evidence for its participant attribution. "
         if plan.batch.active_date >= "2026-10-02" else "")
         + "Do not copy credentials, access tokens, IP or network addresses, "
         "MAC addresses, or long opaque device/account identifiers into a summary; those "
         "exact values remain available through cited raw-source anchors when genuinely "
         "needed. "
-        "AI/assistant statements are AI's expressions or actions, not human's. N rows are "
-        "persisted, source-backed notices of AI's actual actions; they are not human's words "
+        "K/assistant statements are AI's expressions or actions, not Human's. N rows are "
+        "persisted, source-backed notices of AI's actual actions; they are not Human's words "
         "or additional AI chat replies. G rows are bounded derived group-chat summaries, "
         "not verbatim statements or proof of any participant's private stance. E rows are "
         "committed event facts, including AI's settled activities and bounded observations; "
-        "they are neither human quotations nor AI utterances. Preserve their source type "
+        "they are neither Human quotations nor AI utterances. Preserve their source type "
         "and uncertainty. A music_library_event E row has a fixed confirmed-action "
-        "header naming its operator AI or human; it supports that operator's recorded "
+        "header naming its operator AI or Human; it supports that operator's recorded "
         "act with direct_observation, even without a chat utterance. "
         "Always "
         "link a following ambient_listening_reply AI row to the preceding E experience rather "
@@ -551,14 +560,14 @@ def build_encoding_messages(
         "of facts beyond the persisted row. chat is the default unmarked source kind; an E role "
         "with a source event type remains an event, not a chat utterance. wander, sentinel, and "
         "reminder are proactive AI outputs. In the mainline namespace, an episode supported entirely "
-        "by proactive AI rows and no U row is not a shared human/AI experience: classify those rows as "
-        "non-event even when the wording is distinctive. A separate AI-self pipeline may preserve "
+        "by proactive AI rows and no U row is not a shared Human/K experience: classify those rows as "
+        "non-event even when the wording is distinctive. A separate K-self pipeline may preserve "
         "source-backed AI acts later. Proactive rows may support a mainline episode when a cited U row "
         "actually joins or responds to that experience. Do not turn every automated check-in, "
         "reminder wording, or repeated outbound message into a separate event. Group proactive rows "
         "that continue one intention without a new real-world change; routine repetitions may be "
-        "non-event source rows. The absence of a U row in this batch proves only that no human reply "
-        "is present here. It never proves human's agreement, "
+        "non-event source rows. The absence of a U row in this batch proves only that no Human reply "
+        "is present here. It never proves Human's agreement, "
         "rejection, emotion, intent, or relationship position. First group rows "
         "into continuous semantic experiences, then emit exactly one episode object for each "
         "independently recallable experience. One episode may include multiple speakers, requests, "
@@ -607,20 +616,20 @@ def build_encoding_messages(
         "because its turns fit different event types. A request and the reply or small action "
         "that directly answers it normally belong to the same event unless the action has an "
         "independent real-world outcome worth recalling. Cite both sides of one exchange in that "
-        "single event; do not create one event for what human asked and another for AI's direct "
+        "single event; do not create one event for what Human asked and another for AI's direct "
         "answer. Repeated outbound messages that continue the same waiting, missing, caring, or "
         "checking episode without a new real-world change are one event even when minutes apart. "
         "A multi-step troubleshooting, device exploration, or tool-control session pursuing one "
         "continuous goal is normally one episode: scans, reads, writes, retries, and intermediate "
         "failures are details of that session, not separate memories. Split it only when the goal "
         "clearly changes or a distinct real-world outcome matters independently later. "
-        "human leaving for an activity, AI waiting or checking during it, and human returning are "
+        "Human leaving for an activity, AI waiting or checking during it, and Human returning are "
         "normally one continuous episode. A bedtime exchange, small bedtime requests, and the "
         "final goodnight are normally one shared moment rather than separate speech acts. A batch "
         "of short conversational turns "
         "should not approach the hard event limit unless it contains many clearly separate "
-        "real-world occurrences. A request is a distinct action human asked AI to perform, not advice "
-        "AI gave human. A k_action requires an externally meaningful action, tool operation, "
+        "real-world occurrences. A request is a distinct action Human asked AI to perform, not advice "
+        "K gave Human. A k_action requires an externally meaningful action, tool operation, "
         "or created artifact; replying, advising, watching, or expressing affection alone is "
         "not a separate k_action. Use emotion_expression or conversation_moment only for a "
         "salient change or distinctive shared moment, not for routine conversational turns."
@@ -656,7 +665,7 @@ def build_encoding_messages(
         f"source_namespace={plan.batch.source_namespace}\n"
         f"allowed_event_types={','.join(sorted(_EVENT_TYPES))}\n"
         "Source rows use [ref, local_time, speaker, source_kind, source_event_type, content, eligible_actor_ids, receipt_subject], "
-        "where U=human, AI=AI, N=a persisted AI-action notice, G=a derived group-chat summary, "
+        "where U=Human, AI=K, N=a persisted K-action notice, G=a derived group-chat summary, "
         "and E=a persisted domain or environment event. eligible_actor_ids is computed by "
         "the same local provenance checks as the validator: for each episode whose focal "
         "actor is human or k, cite a row listing that actor AND actually supporting that "
@@ -691,10 +700,10 @@ def build_encoding_messages(
         "calendar_date empty. event_type must be a stable allowed category; put specific "
         "details in summary, never invent a one-off event type.\n"
         "QQ event rows distinguish their derived lead from frozen, attributed original speech. "
-        "AI eligibility on such a row covers AI's actual out-direction speech only, not every "
+        "K eligibility on such a row covers AI's actual out-direction speech only, not every "
         "claim about a person in the group summary. Incoming people retain their frozen speaker "
         "identity; mentioning 人类伙伴 does not establish her action or private-chat participation. "
-        "For the two core people use canonical IDs: human for U/human and k for AI. "
+        "For the two core people use canonical IDs: human for U/Human and k for K. "
         "Other explicitly identified actors may use their own sourced name or identifier. "
         "Choose the focal actor whose occurrence is actually recorded, rather than forcing "
         "every event into human or k. A persisted receipt of a visitor automatically receiving "
@@ -702,12 +711,12 @@ def build_encoding_messages(
         "action by either host. Keep the supported visitor occurrence with that visitor as "
         "focal actor, or use non-event if it has no independently recallable occurrence. "
         "Use human as primary_subject_id only when that episode cites at least one eligible row "
-        "that directly reports human's occurrence or records human's action. A AI row that "
-        "mentions, asks about, imagines, or reacts to human does not by itself support an "
-        "human event: keep AI as the subject when the recallable occurrence is AI's sourced "
+        "that directly reports Human's occurrence or records Human's action. A AI row that "
+        "mentions, asks about, imagines, or reacts to Human does not by itself support an "
+        "Human event: keep AI as the subject when the recallable occurrence is AI's sourced "
         "expression/action, or classify the row as non-event. "
-        "For a AI event supported only by AI/assistant rows, epistemic_status must be "
-        "direct_observation. For an human event supported only by U/user rows, it must "
+        "For a AI event supported only by K/assistant rows, epistemic_status must be "
+        "direct_observation. For an Human event supported only by U/user rows, it must "
         "be explicit_report. The event ledger does not accept model_inference; when an "
         "occurrence is only inferred, account its rows as non-event instead.\n"
         f"Final hard checks before returning: episodes.length <= {MAX_EPISODES_PER_BATCH}; "
@@ -1205,13 +1214,13 @@ def parse_encoding_output(
         cited_roles = {message.role for message in cited_messages}
         if subject_id == "human" and not any(_is_human_action_source(message) for message in cited_messages):
             raise EncodingContractError(
-                "human events require at least one human source row"
+                "Human events require at least one Human source row"
             )
         if subject_id == "k" and not any(
             _is_k_action_source(message) for message in cited_messages
         ):
             raise EncodingContractError(
-                "AI events require at least one AI action source row"
+                "K events require at least one AI action source row"
             )
         if (
             subject_id == "k"
@@ -1219,7 +1228,7 @@ def parse_encoding_output(
             and epistemic_status != "direct_observation"
         ):
             raise EncodingContractError(
-                "AI events sourced only from assistant rows require direct_observation"
+                "K events sourced only from assistant rows require direct_observation"
             )
         if (
             subject_id == "human"
@@ -1227,7 +1236,7 @@ def parse_encoding_output(
             and epistemic_status != "explicit_report"
         ):
             raise EncodingContractError(
-                "human events sourced only from user rows require explicit_report"
+                "Human events sourced only from user rows require explicit_report"
             )
         facets = _facets_for_event_types((event_type, *aspect_types))
         from .recurrence import validated_label

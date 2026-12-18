@@ -48,6 +48,11 @@ def _tool_fact_status(call: dict) -> str:
         return '失败'
     return '已完成'
 _RETRIEVAL_TOOLS = {'bookshelf', 'web_search', 'fetch_source_details'}
+_RETRIEVAL_LABELS = {'bookshelf': '翻阅书柜', 'deep_recall': '深度回忆', 'web_search': '检索公开资料', 'fetch_source_details': '读取资料原文'}
+
+
+def is_lookup_record(content):
+    return any(content.startswith(f'[工具事件] AI{label}，查找{opening}') for label in _RETRIEVAL_LABELS.values() for opening in ('「', '：'))
 _SENSORY_TOOLS = {'eyes', 'check_phone'}
 _INDEPENDENT_EVENT_TOOLS = {'ambient_event_link'}
 _BINARY_RUN = re.compile('(?<![A-Za-z0-9+/])[A-Za-z0-9+/]{256,}={0,2}(?![A-Za-z0-9+/])')
@@ -76,6 +81,11 @@ def project_tool_event(receipt: Mapping[str, Any] | Any) -> str:
     if not name or name in _NON_CONTEXT_TOOLS or name in _INDEPENDENT_EVENT_TOOLS:
         return ''
     extra = receipt.get('extra_data') if isinstance(receipt.get('extra_data'), Mapping) else {}
+    if name == 'xiaohongshu':
+        return _safe_text(extra.get('xhs_summary') or '小红书行动未全部完成。')
+    if name == 'browse_xiaohongshu' and (extra.get('xhs_browse') or {}).get('context_version') == 1:
+        from wander_manager.xhs_browse_context import brief
+        return brief(receipt)
     if name == 'xiaohongshu_interactions' and extra.get('xhs_interactions'):
         if extra['xhs_interactions'].get('context_version') == 2:
             from xhs_interactions.context import brief
@@ -85,10 +95,6 @@ def project_tool_event(receipt: Mapping[str, Any] | Any) -> str:
     if name == 'publish_xiaohongshu' and extra.get('xhs_publication'):
         from xhs_publish.service import experience
         return experience(extra['xhs_publication'])
-    if name == 'home_board':
-        if extra.get('home_board_committed'):
-            return ''
-        return f'[工具事件] AI 查看本家公开留言板。结果：{_tool_fact_status(dict(receipt))}。原帖保留在阅读回执中。'
     if name == 'band_touch' and extra.get('band_notice_id'):
         return ''
     status = _tool_fact_status(dict(receipt))

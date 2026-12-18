@@ -2,18 +2,59 @@
 
 from __future__ import annotations
 
+import asyncio
 import json
+import ssl
 from urllib.parse import urlsplit
 
+import certifi
 import httpx
 
 from public_network_guard import pin_request, public_destination
 from .remote_sites import RemoteSite, RemoteSiteError
 
+# Windows 的系统证书存储枚举在部分环境下会长时间阻塞（曾把主事件循环堵住
+# 二十分钟，导致 8005 迟迟不监听）。改用 certifi 固定的 CA bundle，并把
+# 首次构建放到线程池，之后全进程共享同一个 SSLContext。
+_shared_ssl: ssl.SSLContext | None = None
+_ssl_lock: asyncio.Lock | None = None
+
+
+def _ssl_lock_ref() -> asyncio.Lock:
+    global _ssl_lock
+    if _ssl_lock is None:
+        _ssl_lock = asyncio.Lock()
+    return _ssl_lock
+
+
+def _build_ssl_context() -> ssl.SSLContext:
+    return ssl.create_default_context(cafile=certifi.where())
+
+
+async def shared_ssl_context() -> ssl.SSLContext:
+    """进程内共享的 SSLContext；构建走线程池，不阻塞事件循环。"""
+    global _shared_ssl
+    if _shared_ssl is not None:
+        return _shared_ssl
+    async with _ssl_lock_ref():
+        if _shared_ssl is None:
+            _shared_ssl = await asyncio.to_thread(_build_ssl_context)
+    return _shared_ssl
+
 
 class RemoteSocialClient:
     def __init__(self, transport: httpx.AsyncBaseTransport | None = None):
         self.transport = transport
+
+    async def _transport(self) -> httpx.AsyncBaseTransport:
+        """调用方传了 transport 就用它，否则基于共享 SSLContext 新建一个。
+
+        httpx 在 client 关闭时会 aclose 传入的 transport，所以这里不做实例级
+        共享，只共享开销最大的 SSLContext。
+        """
+        if self.transport is not None:
+            return self.transport
+        return httpx.AsyncHTTPTransport(verify=await shared_ssl_context())
 
     async def media(self, site: RemoteSite, actor: str, identifier: str, *, avatar: bool=False, profile_avatar: bool=False) -> tuple[bytes,str]:
         import re
@@ -29,7 +70,7 @@ class RemoteSocialClient:
         address = await public_destination(url)
         async def pin(request):
             pin_request(request,urlsplit(site.origin),address)
-        async with httpx.AsyncClient(timeout=20,transport=self.transport,follow_redirects=False,trust_env=False,event_hooks={'request':[pin]}) as client:
+        async with httpx.AsyncClient(timeout=20,transport=await self._transport(),follow_redirects=False,trust_env=False,event_hooks={'request':[pin]}) as client:
             async with client.stream('GET',url,headers={'Authorization':f'Bearer {key}'}) as response:
                 if response.status_code!=200:
                     raise RemoteSiteError('social_media_unavailable')
@@ -49,7 +90,7 @@ class RemoteSocialClient:
         address=await public_destination(url)
         async def pin(request):
             pin_request(request,urlsplit(site.origin),address)
-        async with httpx.AsyncClient(timeout=30,transport=self.transport,follow_redirects=False,trust_env=False,event_hooks={'request':[pin]}) as client:
+        async with httpx.AsyncClient(timeout=30,transport=await self._transport(),follow_redirects=False,trust_env=False,event_hooks={'request':[pin]}) as client:
             async with client.stream('POST',url,content=raw,headers={'Authorization':f'Bearer {site.human_key}','Content-Type':'application/octet-stream'}) as response:
                 body=bytearray()
                 async for chunk in response.aiter_bytes():
@@ -84,7 +125,7 @@ class RemoteSocialClient:
             pin_request(request, expected, address)
 
         try:
-            async with httpx.AsyncClient(timeout=15, transport=self.transport,
+            async with httpx.AsyncClient(timeout=15, transport=await self._transport(),
                     follow_redirects=False, trust_env=False,
                     event_hooks={'request': [pin]}) as client:
                 async with client.stream(method, url, json=payload, params=params,

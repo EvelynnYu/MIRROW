@@ -27,6 +27,8 @@ export interface SentinelStatus {
     heart_rate: number | null; input_idle_seconds: number | null;
     physical_input_idle_seconds?: number | null; remote_input_idle_seconds?: number | null;
     input_origin_available?: boolean; last_input_origin?: string | null;
+    input_origin_blocked?: boolean; input_origin_block_reason?: string | null;
+    system_input_idle_seconds?: number | null;
     screen_active: boolean | null; foreground_app: string | null;
     mirrow_visible: boolean | null; user_status: string | null;
     user_status_since?: string | null;

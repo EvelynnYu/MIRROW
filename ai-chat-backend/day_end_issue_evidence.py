@@ -1,6 +1,20 @@
 """Read durable day-end outcomes without executing or retrying their work."""
+import json
 import sqlite3
 from contextlib import closing
+
+
+def pending_brief_count(root, receipt):
+    """A later publication of the same projection supersedes its daily count."""
+    count = receipt.get('pending_theme_count', 0)
+    if count and receipt.get('source_revision'):
+        try:
+            current = json.loads((root / 'data/cognition_brief/current.json').read_text('utf-8'))
+        except (OSError, ValueError):
+            return count
+        if current.get('source_revision') == receipt['source_revision']:
+            count = current.get('pending_theme_count', count)
+    return count
 
 
 def social_completion(root, source_date):

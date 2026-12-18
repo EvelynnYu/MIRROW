@@ -36,10 +36,23 @@ def xhs_device_ready(ttl: float = _XHS_DEVICE_TTL_SECONDS) -> bool:
     now = time.monotonic()
     if ttl > 0 and now - float(_xhs_device_cache["at"]) < ttl:
         return bool(_xhs_device_cache["ready"])
+    try:
+        from android_device_gateway.discovery import (
+            dedupe_ready_serials,
+            device_rows,
+            discovery_allowed,
+            has_remembered_endpoint,
+            is_wireless_route,
+            reconnect_once,
+            remember_wireless_endpoint,
+        )
+    except Exception:
+        dedupe_ready_serials = None  # type: ignore[assignment]
     ready = False
     adb = shutil.which("adb")
     if adb:
         serial = _xhs_serial()
+        flags = getattr(subprocess, "CREATE_NO_WINDOW", 0)
         try:
             proc = subprocess.run(
                 [adb, "devices"],
@@ -47,11 +60,45 @@ def xhs_device_ready(ttl: float = _XHS_DEVICE_TTL_SECONDS) -> bool:
                 text=True,
                 timeout=2,
                 check=False,
-                creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0),
+                creationflags=flags,
             )
-            online = [parts[0] for line in (proc.stdout or "").splitlines()[1:]
-                      if len(parts := line.split()) >= 2 and parts[1] == "device"]
-            ready = serial in online if serial else len(online) == 1
+            if dedupe_ready_serials is not None:
+                rows = device_rows(proc.stdout or "")
+                ready_serials = dedupe_ready_serials(rows)
+                if serial:
+                    ready = serial in ready_serials
+                elif len(ready_serials) == 1:
+                    remember_wireless_endpoint(ready_serials[0])
+                    ready = True
+                elif not ready_serials and discovery_allowed(rows):
+                    mdns = subprocess.run(
+                        [adb, "mdns", "services"],
+                        capture_output=True,
+                        text=True,
+                        timeout=2,
+                        check=False,
+                        creationflags=flags,
+                    )
+                    has_mdns = mdns.returncode == 0 and "_adb-tls-connect._tcp" in (mdns.stdout or "")
+                    if (has_mdns or has_remembered_endpoint()) and reconnect_once():
+                        probe = subprocess.run(
+                            [adb, "devices"],
+                            capture_output=True,
+                            text=True,
+                            timeout=2,
+                            check=False,
+                            creationflags=flags,
+                        )
+                        probe_ready = dedupe_ready_serials(device_rows(probe.stdout or ""))
+                        if len(probe_ready) == 1 and is_wireless_route(probe_ready[0]):
+                            remember_wireless_endpoint(probe_ready[0])
+                            ready = True
+            else:
+                for line in (proc.stdout or "").splitlines()[1:]:
+                    parts = line.split()
+                    if len(parts) >= 2 and parts[1] == "device" and (not serial or parts[0] == serial):
+                        ready = True
+                        break
         except (OSError, subprocess.SubprocessError):
             ready = False
     _xhs_device_cache.update(at=now, ready=ready)
@@ -73,7 +120,7 @@ def _capability_available(event_type: EventType, availability_checks: dict) -> b
         return False
     if event_type in (EventType.XHS_DIRECT_MESSAGES, EventType.CHECK_XIAOHONGSHU_INTERACTIONS):
         from .xhs_interaction_runtime import available as interactions_available
-        if not interactions_available() or (event_type == EventType.XHS_DIRECT_MESSAGES and not xhs_device_ready()):
+        if not interactions_available() or not xhs_device_ready():
             return False
     elif event_type == EventType.PUBLISH_XIAOHONGSHU:
         from xhs_publish.store import autonomy_available

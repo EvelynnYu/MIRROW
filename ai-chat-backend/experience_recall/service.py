@@ -161,12 +161,12 @@ def _wander_nodes() -> list[Experience]:
                       "delete_playlist": "删除", "add_current_song": "加入歌曲到",
                       "remove_song": "从中移除歌曲", "set_default_playlist": "设为默认收藏处"}.get(kind, "操作")
             if kind in {"add_current_song", "remove_song"} and receipt.get("changed") is False:
-                action_fact = ("AI 漫想时核验歌曲原本就在" if kind == "add_current_song"
-                               else "AI 漫想时核验歌曲原本不在") + f"网易云歌单《{playlist}》"
+                action_fact = ("K 漫想时核验歌曲原本就在" if kind == "add_current_song"
+                               else "K 漫想时核验歌曲原本不在") + f"网易云歌单《{playlist}》"
             elif kind in {"add_current_song", "remove_song"} and receipt.get("changed") is not True:
-                action_fact = f"AI 漫想时请求{action}网易云歌单《{playlist}》，旧回执未核验是否实际变更"
+                action_fact = f"K 漫想时请求{action}网易云歌单《{playlist}》，旧回执未核验是否实际变更"
             else:
-                action_fact = f"AI 漫想时已确认{action}网易云歌单《{playlist}》"
+                action_fact = f"K 漫想时已确认{action}网易云歌单《{playlist}》"
             result.append(Experience(
                 id="wander-music-action:" + str(row["node_id"]), domain="music",
                 title=title or playlist, artist=artist, happened_at=str(row["completed_at"] or ""),
@@ -178,7 +178,7 @@ def _wander_nodes() -> list[Experience]:
             continue
         if row["activity_type"] == "play_game":
             from wander_manager.cedartoy_client import GAMES
-            from wander_manager.game_results import result_fact, result_text, completed
+            from wander_manager.game_results import completed, human_text, result_fact, result_text
             if payload.get("game") not in GAMES:
                 continue
             title = _clip(payload.get("game_name"), 100)
@@ -186,7 +186,7 @@ def _wander_nodes() -> list[Experience]:
             result.append(Experience(
                 id="wander-game:" + str(row["node_id"]), domain="game",
                 title=title, artist="", happened_at=str(row["completed_at"] or ""),
-                fact=(game_result + '\n' if game_result else '') + "游戏内 AI 实际执行的一步：" + _clip(row["source_summary"], 420)
+                fact=(game_result + '\n' if game_result else '') + "游戏内 AI 实际执行的一步：" + _clip(human_text(row["source_summary"]), 420)
                      + ("；该周目已结束：" + _clip(row["activity_summary"], 300)
                         if completed(payload) and row["activity_summary"] else ""),
                 feeling=_clip(row["reflection"], 300), subject="k",
@@ -195,7 +195,8 @@ def _wander_nodes() -> list[Experience]:
                                           str(payload.get("playthrough_key") or ""),
                                           *{'detroit': ('底特律',), 'moonlit': ('月幕万象',),
                                             'mbti': ('MBTI', '人格'), 'sins_virtues': ('七宗罪', '七美德'),
-                                            'fishing': ('钓鱼',)}.get(payload.get('game'), ())) if x),
+                                            'fishing': ('钓鱼',), 'delve': ('下矿',), 'burger': ('午间汉堡铺', '汉堡铺'),
+                                            'garden_cat': ('花园与猫咪',)}.get(payload.get('game'), ())) if x),
             ))
             continue
         if payload.get("status") != "success" or not payload.get("source_id"):
@@ -215,9 +216,9 @@ def _wander_nodes() -> list[Experience]:
         result.append(Experience(
             id="xhs-node:" + str(row["node_id"]), domain="xiaohongshu",
             title=title or summary[:80], artist="", happened_at=str(row["completed_at"] or ""),
-            fact=(f"AI 已读取小红书当前可见帖子材料：{summary}；" if received else
-                  f"专用手机已取得小红书可见帖子材料：{summary}；该节点尚无AI复核接收回执；") +
-                 ("AI 随后将该帖留在 MIRROW 本地；" if saved else "") +
+            fact=(f"K 已读取小红书当前可见帖子材料：{summary}；" if received else
+                  f"专用手机已取得小红书可见帖子材料：{summary}；该节点尚无K复核接收回执；") +
+                 ("K 随后将该帖留在 MIRROW 本地；" if saved else "") +
                  ("人类伙伴后来在 MIRROW 自述已评论，未核验平台评论；" if xhs_reports.get(str(row["node_id"])) else "") +
                  "未由此证明平台点赞、收藏或发布",
             feeling=_clip((keep["reason"] if saved and keep and keep["reason"] else
@@ -258,22 +259,6 @@ def _xhs_message_cards() -> list[Experience]:
             aliases=(link["url"].split("?", 1)[0],),
         ))
     return result
-
-
-def _game_events() -> list[Experience]:
-    path = ROOT / "events" / "rift_archive.db"
-    rows = _read_db(path, "SELECT e.id,e.game_id,e.actor,e.summary,e.observed_at,"
-                          "g.title,g.case_id FROM rift_events e "
-                          "JOIN rift_games g ON g.game_id=e.game_id "
-                          "ORDER BY e.id DESC LIMIT 800")
-    return [Experience(
-        id=f"rift-event:{row['id']}", domain="game",
-        title=_clip(row["title"] or row["case_id"], 120), artist="",
-        happened_at=str(row["observed_at"] or ""),
-        fact="虚构游戏内发生的记录：" + _clip(row["summary"], 420),
-        subject="k" if row["actor"] == "k" else str(row["actor"] or "unknown"),
-        object_id=str(row["game_id"]),
-    ) for row in rows if row["summary"]]
 
 
 def _xhs_publications() -> list[Experience]:
@@ -339,13 +324,11 @@ def records(domains: Iterable[str] | None = None, *, include_wander: bool = True
     if "music" in selected:
         result.extend(_music_notes())
         result.extend(_music_library())
-    if "game" in selected:
-        result.extend(_game_events())
     if "xiaohongshu" in selected:
         result.extend(_xhs_message_cards())
         result.extend(_xhs_publications())
         result.extend(_xhs_interaction_replies())
-    if include_wander and selected & {"music", "xiaohongshu", "game"}:
+    if include_wander and selected & {"music", "game", "xiaohongshu"}:
         result.extend(item for item in _wander_nodes() if item.domain in selected)
     return result
 
@@ -394,7 +377,8 @@ def search_records(query: str, *, domains: Iterable[str] | None = None,
                                           or _BRACKETED.search(query)):
             wander_domains.add("xiaohongshu")
         if "game" in selected and any(name.lower() in query.lower() for name in (
-                "底特律", "月幕万象", "detroit", "moonlit", "MBTI", "人格", "七宗罪", "七美德", "sins_virtues", "钓鱼", "fishing")):
+                "底特律", "月幕万象", "detroit", "moonlit", "MBTI", "人格", "七宗罪", "七美德", "sins_virtues", "钓鱼", "fishing",
+                "下矿", "delve", "汉堡铺", "burger", "花园与猫咪", "garden_cat")):
             wander_domains.add("game")
         if wander_domains:
             candidates.extend(item for item in _wander_nodes() if item.domain in wander_domains)
@@ -426,7 +410,7 @@ def search_records(query: str, *, domains: Iterable[str] | None = None,
 def _render(item: Experience) -> str:
     from behavior_scheduler.bookshelf_search import sanitize_archive_text
     labels = {"music": "音乐", "game": "虚构游戏", "xiaohongshu": "小红书"}
-    subject = {"k": "AI", "human": "人类伙伴", "shared": "共同"}.get(item.subject, "主体未确认")
+    subject = {"k": "K", "human": "人类伙伴", "shared": "共同"}.get(item.subject, "主体未确认")
     parts = [f"[{labels.get(item.domain, item.domain)} · {item.happened_at[:16]} · {subject} · 来源 {item.id}]",
              f"对象：《{item.title}》" + (f"—{item.artist}" if item.artist else ""), item.fact]
     if item.feeling:

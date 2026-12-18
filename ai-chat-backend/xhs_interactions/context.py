@@ -10,11 +10,15 @@ import re
 from context_builder.text_utils import _redact_tool_fact
 
 LABELS = {
+    'mention_read_only': '按约定未回复其他账号的@',
     'published': '平台已核验回复', 'previewed': '仅预览回复',
     'submitted_unverified': '回复提交未核验', 'submitting': '回复提交结果未知',
     'preparing': '回复准备未确认', 'blocked': '回复准备受阻',
-    'draft': '回复草稿', 'read_without_reply': '已读后离开',
+    'deferred':'留待下次', 'draft': '回复草稿', 'read_without_reply': '已读后离开',
+    'forward_verified':'已将原帖转发到人类伙伴私信', 'forward_unconfirmed':'原帖私信转发未确认',
 }
+LABELS.update({'comment_'+key:label.replace('回复','评论') for key,label in list(LABELS.items())
+               if key!='read_without_reply'})
 
 
 def capture(value):
@@ -39,12 +43,18 @@ def capture(value):
     if isinstance(value.get('interaction'), dict):
         source(value['interaction'])
         counts['read'] = 1
+    if value.get('status') == 'read_without_reply':
+        counts['read_without_reply'] = 1
     if isinstance(value.get('items'), list):
         counts['discovered'] = len(value['items'])
     def outcome(row):
         if not isinstance(row, dict): return
+        if row.get('forward_status') in ('forward_verified','forward_unconfirmed'):
+            counts[row['forward_status']] += 1
         receipt = row.get('xhs_reply') or {}
         state = receipt.get('state') or row.get('status') or 'unknown'
+        if (receipt.get('target') or {}).get('target_kind') == 'post':
+            state = 'comment_' + state
         counts[state if state in LABELS else 'unconfirmed'] += 1
         if row.get('interaction_id'): interaction_ids.add(str(row['interaction_id']))
         if receipt.get('interaction_id'): interaction_ids.add(str(receipt['interaction_id']))
@@ -52,13 +62,19 @@ def capture(value):
         dates.extend(str(receipt.get(k) or '') for k in ('updated_at', 'created_at'))
     for row in value.get('xhs_interactions') or []: outcome(row)
     if isinstance(value.get('xhs_reply'), dict): outcome(value)
+    if value.get('status') == 'forward_verified': outcome(value)
     dates.append(str(value.get('observed_at') or ''))
     date = max((stamp[:10] for stamp in dates if re.match(r'^\d{4}-\d{2}-\d{2}', stamp)), default='')
     refs = {'domain': 'xhs_interactions', 'interaction_ids': sorted(interaction_ids),
             'reply_ids': sorted(reply_ids)}
     if value.get('batch_id'): refs['batch_id'] = str(value['batch_id'])
+    failure_reason = value.get('failure_reason') or ''
+    if not failure_reason and value.get('error'):
+        from .blocked import BLOCKED_REASONS
+        failure_reason = BLOCKED_REASONS.get(str(value['error']), '')
     return {'context_version': 2, 'status': value.get('status') or 'unknown',
             'counts': dict(counts), 'reflection': _redact_tool_fact(value.get('reflection') or ''),
+            **({'failure_reason': _redact_tool_fact(failure_reason)} if failure_reason else {}),
             'date': date, 'refs': refs}
 
 
@@ -69,9 +85,13 @@ def brief(value, *, timestamp='', include_feeling=True, reference=True):
     for key, label in [('discovered', '发现通知（原文未读）'), ('obtained', '已取得原文（AI接收未确认）'),
                        ('read', '已读互动'), *LABELS.items(), ('unconfirmed', '处理未确认')]:
         if counts.get(key): parts.append(f'{label}{counts[key]}条')
+    if not parts and view['status']=='observed':
+        parts.append('本次未发现新增互动')
     if not parts:
         parts.append('无新互动' if view['status'] == 'no_pending_interactions' else '处理尚未完成')
     lines = ['小红书互动：' + '；'.join(parts) + '。']
+    if view.get('failure_reason'):
+        lines.append(view['failure_reason'])
     if include_feeling and view.get('reflection') and not view.get('reflection_is_retained'):
         lines.append('AI当时的心绪（原述）：' + view['reflection'])
     if reference:

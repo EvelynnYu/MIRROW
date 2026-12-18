@@ -73,6 +73,37 @@ def encoding_source_content(message: 'ConversationMessage'):
     return message.content
 
 
+def archived_reading_ranges(row, content):
+    """Offsets occupied by the historical transcript inside a saved bookmark revisit."""
+    if row.get('event_type') != 'wander_activity':
+        return ()
+    from .source_projection import _calls
+    calls = _calls(row.get('tool_calls'))
+    extra = calls[0].get('extra_data') if calls else None
+    frozen = extra.get('memory_experience') if isinstance(extra, dict) else None
+    if not isinstance(frozen, dict) or frozen.get('activity_type') != 'browse_bookmarks':
+        return ()
+    from .experience_material import project_material
+    ranges, cursor = [], 0
+    for item in frozen.get('materials') or ():
+        if not isinstance(item, dict) or item.get('kind') != 'reading' or not isinstance(item.get('reading'), dict):
+            continue
+        messages = item['reading'].get('messages') or ()
+        if not all(isinstance(message, dict) and isinstance(message.get('text'), str) for message in messages):
+            continue
+        # The same renderer supplied the source header, transcript and optional clipping note.
+        transcript = project_material({'kind': 'reading', 'reading': item['reading']})
+        header, newline, _ = transcript.partition('\n')
+        if not newline:
+            continue
+        start = content.find(transcript, cursor)
+        if start < 0:
+            continue
+        cursor = start + len(transcript)
+        ranges.append((start + len(header), cursor))
+    return tuple(ranges)
+
+
 def personal_account_ranges(row, content):
     """New attributed checkup accounts, verified against the whole frozen view.
 

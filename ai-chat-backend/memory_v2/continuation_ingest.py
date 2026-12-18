@@ -8,7 +8,7 @@ from .continuation_pages import run_continuation_pages
 
 async def run_continuation_day(store, *, active_date, source_namespace="mainline", max_model_calls=1,
                                explicit_retry=False, model_call=None, completed_before_active_date=None,
-                               source=None, semantic_scorer=None):
+                               source=None, semantic_scorer=None, local_only=False):
     receipt = store.get_day_settlement_receipt_for_day(source_namespace=source_namespace,
         active_date=active_date, settlement_version=DAY_SETTLEMENT_VERSION,
         prompt_version=day_settlement_prompt_version(active_date))
@@ -16,7 +16,7 @@ async def run_continuation_day(store, *, active_date, source_namespace="mainline
         return {"status": "continuation_missing_day_receipt", "request_count": 0,
                 "temporary_commit_valid": False}
     replan = {"status": "not_needed"}
-    if completed_before_active_date is not None and active_date in await asyncio.to_thread(
+    if not local_only and completed_before_active_date is not None and active_date in await asyncio.to_thread(
             store.list_continuation_replan_dates, source_namespace=source_namespace,
             before_active_date=completed_before_active_date, target_active_dates=(active_date,),
             routine_only=not explicit_retry):
@@ -30,7 +30,8 @@ async def run_continuation_day(store, *, active_date, source_namespace="mainline
                     "error_code": type(exc).__name__}
     adapter = model_call or FlashDaySettlementModelAdapter(usage_tag="memory_v2_continuation_pages", authority_source=source)
     result = await run_continuation_pages(store, settlement_id=receipt["id"], model_call=adapter,
-                                        max_model_calls=max_model_calls, explicit_retry=explicit_retry)
+                                        max_model_calls=0 if local_only else max_model_calls,
+                                        explicit_retry=explicit_retry, local_only=local_only)
     return {"status": "ok" if result.successful else "continuation_" + result.status,
             "temporary_commit_valid": result.committed_page_count > 0 or result.status == 'complete',
             "request_count": result.model_call_count, "continuation_report": result.safe_dict(),

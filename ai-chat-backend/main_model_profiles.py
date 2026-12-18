@@ -13,6 +13,7 @@ from pathlib import Path
 import tempfile
 import threading
 from typing import Mapping
+from voice_manager.native_input import model_accepts_audio
 
 
 DEFAULT_PROFILE_ID = "deepseek-pro"
@@ -37,9 +38,15 @@ class MainModelProfile:
     group_label: str = ""
     source_label: str = ""
     billing_label: str = ""
+    supports_audio: bool = False
+    retired: bool = False
 
     @property
     def available(self) -> bool:
+        if self.retired:
+            return False
+        if self.provider == "google-vertex":
+            return bool(self.base_url and self.model and not self.missing_env)
         return bool(self.api_key and self.base_url and self.model)
 
     def public_dict(self) -> dict:
@@ -48,7 +55,9 @@ class MainModelProfile:
             "label": self.label,
             "model": self.model,
             "supports_vision": self.supports_vision,
+            "supports_audio": self.supports_audio,
             "available": self.available,
+            "retired": self.retired,
             "missing_env": list(self.missing_env) if not self.available else [],
             "group_id": self.group_id or self.id,
             "group_label": self.group_label or self.label,
@@ -70,35 +79,72 @@ def _missing(env: Mapping[str, str], *names: str) -> tuple[str, ...]:
     return tuple(name for name in names if not str(env.get(name) or "").strip())
 
 
-def _relay55_profile(env: Mapping[str, str], *, metered: bool = False) -> MainModelProfile:
-    """Reuse the registered station's endpoint/key as one owning tuple."""
-    from api_sources.config import Station
+def _google_aistudio_carbon_profile(env: Mapping[str, str]) -> MainModelProfile:
+    from api_sources.google_official import AISTUDIO_BASE_URL, AISTUDIO_KEY_ENV, AISTUDIO_STATION_ID
 
-    station = None
-    try:
-        data = json.loads(env.get("MIRROW_API_ROUTING") or "{}")
-        raw = next((item for item in data.get("stations", []) if item.get("id") == "relay55"), None)
-        station = Station.model_validate(raw) if raw else None
-    except (ValueError, TypeError, AttributeError):
-        pass
-    usable = bool(station and station.enabled and station.protocol == "openai-chat")
-    key = str(env.get(station.key_env) or "").strip() if usable else ""
-    missing = () if key else (station.key_env if usable else "55 站点的 OpenAI Chat 配置",)
+    key = str(env.get(AISTUDIO_KEY_ENV) or "").strip()
+    audio_enabled = model_accepts_audio("gemini-4-carbon", AISTUDIO_BASE_URL)
     return MainModelProfile(
-        id="relay55-gemini-3.8-flash-metered" if metered else "relay55-gemini-3.8-flash",
-        label=f"55 · Gemini 3.8 Flash high · {'按量' if metered else '按次'}",
+        id="google-aistudio-gemini-4-carbon",
+        label="Google 官方 · AI Studio（赠金） · Gemini 4 Carbon",
         provider="openai-compatible",
-        model="逆[Ag1-量-0.2x]gemini-3.8-flash-high" if metered else "逆[Ag1-次-0.02￥]gemini-3.8-flash-high",
+        model="gemini-4-carbon",
         api_key=key,
-        base_url=normalize_openai_base_url(station.base_url) if usable else "",
+        base_url=AISTUDIO_BASE_URL,
         supports_vision=True,
-        missing_env=missing,
-        station_id="relay55",
-        station_name=station.name if station else "55",
-        group_id="gemini-3.8-flash",
-        group_label="Gemini 3.8 Flash",
-        source_label="55",
-        billing_label="按量 · high" if metered else "按次 · high",
+        supports_audio=audio_enabled,
+        missing_env=() if key else (AISTUDIO_KEY_ENV,),
+        station_id=AISTUDIO_STATION_ID,
+        station_name="Google 官方 · AI Studio（赠金）",
+        group_id="gemini-4-carbon",
+        group_label="Gemini 4 Carbon",
+        source_label="Google 官方 · AI Studio（赠金）",
+        billing_label=" · ".join(
+            part
+            for part in (
+                "按量 · 赠金",
+                "主聊天请求 low",
+                "语音直传已开启" if audio_enabled else "",
+            )
+            if part
+        ),
+    )
+
+
+def _google_vertex_carbon_profile(env: Mapping[str, str]) -> MainModelProfile:
+    from api_sources.google_official import (
+        VERTEX_STATION_ID,
+        vertex_credential_state,
+        vertex_openai_base_url,
+    )
+
+    state = vertex_credential_state(env)
+    base_url = vertex_openai_base_url(env) if state["ready"] else ""
+    audio_enabled = model_accepts_audio("google/gemini-4-carbon", base_url or "https://aiplatform.googleapis.com")
+    return MainModelProfile(
+        id="google-vertex-gemini-4-carbon",
+        label="Google 官方 · Vertex AI（赠金） · Gemini 4 Carbon",
+        provider="google-vertex",
+        model="google/gemini-4-carbon",
+        api_key="",
+        base_url=base_url,
+        supports_vision=True,
+        supports_audio=audio_enabled,
+        missing_env=state["missing"],
+        station_id=VERTEX_STATION_ID,
+        station_name="Google 官方 · Vertex AI（赠金）",
+        group_id="gemini-4-carbon",
+        group_label="Gemini 4 Carbon",
+        source_label="Google 官方 · Vertex AI（赠金）",
+        billing_label=" · ".join(
+            part
+            for part in (
+                "按量 · 赠金",
+                "主聊天请求 low",
+                "语音直传已开启" if audio_enabled else "",
+            )
+            if part
+        ),
     )
 
 
@@ -108,8 +154,9 @@ def get_main_model_profiles(env: Mapping[str, str] | None = None) -> dict[str, M
     flash_url = str(source.get("DEEPSEEK_FLASH_API_URL") or deepseek_url)
     flash_model = str(source.get("DEEPSEEK_FLASH_MODEL") or "deepseek-v4-flash-vision-exp")
     flash_key_env = "DEEPSEEK_FLASH_API_KEY" if str(source.get("DEEPSEEK_FLASH_API_KEY") or "").strip() else "DEEPSEEK_API_KEY"
-    crazyrouter_url = str(source.get("CRAZYROUTER_API_URL") or "https://cn.crazyrouter.com/v1/chat/completions")
+    crazyrouter_url = str(source.get("CRAZYROUTER_API_URL") or "https://api.openai.com/v1/chat/completions")
     glm_url = str(source.get("GLM_API_URL") or "https://open.bigmodel.cn/api/paas/v4/chat/completions")
+    gemini_model = str(source.get("CRAZYROUTER_GEMINI_MODEL") or "gemini-3.8-flash")
 
     return {
         "deepseek-pro": MainModelProfile(
@@ -121,6 +168,8 @@ def get_main_model_profiles(env: Mapping[str, str] | None = None) -> dict[str, M
             base_url=normalize_openai_base_url(deepseek_url),
             supports_vision=False,
             missing_env=_missing(source, "DEEPSEEK_API_KEY"),
+            station_id="deepseek_main",
+            station_name="DeepSeek 配置线路",
             source_label="DeepSeek 配置线路",
         ),
         "deepseek-flash": MainModelProfile(
@@ -141,13 +190,14 @@ def get_main_model_profiles(env: Mapping[str, str] | None = None) -> dict[str, M
             id="gemini-3.8-flash",
             label="Gemini 3.8 Flash",
             provider="openai-compatible",
-            model=str(source.get("CRAZYROUTER_GEMINI_MODEL") or "gemini-3.8-flash"),
+            model=gemini_model,
             api_key=str(source.get("CRAZYROUTER_API_KEY") or ""),
             base_url=normalize_openai_base_url(crazyrouter_url),
             supports_vision=True,
             missing_env=_missing(source, "CRAZYROUTER_API_KEY"),
-            source_label="CrazyRouter",
-            billing_label="按量",
+            source_label="OpenAI 兼容渠道",
+            billing_label="按量 · 主聊天请求 low",
+            supports_audio=model_accepts_audio(gemini_model, crazyrouter_url),
         ),
         "glm-5.3-flash": MainModelProfile(
             id="glm-5.3-flash",
@@ -160,8 +210,8 @@ def get_main_model_profiles(env: Mapping[str, str] | None = None) -> dict[str, M
             missing_env=_missing(source, "GLM_API_KEY"),
             source_label="智谱配置线路",
         ),
-        "relay55-gemini-3.8-flash": _relay55_profile(source),
-        "relay55-gemini-3.8-flash-metered": _relay55_profile(source, metered=True),
+        "google-aistudio-gemini-4-carbon": _google_aistudio_carbon_profile(source),
+        "google-vertex-gemini-4-carbon": _google_vertex_carbon_profile(source),
     }
 
 
@@ -173,18 +223,19 @@ def get_main_model_profile(profile_id: str, env: Mapping[str, str] | None = None
         raise ValueError(f"未知主聊天模型配置: {profile_id}") from exc
 
 
-def get_configured_profile_id(env: Mapping[str, str] | None = None) -> str:
-    source = os.environ if env is None else env
-    requested = str(source.get(ACTIVE_PROFILE_ENV) or DEFAULT_PROFILE_ID).strip()
-    return requested if requested in get_main_model_profiles(source) else DEFAULT_PROFILE_ID
-
-
-def resolve_startup_profile(env: Mapping[str, str] | None = None) -> MainModelProfile:
-    """Keep an explicit selection across restart, including unavailable profiles."""
+def resolve_startup_profile(env: Mapping[str, str] | None = None) -> MainModelProfile | None:
+    """Honor a saved choice. Only an unconfigured installation uses catalog order."""
     source = os.environ if env is None else env
     profiles = get_main_model_profiles(source)
-    requested = get_configured_profile_id(source)
-    return profiles[requested]
+    requested = str(source.get(ACTIVE_PROFILE_ENV) or "").strip()
+    if requested:
+        return profiles.get(requested) or profiles.get(DEFAULT_PROFILE_ID)
+    return next((p for p in profiles.values() if not p.retired and p.available), None) or profiles[DEFAULT_PROFILE_ID]
+
+
+def get_configured_profile_id(env: Mapping[str, str] | None = None) -> str:
+    profile = resolve_startup_profile(env)
+    return profile.id if profile else DEFAULT_PROFILE_ID
 
 
 def persist_main_model_profile(profile_id: str, env_path: Path | str = _ENV_PATH) -> None:
@@ -232,7 +283,7 @@ def public_main_model_state(active_profile_id: str | None = None) -> dict:
         active = DEFAULT_PROFILE_ID
     return {
         "active_profile_id": active,
-        "profiles": [profile.public_dict() for profile in profiles.values()],
+        "profiles": [profile.public_dict() for profile in profiles.values() if not profile.retired or profile.id == active],
     }
 
 

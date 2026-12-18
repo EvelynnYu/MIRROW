@@ -56,9 +56,11 @@ class ToolCallStandardizer:
     # Tool-local parameter aliases are intentionally narrow. They repair
     # common provider spelling drift without guessing missing semantic values.
     PARAMETER_ALIASES = {
+        "xiaohongshu": {"action": "instruction"},
         "send_voice": {
             "content": "text",
         },
+        "deep_recall": {"q": "query", "keyword": "query", "search": "query"},
         "bookshelf": {
             "q": "query",
             "keyword": "query",
@@ -83,6 +85,15 @@ class ToolCallStandardizer:
         "cloud_music": {
             "action": {
                 "add_to_playlist": "playlist_add",
+            },
+        },
+        "keep_in_mind": {
+            "action": {
+                "add": "hold",
+                "close": "release",
+                "resolve": "release",
+                "done": "release",
+                "update": "revise",
             },
         },
     }
@@ -199,7 +210,8 @@ class ToolCallStandardizer:
 
     # ----- 内部归一化方法 -----
 
-    def normalize_keys(self, raw: Dict[str, Any]) -> Dict[str, Any]:
+    @classmethod
+    def normalize_keys(cls, raw: Dict[str, Any]) -> Dict[str, Any]:
         """
         将 LLM 输出的 key 变体映射为标准格式。
 
@@ -215,7 +227,9 @@ class ToolCallStandardizer:
 
         normalized = {}
         for key, value in raw.items():
-            std_key = self.KEY_ALIASES.get(key, key)
+            if key == "_compile_error":
+                continue
+            std_key = cls.KEY_ALIASES.get(key, key)
             # 如果同一个标准 key 出现多次，后面的覆盖前面的
             normalized[std_key] = value
 
@@ -275,6 +289,7 @@ class ToolCallStandardizer:
             )
 
         # 1. key 归一化
+        compile_error = str(raw_tool_call.get("_compile_error") or "").strip() if isinstance(raw_tool_call, dict) else ""
         normalized = self.normalize_keys(raw_tool_call)
         tool_name = self._normalize_tool_name(normalized.get("tool", ""))
         parameters = normalized.get("parameters", {})
@@ -298,7 +313,7 @@ class ToolCallStandardizer:
                 tool_name=tool_name,
                 parameters={},
                 is_valid=False,
-                error_message="工具 parameters/arguments 必须是对象",
+                error_message=compile_error if (parameters is None and compile_error) else "工具 parameters/arguments 必须是对象",
             )
 
         # 2. 工具局部参数别名归一化，再填充默认值

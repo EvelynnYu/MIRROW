@@ -6,33 +6,29 @@ from .books import BookError
 
 def complete_object(content):
     """Accept a complete object followed by stray prose, retaining the raw return."""
-    value = content.strip()
-    if value.startswith('```'):
-        value = value.split('\n', 1)[-1].rsplit('```', 1)[0].strip()
-    parsed, end = json.JSONDecoder().raw_decode(value)
-    if not isinstance(parsed, dict) or value[end:].lstrip().startswith(('{', '[')):
-        raise ValueError('ambiguous_json_return')
-    return value[:end]
+    from structured_json_text import extract_json_object
+    parsed = extract_json_object(content, allow_leading_prose=False, reject_trailing_json_chars=False)
+    return json.dumps(parsed, ensure_ascii=False)
 
 
 async def call(prompt):
-    from api_sources.config import resolve_chain
+    from api_sources.config import BOOK_WRITING_SOURCE, resolve_chain
     from api_sources.runner import run_structured_once
     from llm_usage_scope import usage_metadata_scope
     from .diagnostics import identifiers
     from .digestion_prompt import DigestionPrompt
     route = 'cognition_brief_review' if prompt.stage == 'brief_review' else 'cognition_maintenance'
-    # Source selection is entirely deployment-owned.  The configured
-    # cognition_maintenance chain supplies credentials and model choice; this
-    # package neither pins a station nor reads a credential itself.
-    sources, _ = await asyncio.to_thread(resolve_chain, route)
+    if isinstance(prompt, DigestionPrompt):
+        sources, _ = await asyncio.to_thread(resolve_chain, route, preferred_source=BOOK_WRITING_SOURCE)
+    else:
+        sources, _ = await asyncio.to_thread(resolve_chain, route)
     if not sources:
         raise BookError('认知消化来源未就绪')
     with usage_metadata_scope(**identifiers(prompt.source_date, prompt.run_id), **prompt.transport_metadata()):
         result = await run_structured_once(prompt.wire()[1], temperature=1.0, max_tokens=32768,
             route=route, enable_thinking=getattr(prompt, 'preferred_thinking', None), request_timeout=600,
             sources=sources, timeout_seconds=600, json_mode=True,
-            stop_on_output_error=True)
+            stop_on_output_error=True, retry_on_refusal=False)
     response = {'content': result.raw_content or '', 'task_id': result.task_id,
                 'usage': result.usage, 'finish_reason': result.finish_reason}
     if (prompt.stage == 'brief_projection' and result.raw_content and

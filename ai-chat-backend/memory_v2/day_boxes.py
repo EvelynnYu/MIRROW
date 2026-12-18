@@ -12,7 +12,7 @@ from .day_settlement_lineage import effective_event_status_sql
 from .source_time import instant
 
 
-def _read(path, day, source):
+def _read(path, day, source, *, include_source_times=False):
     from .day_repair import day_authority_digest
     from .day_source_coverage import inspect_day_source_coverage
     from .repair_batches import effective_batch_ids, latest_repair
@@ -59,12 +59,14 @@ def _read(path, day, source):
                 message_ids=[r['message_id'] for r in refs], source_count=len(refs),
                 scene_ids=list(dict.fromkeys(r['scene_id'] for r in refs if r['scene_id'])),
                 start_ts=min(times, key=instant), end_ts=max(times, key=instant), reported_at=row['reported_at'],
+                **({'source_times': tuple(dict.fromkeys(times)), 'session_id': refs[0]['session_id']}
+                   if include_source_times else {}),
                 user_source_count=sum(r['source_role'] == 'user' for r in refs), importance=row['importance'],
                 emotional_weight=abs(row['emotional_weight']), vividness=row['importance'] + abs(row['emotional_weight']) * 1.35))
         return dict(active_date=day, created_at=max(dates, key=instant), items=items) if items else None
 
 
-def load_day_boxes(active_date, *, authority_source, memory_paths=None):
+def load_day_boxes(active_date, *, authority_source, memory_paths=None, include_source_times=False):
     from .conversation_source import ConversationSourceError
     paths = _configured_paths() if memory_paths is None else memory_paths
     days = []
@@ -73,7 +75,7 @@ def load_day_boxes(active_date, *, authority_source, memory_paths=None):
         if not path.is_file():
             continue
         try:
-            result = _read(path, active_date, authority_source)
+            result = _read(path, active_date, authority_source, include_source_times=include_source_times)
         except (OSError, ValueError, sqlite3.Error, ConversationSourceError):
             continue
         if result:

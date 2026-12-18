@@ -220,8 +220,7 @@ def _entity_anchored(entity: dict[str, Any], refs: list[dict[str, str]], subject
     # A statement spoken by 用户 is itself anchored to 用户 even when it uses “我”.
     if subject_id == "human" and any(r["speaker"].casefold() in {"human", "用户", "user"} for r in refs):
         return True
-    # Federated evidence only assigns a speaker ID after the local room-member
-    # binding has been verified. The speaker's own words need not repeat a name.
+    # Verified external sources assign speaker_id explicitly so self-references stay anchored.
     if entity.get("id") == subject_id and any(
         r.get("source_kind") in EXTERNAL_PERSON_SOURCES
         and r["speaker"].casefold() == subject_id.casefold()

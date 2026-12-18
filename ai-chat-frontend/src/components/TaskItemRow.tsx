@@ -2,8 +2,9 @@
 import { cronToChinese } from '../utils';
 import type { TaskItem } from '../types';
 
-export function TaskItemRow({ task, onToggle, onDelete, isCheckup, isExpanded, onToggleExpand }: {
-  task: TaskItem; onToggle: (t: TaskItem) => void | Promise<void>; onDelete: (id: string) => void | Promise<void>; isCheckup?: boolean;
+export function TaskItemRow({ task, onToggle, onDelete, onSkipOnce, isCheckup, isExpanded, onToggleExpand }: {
+  task: TaskItem; onToggle: (t: TaskItem) => void | Promise<void>; onDelete: (id: string) => void | Promise<void>;
+  onSkipOnce?: (id: string) => void | Promise<void>; isCheckup?: boolean;
   isExpanded: boolean; onToggleExpand: () => void;
 }) {
   const isSelfTask = task.task_type === 'self_task';
@@ -16,7 +17,7 @@ export function TaskItemRow({ task, onToggle, onDelete, isCheckup, isExpanded, o
       <div className="task-item-bar" onClick={onToggleExpand}>
         <span className="task-item-bar-emoji">{typeBadge}</span>
         <span className="task-item-bar-title">{task.title}</span>
-        {!task.is_active && <span className="ta">(已失效)</span>}
+        {!task.is_active && <span className="task-item-bar-inactive">(已失效)</span>}
         <span className="task-item-bar-arrow">{isExpanded ? '△' : '▽'}</span>
       </div>
 
@@ -45,12 +46,21 @@ export function TaskItemRow({ task, onToggle, onDelete, isCheckup, isExpanded, o
           {task.last_triggered_at && !isSelfTask && (
             <div className="task-last-triggered">上次触发: {new Date(task.last_triggered_at).toLocaleString()}</div>
           )}
+          {task.trigger_type === 'cron' && task.skip_occurrence && task.is_active && (
+            <div className="task-last-triggered">
+              ⏭️ 已跳过下一次: {new Date(task.skip_occurrence).toLocaleString()}（之后照常）
+            </div>
+          )}
           <div className="task-item-actions">
             {!isCheckup && (
               <label className="task-toggle-label">
                 <input type="checkbox" checked={task.is_active} onChange={() => onToggle(task)} />
                 <span>{task.is_active ? '已启用' : '已停用'}</span>
               </label>
+            )}
+            {task.trigger_type === 'cron' && task.is_active && onSkipOnce && (
+              <button className="task-skip-btn" onClick={(e) => { e.stopPropagation(); onSkipOnce(task.id); }}
+                title="只跳过下一次触发，任务保留，之后照常提醒">⏭️ 跳过下一次</button>
             )}
             <button className="task-delete-btn" onClick={(e) => { e.stopPropagation(); onDelete(task.id); }}
               title={isSelfTask ? '取消自动任务' : '删除'}>× 删除</button>

@@ -179,8 +179,7 @@ export async function getSessionMessageCount(sessionId: string, signal?: AbortSi
 }
 
 export type MessageSearchCursor = { timestamp: string; row_id: number };
-export type MessageCardSearchType = 'card' | 'card_post' | 'card_music' | 'card_long_text' | 'card_taobao' | 'card_wardrobe' | 'card_report' | 'card_other';
-export type MessageSearchType = 'all' | 'text' | 'image' | 'voice' | 'event' | 'tool' | MessageCardSearchType;
+export type MessageSearchType = 'all' | 'text' | 'image' | 'voice' | 'card' | 'event' | 'tool';
 export type MessageSearchHit = {
   id: string; role: string; timestamp: string; snippet: string;
   types?: Exclude<MessageSearchType, 'all'>[]; snippet_source?: string;

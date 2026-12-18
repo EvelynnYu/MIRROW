@@ -11,20 +11,27 @@ ROOT=Path(__file__).resolve().parents[1]
 def now():
     return datetime.now().astimezone().isoformat()
 
+FIELDS = ('title', 'body', 'cover_text')
+
+def field_error(key, value):
+    if not isinstance(value, str):
+        return 'invalid_draft_text'
+    if '\x00' in value:
+        return 'invalid_text_control'
+    if key == 'cover_text':
+        return '' if value.strip() and len(value) <= 180 else 'cover_requires_1_to_180_characters'
+    limit = 20 if key == 'title' else 1000
+    units = len(value.encode('utf-16-le')) // 2
+    return '' if value.strip() and units <= limit else f'{key}_requires_1_to_{limit}_units'
+
 def validate_draft(value):
-    if not isinstance(value,dict) or set(value)-{'title','body','cover_text'}:
+    if not isinstance(value,dict) or set(value)-set(FIELDS):
         raise ValueError('invalid_draft_fields')
-    result={k:value.get(k,'') for k in ('title','body','cover_text')}
-    if any(not isinstance(x,str) for x in result.values()):
-        raise ValueError('invalid_draft_text')
-    if not result['title'].strip() or len(result['title'].encode('utf-16-le'))//2>20:
-        raise ValueError('title_requires_1_to_20_units')
-    if not result['body'].strip() or len(result['body'].encode('utf-16-le'))//2>1000:
-        raise ValueError('body_requires_1_to_1000_units')
-    if not result['cover_text'].strip() or len(result['cover_text'])>180:
-        raise ValueError('cover_requires_1_to_180_characters')
-    if any('\x00' in x for x in result.values()):
-        raise ValueError('invalid_text_control')
+    result={k:value.get(k,'') for k in FIELDS}
+    for key, text in result.items():
+        error = field_error(key, text)
+        if error:
+            raise ValueError(error)
     return result
 
 class PublishStore:
@@ -83,6 +90,22 @@ class PublishStore:
             db.execute('UPDATE publications SET state=?,record=? WHERE task_id=?',
                 (state,json.dumps(item,ensure_ascii=False),task_id))
         return item
+
+def resumable_notes(session_id):
+    path = ROOT / 'events' / 'xhs_publish.db'
+    if not path.exists():
+        return []
+    try:
+        account = account_config()
+    except (OSError, ValueError):
+        return []
+    with closing(sqlite3.connect(path.resolve().as_uri()+'?mode=ro', uri=True)) as db:
+        rows = db.execute(
+            "SELECT task_id,state,json_extract(record,'$.draft.title') FROM publications "
+            "WHERE session_id=? AND json_extract(record,'$.account.account_id')=? "
+            "AND state IN ('previewed','submitting','submitted_unverified') ORDER BY rowid DESC LIMIT 5",
+            (session_id, account['account_id']))
+        return [dict(task_id=i, status=s, title=t) for i,s,t in rows]
 
 def fingerprint(record):
     # Changing source turn, cover, or entry channel cannot repeat an unknown submit.

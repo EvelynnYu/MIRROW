@@ -1,18 +1,22 @@
-
+import { activityVisual, plainActivity } from '../lib/wanderDisplay';
+import UserVoiceMessage from './UserVoiceMessage';
+import CheckupToolDetails from './CheckupToolDetails';
 import EssayCard from './EssayCard';
 import { ReadingPicture } from './ReadingIllustrations';
 import MusicCard from './music/MusicCard';
 import AsyncMusicCard from './music/AsyncMusicCard';
-import { useState, useRef, useEffect, useCallback } from 'react';
+import { useState, useRef, useEffect, useLayoutEffect, useCallback } from 'react';
 import { createPortal } from 'react-dom';
 import { getApiBase } from '../config';
 import MessageEditArea, {type MessageEditDraft} from './MessageEditArea';
 import type { Message, ToolCallRecord } from '../types';
-import VoicePlayer, { extractVoiceTracks, SingleVoicePlayer } from './VoicePlayer';
+import VoicePlayer, { extractVoiceTracks } from './VoicePlayer';
 import ImageLightbox, { type LightboxImage } from './ImageLightbox';
 import MessageImageCarousel from './MessageImageCarousel';
 import ChatMarkdown from './ChatMarkdown';
 import { splitMessageBubbles } from '../lib/messageBubbles';
+import { messageSourceLabel } from '../lib/messageSourceLabel';
+import MessageSourceFrame from './MessageSourceFrame';
 
 import GameEventCard from './GameEventCard';
 import WorkshopEventCard from './WorkshopEventCard';
@@ -34,9 +38,12 @@ import XhsPostCard from './XhsPostCard';
 
 import WanderReceiptDetails from './WanderReceiptDetails';
 import { bookshelfActivityTitle } from '../lib/wanderReceipt';
-import { hiddenBandReceipt, receiptOnlyRow } from '../lib/chatReceipts';
+import { hiddenBandReceipt, hiddenReceiptRow, receiptOnlyRow } from '../lib/chatReceipts';
 import { parsePersistedImageMessage } from '../lib/imageMessage';
 import '../pages/LoungePage.css';
+import { reminderCard } from '../lib/reminderCards';
+import { EventGlyph, MirrorIcon } from '../theme/MirrorIcon';
+import { toolVisualEvent, withoutLeadingEmoji } from '../theme/eventVisuals';
 
 function AsyncAttachment({ toolCall }: { toolCall: ToolCallRecord; sessionId: string; messageId: string; onOpen: (src: string) => void }) {
   const ed = toolCall.extra_data || {};
@@ -100,14 +107,15 @@ function compactDescription(desc: string): string {
 // ── TTS 全局锁（防止多个消息同时 auto-play）─────
 let _ttsInFlight = false;
 
-// ── TTS 播放按钮 ─────────────────────────────────
+// ── TTS 朗读控制 Hook（挂载后独立持音，收进悬浮操作胶囊）────
 
-function TtsPlayButton({ content }: { content: string }) {
+function useMessageTts(content: string, enabled: boolean) {
   const [ttsState, setTtsState] = useState<'idle' | 'loading' | 'playing'>('idle');
   const audioRef = useRef<HTMLAudioElement | null>(null);
   const autoTriggered = useRef(false);
 
   const doTts = useCallback(async () => {
+    if (!enabled || !content.trim()) return;
     if (ttsState === 'loading' || _ttsInFlight) return;
     if (ttsState === 'playing' && audioRef.current) {
       audioRef.current.pause();
@@ -154,11 +162,11 @@ function TtsPlayButton({ content }: { content: string }) {
       audioRef.current = null;
       _ttsInFlight = false;
     }
-  }, [content, ttsState]);
+  }, [content, enabled, ttsState]);
 
   // 自动播报：仅 mount 时触发一次，且页面可见 + 无其他 TTS 在飞
   useEffect(() => {
-    if (autoTriggered.current || _ttsInFlight || document.hidden) return;
+    if (!enabled || autoTriggered.current || _ttsInFlight || document.hidden) return;
     try {
       if (localStorage.getItem('autoPlayVoice') === 'true') {
         autoTriggered.current = true;
@@ -172,19 +180,7 @@ function TtsPlayButton({ content }: { content: string }) {
     await doTts();
   }, [doTts]);
 
-  const icon = ttsState === 'loading' ? '⏳' : ttsState === 'playing' ? '⏸' : '🔊';
-  const title = ttsState === 'loading' ? '合成中...' : ttsState === 'playing' ? '暂停' : '朗读';
-
-  return (
-    <button
-      className={`tts-play-btn ${ttsState}`}
-      onClick={handleTts}
-      title={title}
-      aria-label={title}
-    >
-      {icon}
-    </button>
-  );
+  return { ttsState, handleTts };
 }
 
 // ── 工具调用展示组件（可展开查看结果）──────────────────────────
@@ -207,6 +203,7 @@ const TOOL_ICONS: Record<string, string> = {
   mobile_notify: '🔔',
   mobile_wifi_status: '📶',
   bookshelf: '📚',  fetch_source_details: '🔎',
+  deep_recall: '💭',
   keep_in_mind: '🧠',
   manage_ledger: '📒',
   manage_scheduled_task: '⏰',
@@ -248,10 +245,13 @@ const TOOL_ICONS: Record<string, string> = {
 
 export function getToolIcon(toolName: string): string {
   const normalized = String(toolName || '').trim().replace(/^[^\p{L}\p{N}_]+/u, '').trim();
-  return TOOL_ICONS[toolName] || TOOL_ICONS[normalized] || '🧰';
+  const event = activityVisual(undefined, normalized);
+  return TOOL_ICONS[toolName] || TOOL_ICONS[normalized] || (event.icon === '💭' ? '🧰' : event.icon);
 }
 
 const TOOL_DISPLAY_NAMES: Record<string, string> = {
+  deep_recall: '回看记忆',
+  fetch_source_details: '查看记录详情',
   third_state_capability: '浏览小红书',
   browse_xiaohongshu: '浏览小红书',
   take_screenshot: '查看屏幕',
@@ -273,6 +273,8 @@ function getToolDescription(toolCall: ToolCallRecord): string {
   const fallback = TOOL_DISPLAY_NAMES[toolName] || toolName || '使用工具';
   if (!description || description === toolName) return fallback;
   return description
+    .replace(/已收束，未完成节点/g, '这次已结束，没有完成的操作')
+    .replace(/已收束/g, '本次已结束')
     .replace(/third_state_capability/gi, '浏览小红书')
     .replace(/^(AI\s*){2,}(?=[\u3400-\u9fff])/i, 'AI');
 }
@@ -366,7 +368,7 @@ function ToolCallsDisplay({ toolCalls, onOpenImage, activityEvent = false }: { t
   }, [expandedIdx]);
   if (!toolCalls || toolCalls.length === 0 || toolCalls.every(hiddenBandReceipt)) return null;
 
-  const expandedEyes = expandedIdx === null ? null : toolCalls[expandedIdx]?.tool === 'eyes' ? toolCalls[expandedIdx] : null;
+  const expandedEyes = expandedIdx === null ? null : ['eyes', 'checkup_now'].includes(toolCalls[expandedIdx]?.tool) ? toolCalls[expandedIdx] : null;
 
   return (
     <div className="tool-calls-record">
@@ -377,7 +379,7 @@ function ToolCallsDisplay({ toolCalls, onOpenImage, activityEvent = false }: { t
           // are deliberately never rendered as chat-visible tool details.
           <div key={idx} className="tool-call-item-wrapper social-feed-tool-wrapper">
             <div className="tool-call-item social-feed-tool-item" role="status" aria-label="打开了共域">
-              <span className="tool-call-icon" aria-hidden="true">💌</span>
+              <EventGlyph eventType="social_feed_update" />
               <span className="tool-call-desc">打开了共域</span>
             </div>
           </div>
@@ -385,12 +387,22 @@ function ToolCallsDisplay({ toolCalls, onOpenImage, activityEvent = false }: { t
           <div key={idx} className="tool-call-item-wrapper">
             <div
               className="tool-call-item"
+              role="button"
+              tabIndex={0}
+              aria-expanded={expandedIdx === idx}
               onClick={() => setExpandedIdx(expandedIdx === idx ? null : idx)}
+              onKeyDown={event => {
+                if (event.key === 'Enter' || event.key === ' ') {
+                  event.preventDefault();
+                  setExpandedIdx(expandedIdx === idx ? null : idx);
+                }
+              }}
               style={{ cursor: 'pointer' }}
             >
               <span className="tool-call-expand">{expandedIdx === idx ? '▼' : '▶'}</span>
-              <span className="tool-call-icon">{getToolIcon(tc.tool)}</span>
-              <span className="tool-call-desc">{bookshelfActivityTitle(tc) || getToolDescription(tc)}</span>
+              <EventGlyph {...toolVisualEvent(tc.tool, tc.extra_data?.memory_experience?.activity_type)} />
+              <span className="tool-call-desc">{activityEvent || tc.extra_data?.memory_experience
+                ? bookshelfActivityTitle(tc) || plainActivity(getToolDescription(tc)) : getToolDescription(tc)}</span>
               {(tc.result || tc.error) && (
                 <span className={`tool-call-result tool-call-result-${tc.status || 'success'}`} title={tc.error || tc.status}>
                   {tc.status === 'failure' || tc.status === 'rejected'
@@ -403,7 +415,7 @@ function ToolCallsDisplay({ toolCalls, onOpenImage, activityEvent = false }: { t
                 </span>
               )}
             </div>
-            {expandedIdx === idx && tc.tool !== 'eyes' && (tc.result || tc.extra_data?.memory_experience) && (
+            {expandedIdx === idx && !['eyes', 'checkup_now'].includes(tc.tool) && (tc.result || tc.extra_data?.memory_experience) && (
               tc.extra_data?.memory_experience
                 ? <WanderReceiptDetails toolCall={tc} /> :
               <div className="tool-call-result-content">
@@ -432,7 +444,9 @@ function ToolCallsDisplay({ toolCalls, onOpenImage, activityEvent = false }: { t
               <div><span aria-hidden="true">👀</span> AI 看人类伙伴</div>
               <button type="button" onClick={() => setExpandedIdx(null)} aria-label="关闭">×</button>
             </div>
-            <EyesToolDetails toolCall={expandedEyes} onOpenImage={onOpenImage} />
+            {expandedEyes.tool === 'checkup_now'
+              ? <CheckupToolDetails toolCall={expandedEyes} onOpenImage={onOpenImage} />
+              : <EyesToolDetails toolCall={expandedEyes} onOpenImage={onOpenImage} />}
           </div>
         </div>,
         document.body,
@@ -467,7 +481,8 @@ export interface MessageRowProps {
   isBookmarked?: boolean;
   onBookmark?: () => void;
   onSaveEdit?: (messageId: string, content: string) => void;
-  onResendEdit?: (messageId: string, content: string, replacementId: string) => void | Promise<void>;
+  canRegenerateReply?: boolean;
+  onResendEdit?: (messageId: string, content: string, replacementId: string, regenerate?: boolean) => void | Promise<void>;
   editDraft?: MessageEditDraft;
   onCancelEdit?: () => void;
   /** 当前消息正在执行撤回并重发；用于阻止按钮双击制造两个新轮次。 */
@@ -490,9 +505,9 @@ export interface MessageRowProps {
   onLongTextCardUpdated?: (messageId: string, card: NonNullable<Message['longTextCard']>) => void;
 }
 
-// ── 消息反馈按钮（赞/踩）─────────────────────────────────
+// ── 消息反馈 Hook（赞/踩）─────────────────────────────────
 
-function MessageFeedback({ message, currentSessionId }: { message: Message; currentSessionId: string }) {
+function useMessageFeedback(message: Message, currentSessionId: string) {
   const [feedback, setFeedback] = useState<'like' | 'dislike' | null>(null);
   const [showReason, setShowReason] = useState(false);
   const [reason, setReason] = useState('');
@@ -525,6 +540,7 @@ function MessageFeedback({ message, currentSessionId }: { message: Message; curr
       // 取消已选的反馈
       setFeedback(null);
       setSubmitted(false);
+      if (type === 'dislike') setShowReason(false);
       return;
     }
     if (type === 'dislike') {
@@ -541,46 +557,23 @@ function MessageFeedback({ message, currentSessionId }: { message: Message; curr
     setReason('');
   };
 
-  return (
-    <div className={`message-feedback${showReason ? ' reason-open' : ''}`}>
-      <button
-        type="button"
-        className={`message-feedback-btn${feedback === 'like' ? ' active' : ''}`}
-        onClick={() => handleClick('like')}
-        title={feedback === 'like' ? '已赞（点击取消）' : '赞'}
-      >❤️</button>
-      <button
-        type="button"
-        className={`message-feedback-btn${feedback === 'dislike' ? ' active' : ''}`}
-        onClick={() => handleClick('dislike')}
-        title={feedback === 'dislike' ? '已踩（点击取消）' : '踩'}
-      >💔</button>
-      {submitted && feedback === 'like' && (
-        <span className="message-feedback-status">已赞</span>
-      )}
-      {showReason && (
-        <div className="message-feedback-reason">
-          <input
-            autoFocus
-            value={reason}
-            onChange={e => setReason(e.target.value)}
-            onKeyDown={e => { if (e.key === 'Enter') handleReasonSubmit(); if (e.key === 'Escape') setShowReason(false); }}
-            placeholder="为什么不喜欢？"
-          />
-          <button type="button" onClick={handleReasonSubmit}>发送</button>
-          <button type="button" onClick={() => setShowReason(false)}>×</button>
-        </div>
-      )}
-    </div>
-  );
+  return { feedback, showReason, setShowReason, reason, setReason, submitted, handleClick, handleReasonSubmit };
 }
 
-export default function MessageRow({
+export default function MessageRow(props: MessageRowProps) {
+  const { message } = props;
+  const label = messageSourceLabel(message.modelSource);
+  const body = <MessageBody {...props} />;
+  if (!label || hiddenReceiptRow(message)) return body;
+  return <MessageSourceFrame label={label}>{body}</MessageSourceFrame>;
+}
+
+function MessageBody({
   message,  userAvatar = '', personaAvatar = '🤖', personaName = 'AI',
   isEditing = false, isThinkingExpanded = false, isSummarized = false,
   formatTimestamp = date => date.toLocaleString(),
   onToggleThinking = () => {}, onStartEdit = () => {}, onDelete = () => {}, onRevoke = () => {},
-  isBookmarked = false, onBookmark = () => {}, onSaveEdit = () => {}, onResendEdit = () => {}, onCancelEdit = () => {}, editDraft,
+  isBookmarked = false, onBookmark = () => {}, onSaveEdit = () => {}, onResendEdit = () => {}, onCancelEdit = () => {}, editDraft, canRegenerateReply,
   isResending = false,
   currentSessionId = '',
   onOpenWishBoard = () => {},
@@ -615,6 +608,7 @@ export default function MessageRow({
   const openImageCollection = useCallback((images: LightboxImage[], index: number) => {
     setLightbox({ ...images[index], images, initialIndex: index });
   }, []);
+  const lightboxView = lightbox && <ImageLightbox {...lightbox} onClose={() => setLightbox(null)} />;
 
   // 图片内容 GLM 描述折叠（人类伙伴 2026-08-22：不是用户消息，挂在图片底下可展开）
   const _imageDesc = message.role === 'user' ? extractImageDescription(message.content) : null;
@@ -638,19 +632,102 @@ export default function MessageRow({
     return () => window.removeEventListener('keydown', closeOnEscape);
   }, [checkupExpanded]);
 
-  // Mobile WebView does not consistently focus a tabbable div after a touch.
-  // Keep the selected-message affordance explicit and close it when the next
-  // pointer interaction happens outside this message.
+  // 轻触气泡唤出悬浮操作胶囊：用 Portal 挂在 body 上以避开 Virtuoso 裁剪与行高跳动。
   const messageRef = useRef<HTMLDivElement>(null);
+  const popoverRef = useRef<HTMLDivElement>(null);
+  const anchorElRef = useRef<HTMLElement | null>(null);
   const [actionsOpen, setActionsOpen] = useState(false);
+  const [anchorTick, setAnchorTick] = useState(0);
+  const [popoverNight, setPopoverNight] = useState(false);
+  const ttsEnabled = message.role === 'assistant' && Boolean(message.content && message.content.trim());
+  const tts = useMessageTts(message.content || '', ttsEnabled);
+  const feedback = useMessageFeedback(message, currentSessionId);
+
+  const openActionsFor = useCallback((anchor: HTMLElement | null, toggleIfSame = true) => {
+    const night = Boolean(messageRef.current?.closest('.app.night-mode'));
+    setPopoverNight(night);
+    if (toggleIfSame && actionsOpen && anchorElRef.current === anchor) {
+      setActionsOpen(false);
+      return;
+    }
+    anchorElRef.current = anchor;
+    setActionsOpen(true);
+    setAnchorTick(t => t + 1);
+  }, [actionsOpen]);
+
+  useLayoutEffect(() => {
+    if (!actionsOpen) return;
+    const pop = popoverRef.current;
+    const anchor = anchorElRef.current || messageRef.current;
+    if (!pop || !anchor) return;
+
+    const anchorRect = anchor.getBoundingClientRect();
+    const popRect = pop.getBoundingClientRect();
+    const vw = window.innerWidth;
+    const vh = window.innerHeight;
+    const margin = vw <= 768 ? 8 : 12;
+
+    let left = message.role === 'user'
+      ? anchorRect.right - popRect.width
+      : anchorRect.left;
+    left = Math.max(margin, Math.min(left, vw - popRect.width - margin));
+
+    const safeTop = vw <= 768 ? 50 : 72;
+    const safeBottom = vw <= 768 ? vh - popRect.height - 64 : vh - popRect.height - 84;
+    const clampedMax = Math.max(safeTop, safeBottom);
+    const gap = 8;
+    const aboveTop = anchorRect.top - popRect.height - gap;
+    const belowTop = anchorRect.bottom + gap;
+
+    let placement: 'top' | 'bottom' = 'top';
+    let top = aboveTop;
+    if (aboveTop >= safeTop) {
+      placement = 'top';
+      top = Math.min(aboveTop, clampedMax);
+    } else if (belowTop <= clampedMax) {
+      placement = 'bottom';
+      top = Math.max(belowTop, safeTop);
+    } else {
+      placement = 'top';
+      top = Math.max(safeTop, Math.min(anchorRect.top + 8, clampedMax));
+    }
+
+    pop.style.top = `${Math.round(top)}px`;
+    pop.style.left = `${Math.round(left)}px`;
+    pop.style.visibility = 'visible';
+    pop.setAttribute('data-placement', placement);
+  }, [actionsOpen, anchorTick, feedback.showReason, message.role]);
+
   useEffect(() => {
     if (!actionsOpen) return;
     const closeOutside = (event: PointerEvent) => {
-      if (!messageRef.current?.contains(event.target as Node)) setActionsOpen(false);
+      const target = event.target as Node | null;
+      if (target && (messageRef.current?.contains(target) || popoverRef.current?.contains(target))) return;
+      setActionsOpen(false);
+    };
+    const closeOnEscape = (event: KeyboardEvent) => {
+      if (event.key === 'Escape') setActionsOpen(false);
+    };
+    const closeOnScroll = (event: Event) => {
+      if (feedback.showReason) return;
+      const target = event.target as Node | null;
+      if (target && popoverRef.current?.contains(target)) return;
+      setActionsOpen(false);
+    };
+    const closeOnResize = () => {
+      if (!feedback.showReason) setActionsOpen(false);
     };
     document.addEventListener('pointerdown', closeOutside, true);
-    return () => document.removeEventListener('pointerdown', closeOutside, true);
-  }, [actionsOpen]);
+    window.addEventListener('keydown', closeOnEscape);
+    window.addEventListener('scroll', closeOnScroll, true);
+    window.addEventListener('resize', closeOnResize);
+    return () => {
+      document.removeEventListener('pointerdown', closeOutside, true);
+      window.removeEventListener('keydown', closeOnEscape);
+      window.removeEventListener('scroll', closeOnScroll, true);
+      window.removeEventListener('resize', closeOnResize);
+    };
+  }, [actionsOpen, feedback.showReason]);
 
   // 摘要标记可能来自 WS，也可能来自 SQLite 重载后的 eventType。正式
   // 摘要会另外写一条固定 divider；它保持 divider 样式，只有实际摘要正文
@@ -662,12 +739,13 @@ export default function MessageRow({
     if (card) return <WorkshopEventCard card={card} onOpen={onOpenWorkshop} />;
   }
   if (eventType === 'social_gift') {
-    return <div className="lounge-event-row"><details className="social-gift-event"><summary className="lounge-event-trigger"><span className="lounge-event-icon" aria-hidden="true">🎁</span><span className="lounge-event-copy">共域赠礼 · 点击查看</span></summary><p>{message.content}</p></details></div>;
+    return <div className="lounge-event-row"><details className="social-gift-event"><summary className="lounge-event-trigger"><span className="lounge-event-icon" aria-hidden="true"><EventGlyph eventType="social_gift" /></span><span className="lounge-event-copy">共域赠礼 · 点击查看</span></summary><p>{message.content}</p></details></div>;
   }
   if (eventType === 'wander_activity') {
     const calls = Array.isArray(message.toolCalls) ? message.toolCalls : [];
     return <div key={message.id} className="message notification tool-event-row">
       <ToolCallsDisplay toolCalls={calls} onOpenImage={openLightbox} activityEvent  />
+      {lightboxView}
     </div>;
   }
   
@@ -716,6 +794,15 @@ export default function MessageRow({
     // SQLite/older WS payloads may expose snake_case; normalize here too so
     // a social_feed_update always keeps its feed-opening affordance.
     const notificationEventType = message.eventType || (message as any).event_type;
+    if (notificationEventType === 'reminder_decision' || notificationEventType === 'reminder_alarm') {
+      const { title, details } = reminderCard(message);
+      return <div key={message.id} className="message notification ambient-observation">
+        <details className="ambient-observation-details">
+          <summary><EventGlyph eventType={notificationEventType} />{withoutLeadingEmoji(title)} <span>查看记录</span></summary>
+          <div className="ambient-observation-body">{details.map((line, index) => <p key={index}>{line}</p>)}</div>
+        </details>
+      </div>;
+    }
     if (notificationEventType === 'music_library_event') {
       return <MusicLibraryEventCard key={message.id} content={message.content} />;
     }
@@ -727,6 +814,7 @@ export default function MessageRow({
       const calls = Array.isArray(message.toolCalls) ? message.toolCalls : [];
       return <div key={message.id} className="message notification tool-event-row">
         <ToolCallsDisplay toolCalls={calls} onOpenImage={openLightbox}  />
+        {lightboxView}
       </div>;
     }
     if (notificationEventType === 'band_action') {
@@ -734,7 +822,7 @@ export default function MessageRow({
       const items = typeof calls === 'string' ? (() => { try { return JSON.parse(calls); } catch { return []; } })() : calls;
       return <div className="band-notification-row">{Array.isArray(items) && items.length
         ? items.map((call: ToolCallRecord, index: number) => <BandEventNotice key={index} call={call} independent />)
-        : <span className="band-event-notice">{message.content}</span>}</div>;
+        : <span className="band-event-notice"><EventGlyph eventType="band_action" />{withoutLeadingEmoji(message.content)}</span>}</div>;
     }
     const notificationMetadata = (message as any).notificationMetadata
       || (message as any).notification_metadata
@@ -757,7 +845,7 @@ export default function MessageRow({
       return (
         <div key={message.id} className="message notification checkup-observation">
           <button type="button" className="notification-line checkup-observation-summary" onClick={() => setCheckupExpanded(true)}>
-            👁️ {checkupContent}<span className="checkup-open-hint">查看详情</span>
+            <EventGlyph eventType="checkup_observation" />{checkupContent}<span className="checkup-open-hint">查看详情</span>
           </button>
           {checkupExpanded && createPortal(
             <div className="checkup-modal-backdrop" role="presentation" onMouseDown={() => setCheckupExpanded(false)}>
@@ -786,7 +874,7 @@ export default function MessageRow({
     if (isAmbientObservation) {
       return <div key={message.id} className="message notification ambient-observation">
         <details className="ambient-observation-details">
-          <summary>🎙️ AI记录了一段环境声音 <span>查看观察</span></summary>
+          <summary><EventGlyph eventType="ambient_listening_observation" />AI记录了一段环境声音 <span>查看观察</span></summary>
           <div className="ambient-observation-body">
             <p>{message.content}</p>
             <small>这是当时的观察摘要；说话人和设备声音来源以记录中的依据为准。</small>
@@ -799,8 +887,11 @@ export default function MessageRow({
         role={clickable ? 'button' : undefined} tabIndex={clickable ? 0 : undefined}
         onKeyDown={clickable ? (e => { if (e.key === 'Enter' || e.key === ' ') notificationAction?.(notificationMetadata); }) : undefined}>
         <span className={`notification-line${isSocialFeedUpdate ? ' social-feed-update-line' : ''}`}>
-          {isSocialFeedUpdate ? message.content.replaceAll('朋友圈', '共域动态') : message.content}
+          <EventGlyph eventType={notificationEventType} />
+          {withoutLeadingEmoji(isSocialFeedUpdate ? message.content.replaceAll('朋友圈', '共域动态') : message.content)}
         </span>
+        {notificationEventType === 'reminder_decision' && message.toolCalls?.some(call => call.tool === 'checkup_now') &&
+          <ToolCallsDisplay toolCalls={message.toolCalls.filter(call => call.tool === 'checkup_now')} onOpenImage={openLightbox} />}
       </div>
     );
   }
@@ -824,38 +915,18 @@ export default function MessageRow({
     return visible.length ? <div className="band-notification-row">{visible.map((call,index) => <BandEventNotice key={index} call={call}/>)}</div> : null;
   }
 
-  const renderMessageActionButtons = () => !readOnly && (message.role === 'user' || message.role === 'assistant') && (
-    <>
-      {!['ui_action:visit_lounge', 'ui_action:play_game', 'ui_action:visit_workshop'].includes(eventType || '') && <button className="message-action-btn edit-btn" onClick={onStartEdit} title="编辑消息">✎</button>}
-      {!hideBookmark && (
-        <button
-          className={`message-action-btn bookmark-btn ${isBookmarked ? 'bookmarked' : ''}`}
-          onClick={onBookmark}
-          title={isBookmarked ? '取消收藏' : '收藏消息'}
-        >
-          {isBookmarked ? '⭐' : '☆'}
-        </button>
-      )}
-      {message.role === 'assistant' && !hideMemoryInspector && (
-        <button
-          className="message-action-btn memory-btn"
-          onClick={() => setMemoryRecallOpen(true)}
-          title="查看这条回复的记忆召回"
-          aria-label="查看这条回复的记忆召回"
-        >记</button>
-      )}
-      <button className="message-action-btn delete-btn" onClick={onDelete} title="删除消息">×</button>
-      {message.role === 'user' && (
-        <button
-          className="message-action-btn revoke-btn"
-          onClick={onRevoke}
-          title="撤回消息（删除此消息及之后的所有消息）"
-        >
-          ↶
-        </button>
-      )}
-    </>
-  );
+  const isDialogueRole = message.role === 'user' || message.role === 'assistant';
+  const canEdit = !readOnly && isDialogueRole && !['ui_action:visit_lounge', 'ui_action:play_game', 'ui_action:visit_workshop'].includes(eventType || '');
+  const canBookmark = !readOnly && isDialogueRole && !hideBookmark;
+  const canMemory = !readOnly && message.role === 'assistant' && !hideMemoryInspector;
+  const canTts = ttsEnabled;
+  const canFeedback = message.role === 'assistant' && !message.isWander && !message.isSentinel;
+  const canDelete = !readOnly && isDialogueRole;
+  const canRevoke = !readOnly && message.role === 'user';
+  const hasAnyAction = canEdit || canBookmark || canMemory || canTts || canFeedback || canDelete || canRevoke;
+
+  const ttsLabel = tts.ttsState === 'loading' ? '合成中' : tts.ttsState === 'playing' ? '暂停' : '朗读';
+  const ttsIcon = tts.ttsState === 'loading' ? 'loader' : tts.ttsState === 'playing' ? 'pause' : 'volume';
 
   // ── 统一多气泡布局（1段=1气泡，多段=多气泡，结构一致）─────────
 
@@ -873,10 +944,13 @@ export default function MessageRow({
       className={`message ${message.role}${isHighlighted ? ' locate-highlight' : ''}${actionsOpen ? ' actions-open' : ''}`}
       tabIndex={0}
       onClick={(event) => {
+        if (!hasAnyAction) return;
         const target = event.target as HTMLElement;
+        if (target.closest('a, button, input, textarea, summary, img, .ms-action-popover, .message-avatar-mood-button, .image-desc-toggle')) return;
+        if (window.getSelection()?.toString().trim()) return;
         if (!target.closest('.message-bubble, .message-avatar, .message-header')) return;
-        setActionsOpen(true);
-        event.currentTarget.focus({ preventScroll: true });
+        const contentBox = messageRef.current?.querySelector('.message-group-content') as HTMLElement | null;
+        openActionsFor(contentBox || event.currentTarget, true);
       }}
     >
       <div className="message-avatar-anchor">
@@ -904,13 +978,36 @@ export default function MessageRow({
           <span className="message-time">
             {formatTimestamp(message.timestamp)}
           </span>
-          {/* TTS 播放按钮：仅 AI 的消息，放在 header 行不占空间 */}
-          {message.role === 'assistant' && message.content && message.content.trim() && (
-            <TtsPlayButton content={message.content} />
+          {canTts && tts.ttsState !== 'idle' && (
+            <button
+              type="button"
+              className={`ms-tts-live-pill ${tts.ttsState}`}
+              onClick={tts.handleTts}
+              title={tts.ttsState === 'loading' ? '语音合成中…' : '暂停朗读'}
+            >
+              <MirrorIcon name={ttsIcon} size={11} />
+              <span>{tts.ttsState === 'loading' ? '合成中' : '暂停'}</span>
+            </button>
           )}
-          <div className="message-actions">
-            {renderMessageActionButtons()}
-          </div>
+          {feedback.submitted && feedback.feedback === 'like' && (
+            <span className="ms-feedback-badge" title="已赞">♥</span>
+          )}
+          {hasAnyAction && (
+            <button
+              type="button"
+              className="ms-action-trigger"
+              aria-label="消息操作"
+              title="消息操作"
+              aria-expanded={actionsOpen}
+              onClick={(event) => {
+                event.stopPropagation();
+                const contentBox = messageRef.current?.querySelector('.message-group-content') as HTMLElement | null;
+                openActionsFor(contentBox || event.currentTarget, true);
+              }}
+            >
+              <MirrorIcon name="dots" size={14} />
+            </button>
+          )}
         </div>
 
         {message.role === 'user' && ['ui_action:visit_lounge', 'ui_action:play_game', 'ui_action:visit_workshop'].includes(eventType || '') && (
@@ -919,6 +1016,7 @@ export default function MessageRow({
         {isEditing ? (
           <MessageEditArea
             initialContent={message.content}
+            canRegenerateReply={canRegenerateReply}
             draft={editDraft}
             message={message}
             isLoading={isResending}
@@ -965,17 +1063,7 @@ export default function MessageRow({
               );
             })()}
             {/* 用户语音：播放条 + 语气标签 + 转录 */}
-            {message.voiceAttachment && (
-              <div className="user-voice-wrap">
-                {message.voiceAttachment.tone && (
-                  <span className="user-voice-tone">{message.voiceAttachment.tone}</span>
-                )}
-                <SingleVoicePlayer
-                  voicePath={message.voiceAttachment.path}
-                  voiceText={message.voiceAttachment.text || message.content}
-                />
-              </div>
-            )}
+            {message.voiceAttachment && <UserVoiceMessage voice={message.voiceAttachment} content={message.content} />}
             {/* 用户图片：第一个气泡上方 */}
             {message.images && message.images.length > 0 && (
               message.images.length > 1 ? (
@@ -1055,19 +1143,15 @@ export default function MessageRow({
             {message.role === 'assistant' && (workshopGifts.length === 0 || thinkingSteps.length > 0 || actionsOpen) && (
               <div className={`thinking-chain${thinkingSteps.length === 0 ? ' empty' : ''}`}>
                 <div className="thinking-chain-toolbar">
-                  {actionsOpen && message.modelSource && message.modelSource.ordinal > 1 && <small className="model-source-label">{message.modelSource.model_label || message.modelSource.model} · {message.modelSource.station_name}</small>}
                   <button
                     className={`thinking-chain-toggle ${isThinkingExpanded ? 'expanded' : ''}`}
                     onClick={onToggleThinking}
                   >
-                    {isThinkingExpanded ? '收起思考过程' : '查看思考过程'} ({thinkingSteps.length}步)
+                    {isThinkingExpanded ? '收起思考' : '思考'} ({thinkingSteps.length}步)
                     <span className="thinking-chain-arrow">
                       {isThinkingExpanded ? '▲' : '▼'}
                     </span>
                   </button>
-                  {!message.isWander && !message.isSentinel && (
-                    <MessageFeedback message={message} currentSessionId={currentSessionId} />
-                  )}
                 </div>
                 <div
                   style={{
@@ -1106,15 +1190,132 @@ export default function MessageRow({
         )}
       </div>
     </div>
-    {lightbox && (
-      <ImageLightbox
-        src={lightbox.src}
-        filename={lightbox.filename}
-        alt={lightbox.alt}
-        images={lightbox.images}
-        initialIndex={lightbox.initialIndex}
-        onClose={() => setLightbox(null)}
-      />
+    {lightboxView}
+    {actionsOpen && hasAnyAction && createPortal(
+      <div
+        ref={popoverRef}
+        className={`ms-action-popover role-${message.role}${popoverNight ? ' night-mode' : ''}${feedback.showReason ? ' has-reason' : ''}`}
+        role="toolbar"
+        aria-label="消息操作"
+        style={{ position: 'fixed', top: -9999, left: -9999, visibility: 'hidden' }}
+        onClick={event => event.stopPropagation()}
+      >
+        <div className="ms-action-row">
+          {canEdit && (
+            <button type="button" className="ms-action-btn" onClick={() => { setActionsOpen(false); onStartEdit(); }} title="编辑消息">
+              <MirrorIcon name="edit" size={15} />
+              <span>编辑</span>
+            </button>
+          )}
+          {canBookmark && (
+            <button
+              type="button"
+              className={`ms-action-btn${isBookmarked ? ' active' : ''}`}
+              onClick={() => { setActionsOpen(false); onBookmark(); }}
+              title={isBookmarked ? '取消收藏' : '收藏消息'}
+            >
+              <MirrorIcon name="star" size={15} fill={isBookmarked ? 'currentColor' : 'none'} />
+              <span>{isBookmarked ? '已藏' : '收藏'}</span>
+            </button>
+          )}
+          {canMemory && (
+            <button
+              type="button"
+              className="ms-action-btn"
+              onClick={() => { setActionsOpen(false); setMemoryRecallOpen(true); }}
+              title="查看这条回复的记忆召回"
+            >
+              <MirrorIcon name="memory" size={15} />
+              <span>记忆</span>
+            </button>
+          )}
+          {canTts && (
+            <button
+              type="button"
+              className={`ms-action-btn${tts.ttsState !== 'idle' ? ` active ${tts.ttsState}` : ''}`}
+              onClick={() => { setActionsOpen(false); tts.handleTts(); }}
+              title={tts.ttsState === 'loading' ? '语音合成中…' : tts.ttsState === 'playing' ? '暂停朗读' : '语音朗读'}
+            >
+              <MirrorIcon name={ttsIcon} size={15} />
+              <span>{ttsLabel}</span>
+            </button>
+          )}
+          {(canEdit || canBookmark || canMemory || canTts) && canFeedback && <span className="ms-action-sep" aria-hidden="true" />}
+          {canFeedback && (
+            <>
+              <button
+                type="button"
+                className={`ms-action-btn${feedback.feedback === 'like' ? ' active' : ''}`}
+                onClick={() => { setActionsOpen(false); feedback.handleClick('like'); }}
+                title={feedback.feedback === 'like' ? '已赞（点击取消）' : '赞'}
+              >
+                <MirrorIcon name="heart" size={15} fill={feedback.feedback === 'like' ? 'currentColor' : 'none'} />
+                <span>赞</span>
+              </button>
+              <button
+                type="button"
+                className={`ms-action-btn${feedback.feedback === 'dislike' || feedback.showReason ? ' active' : ''}`}
+                onClick={() => {
+                  if (feedback.feedback === 'dislike') {
+                    setActionsOpen(false);
+                  }
+                  feedback.handleClick('dislike');
+                }}
+                title={feedback.feedback === 'dislike' ? '已踩（点击取消）' : '踩'}
+              >
+                <MirrorIcon name="heartOff" size={15} />
+                <span>踩</span>
+              </button>
+            </>
+          )}
+          {(canEdit || canBookmark || canMemory || canTts || canFeedback) && (canRevoke || canDelete) && (
+            <span className="ms-action-sep" aria-hidden="true" />
+          )}
+          {canRevoke && (
+            <button
+              type="button"
+              className="ms-action-btn"
+              onClick={() => { setActionsOpen(false); onRevoke(); }}
+              title="撤回消息（删除此消息及之后的所有消息）"
+            >
+              <MirrorIcon name="undo" size={15} />
+              <span>撤回</span>
+            </button>
+          )}
+          {canDelete && (
+            <button
+              type="button"
+              className="ms-action-btn danger"
+              onClick={() => { setActionsOpen(false); onDelete(); }}
+              title="删除消息"
+            >
+              <MirrorIcon name="trash" size={15} />
+              <span>删除</span>
+            </button>
+          )}
+        </div>
+        {feedback.showReason && (
+          <div className="ms-action-reason">
+            <input
+              autoFocus
+              value={feedback.reason}
+              onChange={e => feedback.setReason(e.target.value)}
+              onKeyDown={e => {
+                if (e.key === 'Enter') {
+                  feedback.handleReasonSubmit();
+                  setActionsOpen(false);
+                } else if (e.key === 'Escape') {
+                  feedback.setShowReason(false);
+                }
+              }}
+              placeholder="为什么不喜欢？"
+            />
+            <button type="button" onClick={() => { feedback.handleReasonSubmit(); setActionsOpen(false); }}>发送</button>
+            <button type="button" aria-label="取消" onClick={() => feedback.setShowReason(false)}>×</button>
+          </div>
+        )}
+      </div>,
+      document.body,
     )}
     {longCardOpen && localLongCard && !localLongCard.kind && createPortal(
       <div className="long-text-card-modal-backdrop" onMouseDown={() => setLongCardOpen(false)}>

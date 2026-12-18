@@ -27,8 +27,9 @@ def snapshot(config, environment, path: Path = DB_PATH):
                 models.append({"id": model.id, "label": model.label, "model": model.model,
                     "last_call": dict(last) if last else None, "enabled": model.enabled,
                     "availability": availability})
-            rows.append({"id": station.id, "name": station.name, "enabled": station.enabled,
-                         "key_configured": bool(environment.get(station.key_env, "").strip()), "models": models})
+            from .credentials import credential_state
+            rows.append({"id": station.id, "name": station.name, "enabled": station.enabled, "protocol": station.protocol,
+                         **credential_state(station.model_dump(), environment), "models": models})
     finally:
         if db:
             db.close()

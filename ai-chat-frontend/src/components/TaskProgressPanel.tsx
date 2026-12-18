@@ -34,14 +34,14 @@ export function TaskProgressPanel({ progress, onCancel }: {
     });
   };
   return <section className={`task-progress-panel${collapsed ? ' is-collapsed' : ''}`} aria-label="整理任务进度">
-    <div className="ta">
-      <span className="ta" title={title}>{failed ? '⚠️ ' : '◷ '}{failed ? '整理有未完成项' : title}</span>
-      <span className="ta">{progress.progress}%</span>
-      <button type="button" className="ta" onClick={toggle}
-        aria-expanded={!collapsed} aria-controls="ta"
+    <div className="task-progress-panel-heading">
+      <span className="task-progress-panel-title" title={title}>{failed ? '⚠️ ' : '◷ '}{failed ? '整理有未完成项' : title}</span>
+      <span className="task-progress-panel-percent">{progress.progress}%</span>
+      <button type="button" className="task-progress-panel-toggle" onClick={toggle}
+        aria-expanded={!collapsed} aria-controls="task-progress-panel-body"
         aria-label={collapsed ? '展开整理进度' : '缩小整理进度'}>{collapsed ? '展开' : '缩小'}</button>
     </div>
-    {!collapsed && <div className="ta" id="ta">
+    {!collapsed && <div className="task-progress-panel-body" id="task-progress-panel-body">
       <div className="task-progress-track"><div className="task-progress-fill" style={{ width: `${progress.progress}%` }} /></div>
       <div className="task-progress-items">{tasks.map(([key, task]) => {
         if (!task) return null;

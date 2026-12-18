@@ -12,12 +12,14 @@ import re
 from typing import Any, Iterable
 
 from checkup_source_projection import source_item as _item, phone_items, screen_items, visual_item
+from behavior_scheduler.checkup_sources import VISUAL_SOURCE_TOOLS
 
 
 CHECKUP_TOOL_GUIDANCE = (
     "可用感官及其来源：take_screenshot 提供电脑屏幕画面，"
-    "check_phone 提供手机屏幕描述、当前前台应用、亮屏状态与使用统计，"
-    "eyes 提供本人和周围环境的摄像头画面，band 提供健康数据。"
+    "phone_screen 看手机屏幕，phone_state 了解手机活动与使用记录，"
+        "check_phone 提供手机屏幕描述、当前前台应用、亮屏状态与使用统计，"
+    "eyes/capture_camera 提供本人和周围环境的摄像头画面，band 提供健康数据。"
     "手机前台应用与截图分别是设备观测和视觉观测；摄像头画面不包含手机或电脑屏幕内容。"
 )
 
@@ -142,7 +144,7 @@ def scheduled_conclusion(items: Any) -> str:
 
 def sensory_tool_items(tool_calls: Any) -> list[dict[str, Any]]:
     """Flatten executed sensory calls, including Eyes' physical sources."""
-    sensory = {"eyes", "check_phone", "band", "capture_camera", "take_screenshot"}
+    sensory = {"eyes", "check_phone", "phone_state", "band", "capture_camera", "take_screenshot"} | VISUAL_SOURCE_TOOLS
     items: list[dict[str, Any]] = []
     for call in tool_calls or []:
         if not isinstance(call, dict) or call.get("tool") not in sensory:
@@ -156,10 +158,10 @@ def sensory_tool_items(tool_calls: Any) -> list[dict[str, Any]]:
             "failure" if not success else ("partial" if call.get("status") == "partial" else ("success" if result else "partial")),
             result=result, error=error,
         )
-        if call.get('tool') == 'check_phone':
+        if call.get('tool') in {'check_phone', 'phone_state'}:
             items.extend(phone_items(call, parent_item))
             continue
-        if call.get('tool') in {'take_screenshot', 'capture_camera'}:
+        if call.get('tool') in {'take_screenshot', 'capture_camera'} | VISUAL_SOURCE_TOOLS:
             items.extend(screen_items(call, parent_item))
             continue
         if call.get("tool") != "eyes":

@@ -5,7 +5,7 @@ import re
 from behavior_scheduler.bookshelf_search import sanitize_archive_text
 from .conversation_source import digest_text
 from .material_readers import Material
-from .material_routing import dated_comparison
+from .material_routing import dated_comparison, question_parts
 from .recall import EventRecallIndex, _query_terms, _term_matches
 from .recall_evidence import _context_time_label
 from .source_time import instant
@@ -71,11 +71,11 @@ def _same_action(receipt, focus):
     return False
 
 
-def dated_evidence(service, query, day, lane, projection, material, before, session):
+def dated_evidence(service, query, day, lane, projection, material, before, session, *, parts=()):
     """A located exchange can supply its receipt; a compound question can
     identify one speaker's answer when a mixed-topic summary scored poorly."""
-    question = dated_comparison(query.text, before.date())[0]
-    clauses = [c.strip(' ？?') for c in re.split('[，,。！？!?]', question) if c.strip(' ？?')]
+    question = query.comparison_text or dated_comparison(query.text, before.date())[0]
+    clauses = parts or question_parts(question)
     if not clauses or '#' in question:
         return None
     terms = [_query_terms(c) for c in clauses]
@@ -145,6 +145,7 @@ def dated_evidence(service, query, day, lane, projection, material, before, sess
         return None
     if text in projection.text or any(text in m.text for m in material):
         return None
-    who = '执行记录' if lane == 'original' else ('人类伙伴（原话）' if row.role == 'user' else 'AI（原话）')
+    who = '执行记录' if lane == 'original' else ('人类伙伴（原话）' if row.role == 'user' else 'K（原话）')
     return Material('original', row.message_id, f'{_context_time_label(row.timestamp)} {who}\n{text}',
                     (row.message_id,), doc.event_ids)
+

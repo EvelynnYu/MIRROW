@@ -1,46 +1,65 @@
-"""Fail over one model decision, never replay a scheduler/tool invocation."""
+"""Pin the selected main profile for one conversation turn and its tool continuations."""
 from __future__ import annotations
 import asyncio
 from contextvars import ContextVar
 from dataclasses import dataclass, field
 from functools import wraps
 import uuid
+from .message_sources import public_receipt
 
 _LEASE = ContextVar("main_source_lease", default=None)
 _ATTEMPT = ContextVar("model_attempt_identity", default=None)
+_ATTEMPT_TIMEOUT = ContextVar("main_attempt_timeout", default=None)
 
 
 @dataclass
 class MainLease:
-    sources: list[dict]
+    source: dict
     timeout: int
     task_id: str = field(default_factory=lambda: uuid.uuid4().hex)
-    index: int = 0
+    supports_vision: bool = False
     receipt: dict | None = None
     message_sources: dict = field(default_factory=dict)
-    adapters: dict = field(default_factory=dict)
-    manual: bool = False
+    adapter: object | None = None
 
 
 def attempt_identity():
     return _ATTEMPT.get()
 
 
+def attempt_timeout_expired():
+    deadline = _ATTEMPT_TIMEOUT.get()
+    return bool(deadline is not None and deadline.expired())
+
+
 def manual_selection_active():
+    return _LEASE.get() is not None
+
+
+def main_supports_vision(scheduler):
     lease = _LEASE.get()
-    return bool(lease and lease.manual)
+    return lease.supports_vision if lease else scheduler.main_model_supports_vision
+
+
+def manual_attempt_timeout(profile):
+    if profile.group_id in {"gemini-4-argon", "gemini-4-hydrogen", "gemini-4-neon", "gemini-4-carbon", "gemini-4-oxygen", "gemini-4-helium"}:
+        return 180
+    return None
 
 
 def _manual_source(profile):
-    return {
+    source = {
         "station": {"id": profile.station_id or "main_" + profile.id,
-                    "name": profile.station_name or profile.label,
-                    "base_url": profile.base_url, "protocol": "openai-chat", "enabled": True},
+                    "name": profile.station_name or profile.source_label or profile.label,
+                    "base_url": profile.base_url, "protocol": profile.provider if profile.provider == "google-vertex" else "openai-chat", "enabled": True},
         "model": {"id": profile.id, "label": profile.label, "model": profile.model,
-                  "profile": "gemini" if "gemini" in profile.id else "generic", "enabled": True},
+                  "profile": "deepseek" if profile.provider == "deepseek" else "gpt-reasoning" if profile.id == "openai-gpt-5.6-sol" else "gemini" if "gemini" in profile.id else "generic", "enabled": True},
         "api_key": profile.api_key, "ordinal": 1,
         "selection": {"managed": False, "manual": True},
     }
+    if timeout := manual_attempt_timeout(profile):
+        source["model"]["attempt_timeout_seconds"] = timeout
+    return source
 
 
 def current_source():
@@ -67,92 +86,86 @@ def main_route_scope(function):
     @routing_scope
     @wraps(function)
     async def scoped(*args, **kwargs):
-        from .config import resolve_chain
         from .scope import current_snapshot
-        from main_model_profiles import DEFAULT_PROFILE_ID, get_main_model_profile
-        scheduler = args[0] if args else kwargs.get("self")
-        selected = getattr(scheduler, "main_model_profile_id", DEFAULT_PROFILE_ID)
-        if selected != DEFAULT_PROFILE_ID:
+        from main_model_profiles import get_main_model_profile
+        scheduler = args[0] if args else kwargs["self"]
+        selected = getattr(scheduler, "main_model_profile_id", None)
+        lease = None
+        if selected:
             config, env, _ = current_snapshot()
             profile = get_main_model_profile(selected, env)
-            # An explicit alternate owns this whole invocation, including tool
-            # continuations. Never resolve/append the category's official chain.
-            lease = MainLease([_manual_source(profile)], config.timeout_seconds, manual=True)
-        else:
-            sources, timeout = await asyncio.to_thread(resolve_chain, "main_chat")
-            managed = bool(sources and sources[0].get("selection", {}).get("managed"))
-            lease = MainLease(sources, timeout) if managed else None
+            lease = MainLease(_manual_source(profile), config.timeout_seconds,
+                              supports_vision=profile.supports_vision)
         token = _LEASE.set(lease)
         try:
             return await function(*args, **kwargs)
         finally:
-            lease = _LEASE.get()
-            if lease:
-                for adapter in lease.adapters.values():
-                    client = getattr(adapter._wrapper, "_client", None)
-                    if client:
-                        try:
-                            await client.close()
-                        except Exception:
-                            pass
+            if lease and lease.adapter:
+                client = getattr(lease.adapter._wrapper, "_client", None)
+                if client:
+                    try:
+                        await client.close()
+                    except Exception:
+                        pass
             _LEASE.reset(token)
     return scoped
 
 
 async def execute_main(scheduler, original_adapter, *, vision: bool = False, **request):
     lease = _LEASE.get()
-    if lease is None or (vision and not lease.manual):
+    # All images use the same capability selection, regardless of their source.
+    # A manual text-only profile still delegates pixels to its visual adapter.
+    if lease is None or (vision and not lease.supports_vision):
         if lease:
             lease.receipt = None
         return await original_adapter.execute(**request)
-    last = None
-    for index in range(lease.index, len(lease.sources)):
-        source = lease.sources[index]
-        from .availability import readiness
-        if not readiness(source, terminal=index == len(lease.sources)-1)['eligible']:
-            continue
-        if index != lease.index:
-            await scheduler._notify_status("routing_switch", {"attempt": index + 1, "total": len(lease.sources), "reason": "source_unavailable"})
-        lease.index = index
-        station, model = source["station"], source["model"]
-        adapter = lease.adapters.get(model["id"])
-        if adapter is None:
-            adapter = scheduler.build_main_model_adapter("openai-compatible", source["api_key"], station["base_url"], model["model"])
-            adapter._wrapper._routing_materials = True
-            adapter._wrapper._routing_profile = model["profile"]
-            adapter._wrapper._billing_provider = "deepseek" if station["id"] in {"deepseek_main", "deepseek_direct"} else "siliconflow" if station["id"] == "siliconflow" else "unknown"
-            adapter._wrapper._routing_timeout = lease.timeout
-            lease.adapters[model["id"]] = adapter
-        identity = {"task_id": lease.task_id, "node": "main_chat", "routing_source": source, "ordinal": source["ordinal"], "terminal": index == len(lease.sources)-1, "source": {
-            "station_id": station["id"], "station_name": station["name"], "source_id": model["id"], "model": model["model"]}}
-        token = _ATTEMPT.set(identity)
+    from .availability import readiness
+    source = lease.source
+    lease.receipt = None
+    available = readiness(source, terminal=True)
+    if not available['eligible']:
+        if available['reason'] == 'google_credit_limit_reached':
+            from .google_official import LIMIT_MESSAGE
+            return {"content": "", "error": LIMIT_MESSAGE, "routing_failed": True}
+        return {"content": "", "error": available["reason"], "routing_failed": True}
+    station, model = source["station"], source["model"]
+    source_timeout = model.get("attempt_timeout_seconds") or lease.timeout
+    adapter = lease.adapter
+    if adapter is None:
+        adapter = scheduler.build_main_model_adapter(station["protocol"] if station.get("protocol") == "google-vertex" else "openai-compatible",
+                                                     source["api_key"], station["base_url"], model["model"])
+        adapter._wrapper._routing_materials = True
+        adapter._wrapper._routing_profile = model["profile"]
+        adapter._wrapper._billing_provider = {
+            "google-vertex": "google_official",
+        }.get(station.get("protocol"), {
+            "deepseek_main": "deepseek", "deepseek_direct": "deepseek",
+            "siliconflow": "siliconflow", "openai_official": "openai",
+            "google_aistudio_official": "google_official",
+            "google_vertex_official": "google_official",
+        }.get(station["id"], "unknown"))
+        adapter._wrapper._routing_timeout = source_timeout
+        lease.adapter = adapter
+    identity = {"task_id": lease.task_id, "node": "main_chat", "routing_source": source, "ordinal": source["ordinal"], "terminal": True, "source": {
+        "station_id": station["id"], "station_name": station["name"], "source_id": model["id"], "model": model["model"]}}
+    token = _ATTEMPT.set(identity)
+    deadline = asyncio.timeout(source_timeout)
+    timeout_token = _ATTEMPT_TIMEOUT.set(deadline)
+    try:
         try:
-            try:
-                async with asyncio.timeout(lease.timeout):
-                    last = await adapter.execute(**request)
-            except TimeoutError:
-                from .availability import record_outcome
-                record_outcome(source, 'timeout')
-                last = {"content": "", "error": "request_timeout"}
-        finally:
-            _ATTEMPT.reset(token)
-        if last.get("refusal"):
-            lease.receipt = None
-            return last
-        if lease.manual and last.get("error"):
-            lease.receipt = None
-            return last
-        # Real tool actions are a valid answer, including action-only turns.
-        valid = bool(str(last.get("content") or "").strip() or str(last.get("natural_language") or "").strip() or last.get("tool_call") or last.get("tool_calls") or last.get("action_directives"))
-        if not last.get("error") and (valid or index == len(lease.sources)-1):
-            if not valid:
-                lease.receipt = None
-                return last
-            lease.receipt = {"station_id": station["id"], "station_name": station["name"], "model": model["model"],
-                             "model_label": model["label"], "source_id": model["id"], "ordinal": source["ordinal"]}
-            last["model_source"] = current_source()
-            return last
-        lease.receipt = None
-    # A terminal empty answer remains empty. The scheduler owns its existing
-    # placeholder policy; do not turn it into refusal or regenerate the turn.
-    return {"content": "", "error": "all_sources_unavailable", "routing_failed": True}
+            async with deadline:
+                last = await adapter.execute(**request)
+        except TimeoutError:
+            from .availability import record_outcome
+            record_outcome(source, 'timeout')
+            last = {"content": "", "error": "request_timeout"}
+    finally:
+        _ATTEMPT_TIMEOUT.reset(timeout_token)
+        _ATTEMPT.reset(token)
+    valid = any(str(last.get(key) or "").strip() for key in ("content", "natural_language")) or any(
+        last.get(key) for key in ("tool_call", "tool_calls", "action_directives"))
+    if valid and not last.get("refusal") and not last.get("error"):
+        lease.receipt = public_receipt({"station_id": station["id"], "station_name": station["name"], "model": model["model"],
+                                        "model_label": model["label"], "source_id": model["id"], "ordinal": 1})
+        last["model_source"] = current_source()
+    return last

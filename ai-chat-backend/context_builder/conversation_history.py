@@ -4,6 +4,7 @@ from datetime import datetime
 import hashlib
 import json
 import logging
+import re
 from typing import Any, Dict
 
 from message_roles import is_ui_only_role
@@ -91,7 +92,9 @@ def daily_memory_items(rows, session_id):
                 "event_type": str(msg.get("event_type") or ""),
                 "notification_projection": bool(msg.get("notification_projection")),
                 "provider_internal": bool(msg.get("_provider_internal")),
+                "_shared_card_history": msg.get('_shared_card_history'),
                 "wander_identity": msg.get('_wander_identity'),
+                "wander_tier": msg.get('_wander_tier'),
                 "voice_attachment": _va_meta,  # 人类伙伴语音元数据 {path,text,duration,tone}
             }
         )
@@ -126,14 +129,28 @@ def render_history(mems, recipe_key, excluded_event_ids=()):
         if is_ui_only_role(role):
             continue  # 未投影的 divider/notification 仍只供 UI
         ts = meta.get('timestamp', '')
+        speech_index = len(result)
+        if role == 'assistant' and meta.get('_shared_card_history'):
+            result.append({'role': 'assistant', 'name': 'mirrow_inner_record',
+                           'content': '[随消息交付的卡片记录]\n' + meta['_shared_card_history'],
+                           '_ts': ts, '_section': 'tool_history_fact',
+                           '_message_id': meta.get('message_id') or getattr(m, 'id', '')})
         if meta.get('provider_internal'):
             from .text_utils import strip_legacy_speaker_prefix
+            content_text = strip_legacy_speaker_prefix(str(getattr(m, 'content', '') or ''), role)
+            tier = meta.get('wander_tier')
+            if not tier and meta.get('event_type') == 'wander_activity':
+                tier = 'strong' if content_text.startswith('（强烈感想）') or '（强烈感想）' in content_text[:40] else 'normal'
+            mid_str = str(meta.get('message_id') or getattr(m, 'id', '') or '')
+            keep_full = (tier == 'strong' and mid_str in full_strong_ids)
             result.append({'role': 'assistant', 'name': 'mirrow_inner_record',
-                'content': strip_legacy_speaker_prefix(str(getattr(m, 'content', '') or ''), role),
+                'content': content_text,
                 '_ts': ts, '_section': 'wander_activity_event' if meta.get('event_type') == 'wander_activity' else 'tool_history_fact',
-                '_message_id': meta.get('message_id') or getattr(m, 'id', ''),
-                '_wander_identity': meta.get('wander_identity')})
+                '_message_id': mid_str,
+                '_wander_identity': meta.get('wander_identity'),
+                **({'_keep_full_wander': True} if keep_full else {})})
             continue
+        from context_builder.text_utils import strip_legacy_speaker_prefix
         if meta.get('event_type') == 'wander_activity' and role == 'system':
             from context_builder.wander_event_projection import (
                 format_wander_activity_event, format_wander_activity_for_chat,
@@ -152,10 +169,13 @@ def render_history(mems, recipe_key, excluded_event_ids=()):
                     content, meta.get('tool_calls'), message_id,
                     level='experience', timestamp=str(ts or ''), live_reading=True)
             from .provider_presentation import internal_event_message
+            from context_builder.provider_event_humanizer import clean_wander_projection_text
             fact = internal_event_message({'timestamp': ts, 'event_type': 'wander_activity'}, fact_text)
+            fact['content'] = clean_wander_projection_text(str(fact.get('content') or ''))
             result.append({**fact, '_ts': ts,
-                           '_message_id': meta.get('message_id') or getattr(m, 'id', ''),
-                           '_section': 'wander_activity_event'})
+                           '_message_id': message_id,
+                           '_section': 'wander_activity_event',
+                           **({'_keep_full_wander': True} if message_id in full_strong_ids else {})})
             continue
         content = str(getattr(m, 'content', '')) if hasattr(m, 'content') else str(m)
         # 只剥离明确识别出的旧式说话人前缀。普通正文中的
@@ -164,6 +184,8 @@ def render_history(mems, recipe_key, excluded_event_ids=()):
         content = strip_legacy_speaker_prefix(content, role)
         # 近期错误版本可能把内部说话人标签写进了助手正文；不让污染继续回灌。
         if role == "assistant":
+            import re as _re
+            content = _re.sub(r'^\s*[Kk]\s*[：:]\s*', '', content, count=1)
             content = strip_internal_history_markers(content)
             from tool_action_protocol import strip_tool_protocol_text
             content = strip_tool_protocol_text(content)
@@ -194,7 +216,7 @@ def render_history(mems, recipe_key, excluded_event_ids=()):
             label = ""
         generation_model = generation_models.get(str(meta.get('message_id') or getattr(m, 'id', '')))
         model_header = f'【生成模型：{generation_model}】\n' if role == 'assistant' and generation_model else ''
-        result.append({"role": role, "content": f"{model_header}{label}{content}", "_ts": ts,
+        result.insert(speech_index, {"role": role, "content": f"{model_header}{label}{content}", "_ts": ts,
                        "_section": "conversation_messages", "_is_wander": bool(is_wander),
                        "_message_id": meta.get("message_id") or getattr(m, "id", ""),
                        "_spoken_content": content})
@@ -204,13 +226,126 @@ def render_history(mems, recipe_key, excluded_event_ids=()):
             # One source heading; legacy markers stay in the storage
             # adapter, not as another template for AI's natural reply.
             provider_fact = fact.removeprefix('[历史行为事实] ')
-            provider_fact = '\n'.join('你' + line[2:] if line.startswith('AI') else line
+            provider_fact = '\n'.join('你' + line[1:] if line.startswith('K') else line
                                       for line in provider_fact.splitlines())
             result.append({"role": fact_role, "content": '[内在活动记录]\n' + provider_fact,
                            "_ts": ts, "_section": "tool_history_fact",
                            "_message_id": meta.get('message_id') or getattr(m, 'id', ''),
                            **({'name': 'mirrow_inner_record'} if fact_role == 'assistant' else {})})
+    if recipe_key == 'FULL_CHAT':
+        from context_builder.context_settings import get_chat_event_config
+        _, fold_hours = get_chat_event_config()
+        if fold_hours > 0:
+            result = _fold_older_wander_events(result, now=now, fold_hours=fold_hours)
+    for item in result:
+        item.pop('_keep_full_wander', None)
     return result
+
+
+def _period_bucket(ts_str: str) -> tuple[str, str]:
+    try:
+        dt = datetime.fromisoformat(str(ts_str or '').replace('Z', '+00:00'))
+        date_label = dt.strftime('%Y-%m-%d')
+        hour = dt.hour
+        if hour < 6:
+            period = '凌晨'
+        elif hour < 9:
+            period = '清晨'
+        elif hour < 12:
+            period = '上午'
+        elif hour < 14:
+            period = '中午'
+        elif hour < 18:
+            period = '下午'
+        else:
+            period = '晚间'
+        return date_label, period
+    except (TypeError, ValueError):
+        return '', '较早'
+
+
+def _wander_bullet(item: dict) -> str:
+    from context_builder.provider_event_humanizer import clean_wander_projection_text as _clean_wander_projection_text
+
+    content = str(item.get('content') or '').strip()
+    lines = [ln.strip() for ln in content.splitlines() if ln.strip()]
+    if lines and lines[0].startswith('[') and '内在活动记录' in lines[0]:
+        lines = lines[1:]
+    if not lines:
+        return ''
+    first = lines[0]
+    for prefix in ('你当时的漫想：', '你当时的虚构游戏漫想：', 'AI 的漫想事件：', 'AI 的虚构游戏漫想事件：'):
+        if first.startswith(prefix):
+            first = first[len(prefix):].strip()
+            break
+    first = _clean_wander_projection_text(first)
+    rest = _clean_wander_projection_text(lines[1]) if len(lines) > 1 else ''
+    if rest:
+        first_norm = re.sub(r'\s+', '', first)
+        rest_norm = re.sub(r'\s+', '', rest)
+        if len(first_norm) >= 10 and rest_norm.startswith(first_norm[:10]):
+            summary = rest[:90].rstrip() + ('…' if len(rest) > 90 else '')
+        else:
+            if len(rest) > 70:
+                rest = rest[:70].rstrip() + '…'
+            summary = f"{first} {rest}"
+    else:
+        summary = first
+    ts_str = str(item.get('_ts') or '')
+    hhmm = ts_str[11:16] if len(ts_str) >= 16 and ts_str[10] in ('T', ' ') else ''
+    return f"- {hhmm + ' ' if hhmm else ''}{summary}"
+
+
+def _fold_older_wander_events(items: list[dict], *, now: datetime, fold_hours: int) -> list[dict]:
+    """Fold older normal/weak wander cards per period between chat turns."""
+    from context_builder.wander_event_projection import seconds_since
+    cutoff_seconds = fold_hours * 3600
+
+    # Identify foldable indices and group them into (span_id, date_label, period) buckets.
+    span_id = 0
+    buckets: dict[tuple[int, str, str], list[int]] = {}
+    for idx, item in enumerate(items):
+        role = item.get('role')
+        is_chat = role == 'user' or (role == 'assistant' and item.get('name') != 'mirrow_inner_record')
+        if is_chat:
+            span_id += 1
+            continue
+        if item.get('_section') != 'wander_activity_event' or item.get('_keep_full_wander'):
+            continue
+        age = seconds_since(str(item.get('_ts') or ''), now)
+        if age is None or age <= cutoff_seconds:
+            continue
+        date_label, period = _period_bucket(str(item.get('_ts') or ''))
+        buckets.setdefault((span_id, date_label, period), []).append(idx)
+
+    replace_at: dict[int, dict] = {}
+    skip_indices: set[int] = set()
+    for (_sid, date_label, period), indices in buckets.items():
+        if len(indices) < 2:
+            continue
+        bullets = [b for b in (_wander_bullet(items[i]) for i in indices) if b]
+        if len(bullets) < 2:
+            continue
+        last_item = items[indices[-1]]
+        heading_prefix = f"{date_label} " if date_label else ""
+        header = f"[{heading_prefix}{period}较早漫想简记（共 {len(bullets)} 项）]"
+        folded = {
+            'role': 'assistant',
+            'name': 'mirrow_inner_record',
+            'content': header + '\n' + '\n'.join(bullets),
+            '_ts': last_item.get('_ts', ''),
+            '_section': 'wander_activity_event',
+            '_message_id': last_item.get('_message_id', ''),
+            '_wander_identity': last_item.get('_wander_identity'),
+        }
+        last_idx = indices[-1]
+        for i in indices[:-1]:
+            skip_indices.add(i)
+        replace_at[last_idx] = folded
+
+    if not skip_indices:
+        return items
+    return [replace_at.get(i, item) for i, item in enumerate(items) if i not in skip_indices]
 
 
 def fallback_history(rows, session_id):

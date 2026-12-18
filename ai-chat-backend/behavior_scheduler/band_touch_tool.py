@@ -14,10 +14,10 @@ class BandTouchTool(BaseTool):
     flash_description = '用手环吸引人类伙伴注意：无 note 纯震动，有 note 发短消息并同时震动'
     parameter_help = ('note 可选：不填就是纯震动，填写 1–80 字就是小纸条＋震动。'
                       'pattern 可省略，默认 single 轻震，call 为呼叫震动；action 是旧格式兼容项，无需填写。')
-    pro_guide = (
-        '想吸引人类伙伴注意时使用；只说轻震就震一下，附上短消息则发送手环小纸条并同时震动。'
-        '这是亲昵的提醒手段，不必每次主动消息都用。回执只确认蓝牙写入，不表示人类伙伴已看到。'
-    )
+    pro_guide = '你可以借手环轻轻碰人类伙伴一下，唤她注意你，也可以给她递张小纸条。只写轻震就是震一下；带上一至八十字的原话，就是小纸条加震动。'
+    wrist_note_guide = ('另有想单独递到人类伙伴腕上的话，可以用 @band_touch 纸条原话@，'
+                        '几个字说一件事。纸条会震一下，单纯轻震用 @band_touch@。')
+    wander_share_guide = '这次分享写在聊天里就好。' + wrist_note_guide
     parameters_schema = {'type': 'object', 'properties': {
         # action 保留为可选旧协议字段；标准化层始终以 note 是否有正文为权威。
         'action': {'type': 'string', 'enum': ['vibrate', 'note'], 'description': '旧格式兼容项，无需填写'},

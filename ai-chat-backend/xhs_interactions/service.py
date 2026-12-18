@@ -13,7 +13,7 @@ def mention_reply_allowed(incoming, target):
     if incoming.get('kind') != 'mention':
         return True
     from .native import config
-    owner_id = config().get('owner_account_id')
+    owner_id = config().get('human_account_id')
     return bool(owner_id and target.get('actor_identity_basis') == 'native_profile_account_id'
                 and target.get('actor_account_id') == owner_id)
 
@@ -108,9 +108,13 @@ async def request(*, session_id, source_key='', action, interaction_id='', text=
                   reply_id='', scope='new', node_id='', store=None, adapter=None):
     if not session_id:
         raise ValueError('session_id_required')
-    if action not in {'scan', 'read', 'reply', 'preview', 'status', 'reconcile', 'comment', 'preview_comment', 'leave'}:
+    if action not in {'scan', 'read', 'share', 'reply', 'preview', 'status', 'reconcile', 'comment', 'preview_comment', 'leave'}:
         raise ValueError('invalid_interaction_action')
     store = store or InteractionStore()
+    if action == 'share':
+        from xhs_actions.forward import forward_interaction
+        await forward_interaction(session_id, interaction_id, store)
+        return {'status':'forward_verified','interaction_id':interaction_id}
     post_action = action in {'comment','preview_comment'}
     if action in {'comment','preview_comment'}:
         from .post_comments import bind_post
@@ -177,12 +181,12 @@ async def request(*, session_id, source_key='', action, interaction_id='', text=
                 raise InteractionBlocked('reply_target_changed')
             if not mention_reply_allowed(incoming['incoming'], target):
                 raise InteractionBlocked('mention_reply_owner_only')
-            if (prepared.get('account') != item['account'] or prepared.get('text_verified') is not True
+            if (prepared.get('account') != item['account'] or prepared.get('send_ready') is not True
                     or prepared.get('text_sha256') != hashlib.sha256(item['text'].encode()).hexdigest()
                     or prepared.get('existing_reply') is not False):
                 raise InteractionBlocked('reply_preview_unverified')
             item = store.transition(item['id'], session_id, {'preparing'}, 'previewed',
-                                    receipt={'target_verified': True, 'text_verified': True})
+                                    receipt={'target_verified': True, 'send_ready': True})
             if action == 'preview':
                 await adapter.leave_reply_preview(item)
             else:
@@ -212,13 +216,14 @@ def experience(value):
         meaning = {'published': '回复已在平台核验', 'previewed': '只完成回复预览',
                    'submitting': '回复提交结果未知', 'submitted_unverified': '已尝试回复，平台结果未核验',
                    'blocked': '回复准备受阻', 'preparing': '回复准备尚未确认', 'draft': '回复草稿'}
+        from .post_identity import display_title
         target = reply.get('target', {})
         return ('小红书互动记录：' + meaning.get(state, '回复状态未知')
                 + '\n回复任务：' + str(reply.get('id', ''))
-                + '\n原帖：' + str(target.get('note_title', ''))
+                + '\n原帖：' + display_title(target, fallback='')
                 + '\n原评论作者：' + str(target.get('actor_name', ''))
                 + '\n原评论：' + str(target.get('comment_text', ''))
-                + '\nAI 写的回复：' + str(reply.get('text', '')))
+                + '\nK写的回复：' + str(reply.get('text', '')))
     item = value.get('interaction')
     if isinstance(item, dict) and item.get('target'):
         import json

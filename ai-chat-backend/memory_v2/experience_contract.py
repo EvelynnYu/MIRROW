@@ -122,10 +122,15 @@ def snapshot(activity, nodes):
                 materials.append({"kind": "material", "description": description,
                                   "execution_status": node.get("execution_status")})
     for node in nodes:
-        comment=(node.get('side_effect_refs') or {}).get('xhs_comment_result')
+        comment = (node.get('side_effect_refs') or {}).get('xhs_comment_result')
         if isinstance(comment, Mapping):
             from xhs_interactions.context import material
             materials.append(material(comment.get('context') or comment))
+        from xhs_actions.node_actions import action_facts
+        actions = action_facts(node)
+        if actions:
+            title = _redact_tool_fact((node.get('source_payload') or {}).get('title') or '当篇帖子')
+            materials.append({'kind': 'material', 'description': '《' + title + '》：' + '、'.join(actions)})
     if game:
         materials.append(game)
     from wander_manager.xhs_request import activity_progress

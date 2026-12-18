@@ -201,7 +201,6 @@ class SystemStatus(BaseModel):
     keyword_pool_stats: Dict[str, Any] = {}
     token_stats: Dict[str, Any] = {}
     context_snapshot: Dict[str, Any] = {}
-    group_chat_contexts: Dict[str, Any] = {}
     recipe_call_log: Dict[str, Any] = {}
     recipe_call_log_observation: Dict[str, Any] = {}
     keyword_pools: Dict[str, Any] = {}

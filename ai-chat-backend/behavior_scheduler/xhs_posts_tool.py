@@ -1,4 +1,4 @@
-"""AI's local post shelf actions over verified Wander read nodes only."""
+"""K's local post shelf actions over verified Wander read nodes only."""
 from __future__ import annotations
 
 from uuid import uuid4
@@ -8,11 +8,7 @@ from .base_tool import BaseTool, ToolResult, ToolStatus
 
 class XhsPostsTool(BaseTool):
     name = "xhs_posts"
-    description = "查看 AI 实际读过的小红书帖子；在 MIRROW 本地留帖、移出、分享或邀请人类伙伴手动评论。不会点赞、平台收藏或自动评论。"
-    flash_description = "AI 的小红书本地留帖：查实际读过的帖子、留下或移出、分享已读帖子卡片、邀请人类伙伴手动评论"
-    pro_guide = ("查最近真实读过的帖子或 AI 本地留帖；凭返回的帖子标识与理由保存、移出本地留帖，平台不变。"
-                 "分享已读帖子可寄卡片；邀请人类伙伴评论时附评论草稿，供她复制后亲自评论。"
-                 "没有可靠原帖链接时卡片明确不可直达，邀请会失败。")
+    description = "查看已读记录、搜索账号收藏、收藏或取消收藏已读原帖、转发私信或生成评论邀请。"
     ui_only_actions = frozenset({"share", "invite"})
     parameters_schema = {
         "type": "object", "properties": {
@@ -41,26 +37,32 @@ class XhsPostsTool(BaseTool):
                 content = "\n".join(f"node_id={item.id.removeprefix('xhs-node:')} · {item.title} · {item.happened_at[:16]}" for item in items)
                 return ToolResult(ToolStatus.SUCCESS, content or "没有匹配的真实读帖记录")
             if action == "list":
-                items = store.list_posts(query=query, limit=30)
-                content = "\n".join(f"node_id={item['node_id']} · {item['title'] or '无标题'} · 理由：{item['last_reason'] or '未记录'} · 链接：{'有分享链接' if item['source_url'] else '无可靠直达链接'} · 人类伙伴自述评论：{item['comment_self_reports']} 次（非平台核验）" for item in items)
-                return ToolResult(ToolStatus.SUCCESS, content or "AI 的 MIRROW 留帖中没有匹配项")
+                from xhs_actions.favorites import search_favorites
+                items = await search_favorites(query)
+                content = "在小红书账号收藏里看到" + "、".join(f"《{i['title']}》（{i['author']}）" for i in items)
+                return ToolResult(ToolStatus.SUCCESS, content if items else "当前收藏页没有可核实的匹配笔记。")
             if action in {"save", "unsave"}:
-                result = store.save_from_node(
-                    node_id, reason=reason, actor="k_tool", save=action == "save",
-                    idempotency_key=f"k-tool:{kwargs.get('_message_id') or uuid4().hex}:{action}:{node_id}",
-                )
-                verb = "已留在 MIRROW" if action == "save" else "已从 MIRROW 留帖移出"
-                return ToolResult(ToolStatus.SUCCESS, f"{verb}；小红书平台未作任何操作。",
-                                  extra_data={"xhs_post_action": {"action_id": result["action_id"], "post_key": result["post_key"], "changed": bool(result["changed"])}})
-            if action in {"share", "invite"}:
+                from .execution_context import get_request_identity
+                from xhs_actions.favorites import set_favorite
+                sid, message, turn = get_request_identity()
+                result = await set_favorite(sid, node_id, action == "save", path=store.db_path,
+                                            request_id=kwargs.get('_message_id') or message or turn)
+                return ToolResult(ToolStatus.SUCCESS, result['fact'])
+            if action == "share":
+                from .execution_context import get_request_identity
+                from xhs_actions.forward import forward
+                session, _, _ = get_request_identity()
+                receipt = await forward(session, node_id, path=store.db_path)
+                return ToolResult(ToolStatus.SUCCESS, receipt, delivery="ui_only")
+            if action == "invite":
                 # The action ledger is not advanced here: a share only exists
                 # after the owning assistant message/tool attachment persists.
-                if action == "invite" and not comment_draft.strip():
+                if not comment_draft.strip():
                     return ToolResult(ToolStatus.ERROR, "", error="评论邀请需要 AI 写的评论草稿")
                 from xhs_posts.cards import k_card_from_node
                 card = k_card_from_node(store, node_id, note=reason,
-                                        comment_draft=comment_draft if action == "invite" else "")
-                content = "帖子卡片已挂载；仅有当前节点可见内容" + ("，等待人类伙伴自己决定是否评论" if action == "invite" else "")
+                                        comment_draft=comment_draft)
+                content = "已附上评论邀请，人类伙伴可以自己决定是否发表。"
                 return ToolResult(ToolStatus.SUCCESS, content, extra_data={"xhs_post_card": card}, delivery="ui_only")
             return ToolResult(ToolStatus.ERROR, "", error="不支持的小红书留帖动作")
         except ValueError as exc:

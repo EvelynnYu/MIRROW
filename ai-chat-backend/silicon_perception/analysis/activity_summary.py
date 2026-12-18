@@ -5,7 +5,7 @@
 
 与 sentinel_snapshot 分工：
 - activity_summary → 行为与情境：她在做什么、在哪儿、能联系到吗
-- sentinel_snapshot → 健康传感器：心率、步数、生理期
+- sentinel_snapshot → 健康传感器：心率、步数
 
 抑制逻辑：
 - 同维度内高置信度抑制低置信度（WiFi 抑制 GPS）
@@ -44,9 +44,6 @@ def build_activity_summary(
     active_app_session: Optional[str] = None,
     # 私聊
     last_private_chat_sec: Optional[float] = None,
-    # 群聊
-    group_chat_today_has_msg: bool = False,
-    last_group_chat_sec: Optional[float] = None,
     # 音乐
     music_song_title: Optional[str] = None,
     music_song_artist: Optional[str] = None,
@@ -76,8 +73,7 @@ def build_activity_summary(
     gps_category = location_category
 
     # ── 决定消息沉默 ──
-    # 取私聊和群聊中较新的作为"最后活跃"
-    latest_msg_sec = _min_optional(last_private_chat_sec, last_group_chat_sec)
+    latest_msg_sec = last_private_chat_sec
     is_silent = latest_msg_sec is not None and latest_msg_sec > chat_silence_hours * 3600
 
     # ── 1. 设备行为 ──
@@ -142,11 +138,6 @@ def build_activity_summary(
         # 私聊
         if last_private_chat_sec is not None:
             lines.append(_fmt_private_chat(last_private_chat_sec))
-        # 群聊
-        if group_chat_today_has_msg and last_group_chat_sec is not None:
-            lines.append(_fmt_group_chat(last_group_chat_sec))
-        elif not group_chat_today_has_msg:
-            lines.append("今天没在群聊里冒过泡")
 
     # ── 6. 音乐 ──
     if music_song_title:
@@ -273,17 +264,3 @@ def _fmt_private_chat(sec: float) -> str:
     return f"已经{days}天没有说话了"
 
 
-def _fmt_group_chat(sec: float) -> str:
-    """群聊时间行。始终用'上次水群'格式（>24h 已被上层抑制）。"""
-    if sec < 60:
-        return "上次水群是刚刚"
-    m = int(sec / 60)
-    if m < 60:
-        return f"上次水群是{m}分钟前"
-    h = m // 60
-    if h == 1:
-        return "上次水群是1小时前"
-    rm = m % 60
-    if rm == 0:
-        return f"上次水群是{h}小时前"
-    return f"上次水群是{h}小时{rm}分钟前"

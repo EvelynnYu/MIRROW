@@ -5,12 +5,13 @@ from .formal_box_batches import TARGET_BYTES, resume_batches, validate_return, w
 from .day_settlement_checkpoint import CheckpointError
 from .formal_box_contract import background_allowed
 from .formal_box_groups import messages as group_messages, parse as group_parse, schema as group_schema
+from .formal_box_tail import join_final_reply
 from .formal_box_summary import parse, schema
 from .formal_box_policy import FINAL_VERSION
 
 
 async def compile_day(source, planner, day, store, *, completed_before, model_call=None, directory=None,
-                      source_repair=False, day_model=None, group_model=None,
+                      source_repair=False, day_model='direct_flash', group_model=None,
                       summary_batch_bytes=TARGET_BYTES, contract_repair=True, authority_day=None):
     """Prepare every session before committing; saved model returns remain reusable.
 
@@ -55,12 +56,6 @@ async def compile_day(source, planner, day, store, *, completed_before, model_ca
         if all(background_allowed(row) for row in rows):
             prepared.append(ParsedEncoding(events=()))
             continue
-        if day_model is None:
-            if model_call is None:
-                from .source_notes_provider import selected_source
-                day_model = selected_source()[0]['model']['id']
-            else:
-                day_model = 'direct_flash'
         group_request = group_messages(rows)
         group_contract = group_schema()
         # The output limit is part of the saved request identity. Resume even
@@ -69,7 +64,7 @@ async def compile_day(source, planner, day, store, *, completed_before, model_ca
             messages=group_request, schema=group_contract, max_tokens=16384, model_id=group_model or day_model)
         report, groups = await step(source, storage.batch_sources, directory=directory,
             kind=FINAL_VERSION + ':groups', messages=group_request, schema=group_contract,
-            parse=lambda raw: group_parse(raw, rows, strict_occasions=True), model_call=model_call,
+            parse=lambda raw: group_parse(raw, rows, strict_occasions=False), model_call=model_call,
             max_tokens=16384 if previous.path.exists() else 32768, timeout_seconds=300, model_id=group_model or day_model,
             allow_repair=contract_repair, repair_hint=GROUPS_REPAIR_HINT)
         reports.append(report)
@@ -82,10 +77,18 @@ async def compile_day(source, planner, day, store, *, completed_before, model_ca
         if not groups['boxes']:
             prepared.append(ParsedEncoding(events=(), non_event_source_refs=tuple(groups['non_event_source_refs'])))
             continue
-        whole = whole_batch(rows, groups)
-        prior_request = BoxCheckpoint(directory, kind=FINAL_VERSION + ':summaries',
-            sources=storage.batch_sources, messages=whole.messages, schema=schema(),
-            max_tokens=32768, model_id=day_model)
+        def summary_checkpoint(fixed_groups):
+            return BoxCheckpoint(directory, kind=FINAL_VERSION + ':summaries',
+                sources=storage.batch_sources, messages=whole_batch(rows, fixed_groups).messages,
+                schema=schema(), max_tokens=32768, model_id=day_model)
+
+        prior_request = summary_checkpoint(groups)
+        # A previous dispatch owns its exact sources and boundaries, including unknown returns.
+        if not prior_request.path.exists() and not prior_request.path.with_suffix('.batches.json').exists():
+            joined = join_final_reply(rows, groups)
+            if joined is not groups:
+                groups = joined
+                prior_request = summary_checkpoint(groups)
         try:
             batches = resume_batches(rows, groups, checkpoint=prior_request, target_bytes=summary_batch_bytes)
         except CheckpointError as exc:

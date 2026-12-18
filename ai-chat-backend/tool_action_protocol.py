@@ -4,7 +4,7 @@ AI emits closed action blocks at the end of a response::
 
     @eyes 看看人类伙伴现在在做什么@
 
-Blocks may span lines; a multiline block ends with a standalone ``@``.
+Blocks may span lines; the closing ``@`` may stand alone or end the last line.
 
 The parser only recognizes registered tool names (including a unique prefix of
 at least three characters).  A missing closing ``@`` is accepted solely for
@@ -20,20 +20,25 @@ import re
 from typing import Iterable, Sequence
 
 
+ACTION_FORMAT = "每个动作用 @工具名 完整自然语言动作@ 写成一个闭合块。纯文字回复把动作依次放在正文末尾，具体目标有标识时按原样带上。"
+
+_CLOSE_DELIM = r"[@＠](?:[!！]?[\]】\)）])?"
+_MULTILINE_CLOSE_RE = re.compile(_CLOSE_DELIM + r"$")
+_STANDALONE_CLOSE_RE = re.compile(r"^" + _CLOSE_DELIM + r"$")
 _CLOSED_ACTION_RE = re.compile(
-    r"^\s*[@＠]\s*([A-Za-z][A-Za-z0-9_-]*)\s*(.*?)\s*[@＠]\s*$"
+    r"^\s*[@＠]\s*([A-Za-z][A-Za-z0-9_-]*)\s*(.*?)\s*" + _CLOSE_DELIM + r"\s*$"
 )
 _OPEN_ACTION_RE = re.compile(
     r"^\s*[@＠]\s*([A-Za-z][A-Za-z0-9_-]*)(?:\s+(.*?))?\s*$"
 )
 _CLOSE_ONLY_ACTION_RE = re.compile(
-    r"^\s*([A-Za-z][A-Za-z0-9_-]*)(?:\s+(.*?))?\s*[@＠]\s*$"
+    r"^\s*([A-Za-z][A-Za-z0-9_-]*)(?:\s+(.*?))?\s*" + _CLOSE_DELIM + r"\s*$"
 )
 _EARLY_CLOSE_ACTION_RE = re.compile(
     r"^\s*[@＠]\s*([A-Za-z][A-Za-z0-9_-]*)\s*[@＠]\s+(.+?)\s*$"
 )
 _TRAILING_CLOSED_ACTION_RE = re.compile(
-    r"[@＠]\s*([A-Za-z][A-Za-z0-9_-]*)\s*([^@＠\r\n]*?)\s*[@＠]\s*$"
+    r"[@＠]\s*([A-Za-z][A-Za-z0-9_-]*)\s*([^@＠\r\n]*?)\s*" + _CLOSE_DELIM + r"\s*$"
 )
 _LEGACY_LINE_RE = re.compile(
     r"^\s*(?:NATURAL[_\s]LANGUAGE\s*[:：]\s*)?"
@@ -41,6 +46,7 @@ _LEGACY_LINE_RE = re.compile(
     re.IGNORECASE,
 )
 _RESULTS_USED_LINE_RE = re.compile(r"^\s*RESULTS_USED\s*[:：]\s*\[[^\n]*\]\s*$", re.IGNORECASE)
+LEGACY_TOOL_CALL_HEADER_RE = re.compile(r"^ {0,3}TOOL_CALL[ \t]*(?:[:：](.*)|$)", re.IGNORECASE)
 
 
 @dataclass(frozen=True)
@@ -73,6 +79,38 @@ def resolve_tool_name(name: str, known_tool_names: Iterable[str]) -> str | None:
     return None
 
 
+
+def _multiline_action_span(content, lines, offsets, closing, known):
+    """Recognize a closed block without requiring a newline before its close."""
+    last = lines[closing].rstrip("\r\n").rstrip()
+    close_match = _MULTILINE_CLOSE_RE.search(last)
+    if (not close_match or _CLOSED_ACTION_RE.match(last)
+            or _EARLY_CLOSE_ACTION_RE.match(last)):
+        return None
+    for index in range(closing - 1, -1, -1):
+        line = lines[index].rstrip("\r\n")
+        if (bool(_STANDALONE_CLOSE_RE.fullmatch(line.strip())) or _CLOSED_ACTION_RE.match(line)
+                or _EARLY_CLOSE_ACTION_RE.match(line)):
+            break
+        opening = _OPEN_ACTION_RE.match(line)
+        if opening:
+            name = opening.group(1)
+            resolved = name if known is None else resolve_tool_name(name, known)
+            if not resolved:
+                return None
+            start = (offsets[index] + opening.start(2) if opening.group(2) is not None
+                     else offsets[index] + len(lines[index]))
+            end = offsets[closing] + close_match.start()
+            return index, _ActionSpan(
+                ToolActionDirective(resolved, content[start:end].strip(), True),
+                offsets[index], offsets[closing] + len(lines[closing]),
+            )
+        # Do not join a malformed block to a previous block's closing line.
+        if _MULTILINE_CLOSE_RE.search(line.rstrip()):
+            break
+    return None
+
+
 def _parse_action_spans(
     content: str, known_tool_names: Iterable[str] | None,
 ) -> list[_ActionSpan]:
@@ -81,16 +119,10 @@ def _parse_action_spans(
     Only cleanup may omit a registry: syntactically closed standalone blocks
     can then be removed from persisted text without authorizing execution.
     """
-    lines = content.splitlines(keepends=True)
+    lines, offsets, multiline_blocks, literal_lines = _action_layout(content)
     if not lines:
         return []
     known = tuple(known_tool_names) if known_tool_names is not None else None
-    offsets = []
-    offset = 0
-    for line in lines:
-        offsets.append(offset)
-        offset += len(line)
-
     def resolve(name: str) -> str | None:
         return name if known is None else resolve_tool_name(name, known)
 
@@ -108,38 +140,20 @@ def _parse_action_spans(
         if _RESULTS_USED_LINE_RE.fullmatch(line):
             index -= 1
             continue
-        if line.strip() in {"@", "＠"}:
-            closing = index
-            index -= 1
-            while index >= 0:
-                opening_line = lines[index].rstrip("\r\n")
-                # A previous closed action is a different block, not part of
-                # the body of a later malformed block.
-                if (opening_line.strip() in {"@", "＠"}
-                        or _CLOSED_ACTION_RE.match(opening_line)
-                        or _EARLY_CLOSE_ACTION_RE.match(opening_line)):
-                    break
-                opening = _OPEN_ACTION_RE.match(opening_line)
-                if opening:
-                    resolved = resolve(opening.group(1))
-                    if resolved:
-                        body_start = (offsets[index] + opening.start(2)
-                                      if opening.group(2) is not None
-                                      else offsets[index] + len(lines[index]))
-                        instruction = content[body_start:offsets[closing]].strip()
-                        found.append(_ActionSpan(
-                            ToolActionDirective(resolved, instruction, True),
-                            offsets[index], offsets[closing] + len(lines[closing]),
-                        ))
-                        index -= 1
-                        break
-                    return list(reversed(found))
-                index -= 1
-            else:
+        multiline = multiline_blocks.get(index)
+        if multiline:
+            opening_index, span = multiline
+            resolved = resolve(span.directive.tool)
+            if not resolved:
                 break
-            # A successfully parsed block has already moved before its opener.
-            if found and found[-1].end == offsets[closing] + len(lines[closing]):
-                continue
+            span = _ActionSpan(ToolActionDirective(resolved, span.directive.instruction, True),
+                               span.start, span.end)
+            found.append(span)
+            index = opening_index - 1
+            continue
+        if index in literal_lines:
+            break
+        if _STANDALONE_CLOSE_RE.fullmatch(line.strip()):
             break
 
         # Retain the established "@eyes@ 看看现在" compatibility.
@@ -187,6 +201,67 @@ def extract_tool_actions(
     return [span.directive for span in _parse_action_spans(str(content or ""), known_tool_names)]
 
 
+def read_action_blocks(blocks, tools):
+    """Read the same action syntax from dedicated JSON string slots, in order."""
+    names = [name for name, tool in tools.items() if getattr(tool, 'visible_to_pro', True)]
+    actions = []
+    for block in blocks:
+        if not isinstance(block, str):
+            raise ValueError("工具动作需要写成一个闭合块")
+        spans = _parse_action_spans(block.strip(), names)
+        if len(spans) != 1 or spans[0].start != 0 or spans[0].end != len(block.strip()):
+            raise ValueError("工具动作与本次可用工具不匹配")
+        item = spans[0].directive
+        actions.append({"tool": item.tool, "instruction": item.instruction})
+    return actions
+
+
+def _action_layout(content: str):
+    """Locate closed blocks while keeping Markdown examples non-executable.
+
+    A real outside opener owns its complete payload, so code/quotes *inside*
+    an action do not change the interpretation of later action openers.
+    """
+    lines = content.splitlines(keepends=True)
+    offsets, offset = [], 0
+    for line in lines:
+        offsets.append(offset)
+        offset += len(line)
+    candidates = {}
+    for index in range(len(lines)):
+        multiline = _multiline_action_span(content, lines, offsets, index, None)
+        if multiline:
+            candidates[index] = multiline
+    openings = {opening: closing for closing, (opening, _) in candidates.items()}
+    literal_lines, fence_char, fence_length = set(), '', 0
+    index = 0
+    while index < len(lines):
+        line = lines[index].rstrip('\r\n')
+        fence = re.match(r'^ {0,3}(`{3,}|~{3,})(.*)$', line)
+        if fence_char:
+            literal_lines.add(index)
+            if (fence and fence[1][0] == fence_char and len(fence[1]) >= fence_length
+                    and not fence[2].strip()):
+                fence_char = ''
+        elif line.startswith(('    ', '\t')) or line.lstrip(' ').startswith('>'):
+            literal_lines.add(index)
+        elif fence:
+            literal_lines.add(index)
+            fence_char, fence_length = fence[1][0], len(fence[1])
+        elif index in openings:
+            index = openings[index] + 1
+            continue
+        index += 1
+    blocks = {closing: value for closing, value in candidates.items()
+              if value[0] not in literal_lines}
+    return lines, offsets, blocks, literal_lines
+
+
+def closed_tool_action_ranges(content: str) -> list[tuple[int, int]]:
+    """Source ranges of explicit multiline blocks; this never authorizes tools."""
+    return [(span.start, span.end) for _, span in _action_layout(content)[2].values()]
+
+
 def strip_tool_protocol_text(
     content: object,
     known_tool_names: Sequence[str] | None = None,
@@ -204,6 +279,10 @@ def strip_tool_protocol_text(
     known = tuple(known_tool_names or ())
     for span in reversed(_parse_action_spans(text, known or None)):
         text = text[:span.start] + text[span.end:]
+    # Display cleanup also removes explicit closed blocks followed by prose.
+    # Execution remains restricted to the registered trailing action batch.
+    for start, end in reversed(closed_tool_action_ranges(text)):
+        text = text[:start] + text[end:]
     lines = text.splitlines(keepends=True)
     cleaned: list[str] = []
     legacy_json_depth: int | None = None
@@ -217,8 +296,8 @@ def strip_tool_protocol_text(
                 if legacy_json_depth <= 0 and "}" in line:
                     legacy_json_depth = None
                 continue
-        if re.match(r"^\s*TOOL_CALL\s*[:：]", line, flags=re.IGNORECASE):
-            after = re.split(r"TOOL_CALL\s*[:：]", line, maxsplit=1, flags=re.IGNORECASE)[-1]
+        if header := LEGACY_TOOL_CALL_HEADER_RE.match(line.rstrip('\r\n')):
+            after = header[1] or ''
             depth = after.count("{") - after.count("}")
             legacy_json_depth = depth if (not after.strip() or depth > 0) else None
             continue
@@ -241,8 +320,11 @@ def strip_tool_protocol_text(
 
 
 __all__ = [
+    "ACTION_FORMAT",
     "ToolActionDirective",
+    "closed_tool_action_ranges",
     "extract_tool_actions",
+    "read_action_blocks",
     "resolve_tool_name",
     "strip_tool_protocol_text",
 ]

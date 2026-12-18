@@ -19,10 +19,14 @@ from datetime import datetime
 from typing import Any, Callable, Coroutine, Dict, List, Optional
 
 from .models import ScheduledTask
+from .task_kind import is_checkup_task as _is_checkup_task
 from shared_state import get_latest_persona_prompt as _get_latest_persona_prompt
 from visual_dialogue import generate_visual_dialogue, tool_visual_images, apply_visual_receipts, fail_visual_receipts
 from behavior_scheduler.tool_standardizer import ToolCallStandardizer
-from tool_action_protocol import extract_tool_actions
+from behavior_scheduler.tool_feedback import tool_feedback_messages
+from tool_action_protocol import extract_tool_actions, read_action_blocks
+from behavior_scheduler.action_compiler import compile_action_batch
+from behavior_scheduler.vision_envelope import visual_receipt_message
 from behavior_scheduler.sensory_execution import execute_tool_with_receipt as _execute_one_tool_with_receipt
 
 
@@ -38,18 +42,18 @@ logger = logging.getLogger(__name__)
 HARD_MAX_ROUNDS = 2
 
 
-def _is_checkup_task(task: ScheduledTask) -> bool:
-    """Keep a scheduled checkup distinct from ordinary delayed automation."""
-    material = " ".join((task.title or "", task.execution_prompt or "", task.description or "", task.tool_name or "")).lower()
-    return any(word in material for word in ("查岗", "检查状态", "看看人类伙伴", "睡了没", "在干嘛", "checkup"))
-
-
 def _checkup_result(
     message: str, task: ScheduledTask, items: list[dict], thinking: str = "",
     model_source: dict | None = None,
 ) -> str | dict[str, Any]:
+    schedule_calls = [item for item in items if item.get('tool') == 'manage_scheduled_task']
     if not _is_checkup_task(task):
-        return {"message": message, "thinking": thinking, "model_source": model_source} if thinking or model_source else message
+        return {"message": message, "thinking": thinking, "model_source": model_source,
+                'tool_calls': schedule_calls} if thinking or model_source or schedule_calls else message
+    items = [item for item in items if item.get('tool') != 'manage_scheduled_task']
+    if schedule_calls and not items:
+        return {'message': message, 'thinking': thinking, 'model_source': model_source,
+                'tool_calls': schedule_calls}
     items = _project_visual_items(items)
     ok = sum(1 for item in items if item.get("status") == "success")
     failed = sum(1 for item in items if item.get("status") in {"partial", "failure", "skipped"})
@@ -64,6 +68,7 @@ def _checkup_result(
         "message": message,
         "thinking": thinking,
         "model_source": model_source,
+        'tool_calls': schedule_calls,
         "checkup": {
             "intent": "general",
             "origin": "scheduled",
@@ -141,13 +146,12 @@ async def execute_with_tools(
     # ── 上下文：走 SELF_TASK recipe（身份/任务信息/工具描述/时间）──
     system_ctx = ""
     context_messages: List[Dict[str, Any]] = []
-    task_info = f"标题:{task.title}\n计划:{task.execution_prompt or task.description or ''}"
-    if task.reason:
-        task_info += f"\n原因:{task.reason}"
+    from .task_context import task_context
+    task_info = task_context(task)
     try:
         from context_builder import ContextBuilder
         result = await ContextBuilder.build("SELF_TASK",
-            persona=_latest_persona_prompt or "",
+            persona=_latest_persona_prompt() or "",
             task_info=task_info,
             tools_desc=tool_desc,
             session_id=session_id,
@@ -162,25 +166,26 @@ async def execute_with_tools(
         persona = _latest_persona_prompt()
         system_ctx = f"{persona}\n\n任务:{task_info}\n\n可用工具:\n{tool_desc}"
         context_messages = [{"role": "system", "content": system_ctx}]
+        from .schedule_context import current_schedule_context
+        context_messages.append({'role': 'system', 'content': current_schedule_context()})
 
     # ── 自调度任务指令（user 层，不放在 system context 里）──
     from datetime import datetime
     task_instruction = (
-        f"你是AI。你之前给自己安排了一个自动任务，现在时间到了。\n"
+        ("你是AI。现在执行刚刚选择的立即查岗。\n" if task.trigger_type == 'immediate'
+         else "你是AI。你之前给自己安排了一个自动任务，现在时间到了。\n") +
         f"当前时间：{datetime.now().strftime('%Y-%m-%d %H:%M')}\n\n"
-        f"【工具调用格式】\n"
-        f"在回复末尾单独一行写 @工具名 想做的动作@，例如 @eyes 看看人类伙伴周围@。\n\n"
-        f"【规则】\n"
-        f"1. 需要实时工具时，直接提交工具动作；动作前的预告不是工具调用\n"
-        f"2. 工具结果返回后，基于真实结果自然回复人类伙伴\n"
-        f"3. 不要编造结果\n"
-        f"4. 最多调用 {max_rounds} 轮工具\n"
-        f"5. 最终结合完整对话与真实结果，自然回复人类伙伴；逐来源详情由工具记录展示"
+        f"【执行协议】\n"
+        f"- 每个实时动作写作 @工具名 想做的动作@。纯文字回复把动作依次写在正文末尾。\n"
+        f"- 最多执行 {max_rounds} 轮工具；拿到真实回执后，结合完整对话与实际证据自然回复人类伙伴（逐来源详情由工具记录展示，未取得证据保持未知）。"
     )
+    if 'eyes' in tools:
+        from behavior_scheduler.checkup_sources import options_material
+        task_instruction += "\n" + options_material()
     if _is_checkup_task(task):
         from checkup_orchestrator import CHECKUP_TOOL_GUIDANCE
         task_instruction += (
-            f"\n6. 这是查岗：{CHECKUP_TOOL_GUIDANCE}"
+            f"\n- 这是查岗：{CHECKUP_TOOL_GUIDANCE}"
             "本次需要实时核验时，首轮只提交感官工具动作；无法核验则明确说明。"
         )
     from context_builder.assembly import assemble_messages
@@ -210,16 +215,12 @@ async def execute_with_tools(
         print(f"[SELF_TASK] 预执行指定工具: {pre_tool_name} params={pre_tool_params}", flush=True)
         result_content, receipt = await _execute_one_tool_with_receipt(tools, pre_tool_name, pre_tool_params)
         receipts.append(receipt)
+        if getattr(tools[pre_tool_name], "single_use", False):
+            executed_single_use.add(pre_tool_name)
         if tool_visual_images(receipt):
             pending_visual.append(receipt)
         # 直接注入工具结果到上下文，Pro 只需决定还要不要补调其他工具
-        messages.append({
-            "role": "system",
-            "content": (
-                f"[已自动执行 {pre_tool_name}，结果如下]\n{result_content}\n\n"
-                f"请基于以上真实结果自然回复人类伙伴。如不需要更多工具，直接回复。"
-            ),
-        })
+        messages.extend(tool_feedback_messages([receipt]))
         max_rounds = 1  # 预执行后只给 1 轮，Pro 可选择补调一个工具或直接 NL
 
     for round_num in range(1, max_rounds + 1):
@@ -239,7 +240,16 @@ async def execute_with_tools(
             if reasoning:
                 reasoning_steps.append(reasoning)
             content = str(response.get("content") or "").strip()
-            tool_calls = response.get("tool_calls") or await _extract_task_tool_calls(content, tools, compile_action_func)
+            if response.get("vision_envelope"):
+                envelope = response["vision_envelope"]
+                try:
+                    actions = read_action_blocks(envelope.get("action_blocks", []), tools)
+                    tool_calls = (await compile_action_batch(actions, tools, extract=compile_action_func)
+                                  if actions else envelope.get("tool_calls", []))
+                except ValueError:
+                    tool_calls = [{"tool": "invalid_tool_call", "parameters": None}]
+            else:
+                tool_calls = await _extract_task_tool_calls(content, tools, compile_action_func) or response.get("tool_calls") or []
             if tool_calls or receipts or not _is_checkup_task(task) or correction_used:
                 break
             # A prose-only preamble is not a checkup. Give AI one bounded
@@ -274,15 +284,17 @@ async def execute_with_tools(
                 response.get("model_source") if _clean_content(content, tools).strip() else None,
             )
 
-        feedback: list[str] = []
-        messages.append({"role": "assistant", "content": (
-            json.dumps(response["vision_envelope"], ensure_ascii=False)
-            if response.get("vision_envelope") else content
-        )})
+        round_receipts: list[dict] = []
+        if response.get("vision_envelope"):
+            messages.append(visual_receipt_message(response["vision_envelope"]))
+        if content:
+            messages.append({"role": "assistant", "content": content})
         for tool_call in tool_calls:
             standardized = standardizer.standardize(tool_call)
             if not standardized.is_valid:
-                feedback.append(f"工具请求无效，未执行：{standardized.error_message}")
+                round_receipts.append({"tool": str(tool_call.get("tool") or "invalid_tool_call"),
+                    "status": "rejected", "success": False,
+                    "result": f"工具请求无效，未执行：{standardized.error_message}"})
                 if _is_checkup_task(task):
                     receipts.append(_missing_action_receipt(
                         f"工具请求无效：{standardized.error_message}",
@@ -291,30 +303,26 @@ async def execute_with_tools(
                 continue
             t_name, t_params = standardized.tool_name, standardized.parameters
             if t_name not in tools:
-                feedback.append(f"工具 {t_name} 不在本任务的可用范围内，未执行。")
+                round_receipts.append({"tool": t_name, "status": "rejected", "success": False,
+                    "result": f"工具 {t_name} 不在本任务的可用范围内，未执行。"})
                 if _is_checkup_task(task):
                     receipts.append(_missing_action_receipt(
                         "工具不在本任务的可用范围内", tool=t_name[:80],
                     ))
                 continue
             if getattr(tools[t_name], "single_use", False) and t_name in executed_single_use:
-                feedback.append(f"工具 {t_name} 本任务已执行过，没有重复采集。")
+                round_receipts.append({"tool": t_name, "status": "skipped", "success": False,
+                    "result": f"工具 {t_name} 本任务已执行过，没有重复采集。"})
                 continue
 
             result_content, receipt = await _execute_one_tool_with_receipt(tools, t_name, t_params)
             if getattr(tools[t_name], "single_use", False):
                 executed_single_use.add(t_name)
             receipts.append(receipt)
+            round_receipts.append(receipt)
             if tool_visual_images(receipt):
                 pending_visual.append(receipt)
-            feedback.append(f"[工具 {t_name} 的执行结果]\n{result_content}")
-
-        messages.append({
-            "role": "system",
-            "content": "\n\n".join(feedback)
-                       + "\n请结合完整对话与真实结果自然回复人类伙伴；逐来源详情由工具记录展示。"
-                         "如仍需未使用的感官，可继续提交工具动作。",
-        })
+        messages.extend(tool_feedback_messages(round_receipts))
 
     # 达到上限 → 最后一轮 Pro 不要求工具，直接生成回复
     messages.append({
@@ -344,15 +352,9 @@ async def execute_with_tools(
 
 
 def _build_tools_desc(tools: Dict[str, Any]) -> str:
-    """构建紧凑工具描述（供 Pro 系统提示词）。"""
-    lines = []
-    for name, tool in tools.items():
-        schema = getattr(tool, 'parameters_schema', {}) or {}
-        props = schema.get("properties", {})
-        param_str = ", ".join(props.keys()) if props else "无参数"
-        short_desc = (tool.description or "")[:80].replace("\n", " ")
-        lines.append(f"- {name}: {short_desc}（参数: {param_str}）")
-    return "\n".join(lines)
+    """Reuse the tool-owned guide; parameter compilation remains a separate contract."""
+    from behavior_scheduler.tool_guidance import build_stable_tool_guidance
+    return build_stable_tool_guidance(tools)
 
 
 def _fuzzy_match_tool(name: str, candidates: Any) -> Optional[str]:
@@ -399,36 +401,7 @@ async def _extract_task_tool_calls(
     directives = extract_tool_actions(content, tools)
     if directives:
         actions = [{"tool": item.tool, "instruction": item.instruction} for item in directives]
-        if compile_action_func:
-            try:
-                compiled = await compile_action_func(actions)
-            except Exception as exc:
-                logger.warning("[SELF_TASK] 工具动作参数编译失败: %s", exc)
-                return []
-        else:
-            # Offline callers can still execute parameterless actions and
-            # single free-text fields. Production uses the shared compiler.
-            compiled = []
-            for action in actions:
-                schema = getattr(tools[action["tool"]], "parameters_schema", {}) or {}
-                properties = schema.get("properties", {}) if isinstance(schema, dict) else {}
-                instruction = action["instruction"]
-                params: dict[str, Any] = {}
-                if instruction and len(properties) == 1:
-                    key, definition = next(iter(properties.items()))
-                    if definition.get("type") == "string" and not definition.get("enum"):
-                        params[key] = instruction
-                compiled.append({"tool": action["tool"], "parameters": params})
-        if not isinstance(compiled, list) or len(compiled) != len(actions):
-            logger.warning("[SELF_TASK] 工具动作参数编译数量与动作不一致")
-            return []
-        if any(
-            not isinstance(call, dict) or call.get("tool") != action["tool"]
-            for call, action in zip(compiled, actions)
-        ):
-            logger.warning("[SELF_TASK] 工具动作参数编译改动了工具选择，拒绝执行")
-            return []
-        return compiled
+        return await compile_action_batch(actions, tools, extract=compile_action_func)
     legacy = _extract_tool_call(content)
     return [legacy] if legacy else []
 

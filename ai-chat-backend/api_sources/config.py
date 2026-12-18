@@ -17,7 +17,8 @@ from urllib.parse import urlsplit
 from dotenv import dotenv_values
 from pydantic import BaseModel, ConfigDict, Field, field_validator, model_validator
 
-from .catalog import GROUPS, GROUP_IDS, NODE_LABELS, PROFILES, group_for, legacy_group_for, public_groups
+from .catalog import GROUPS, GROUP_IDS, NODE_LABELS, RETIRED_WANDER_NODES, PROFILES, group_for, legacy_group_for, public_groups
+from .persona_expression import PersonaExpressionPolicy, is_covered, public_catalog, resolve_persona_chain, validate_persona_policy
 from .policies import CategoryPolicy, select_ids, supported_roles, route_role, validate_policies, public_categories
 
 ENV_PATH = Path(__file__).resolve().parents[1] / ".env"
@@ -37,11 +38,12 @@ class ModelSource(BaseModel):
     enabled: bool = True
     roles: list[str] = Field(default_factory=list, max_length=3)
     allowed_nodes: list[str] = Field(default_factory=list, max_length=80)
+    attempt_timeout_seconds: int | None = Field(default=None, ge=5, le=600)
 
     @field_validator('allowed_nodes')
     @classmethod
     def valid_nodes(cls, values):
-        if len(set(values)) != len(values) or not set(values) <= set(NODE_LABELS):
+        if len(set(values)) != len(values) or not set(values) <= (NODE_LABELS.keys() | RETIRED_WANDER_NODES.keys() | {"main_chat"}):
             raise ValueError('无效适用节点')
         return values
 
@@ -91,7 +93,7 @@ class Station(BaseModel):
     @field_validator("protocol")
     @classmethod
     def valid_protocol(cls, value):
-        if value not in {"openai-chat", "openai-responses", "gemini-native"}:
+        if value not in {"openai-chat", "openai-responses", "gemini-native", "google-vertex"}:
             raise ValueError("未知接口协议")
         return value
 
@@ -118,6 +120,20 @@ class RoutingConfig(BaseModel):
     timeout_seconds: int = Field(default=90, ge=5, le=600)
     policies: dict[str, CategoryPolicy] = Field(default_factory=dict)
     assignments: dict[str, str] = Field(default_factory=dict)
+    persona_expression: PersonaExpressionPolicy = Field(default_factory=PersonaExpressionPolicy)
+
+
+    @model_validator(mode="before")
+    @classmethod
+    def discard_retired_main_policy(cls, data):
+        if not isinstance(data, dict):
+            return data
+        data = dict(data)
+        for field, key in (("chains", "main_chat"), ("overrides", "main_chat"),
+                           ("assignments", "main_chat"), ("policies", "main")):
+            if isinstance(data.get(field), dict) and key in data[field]:
+                data[field] = {k: v for k, v in data[field].items() if k != key}
+        return data
 
 
 class ConfigError(ValueError):
@@ -171,7 +187,7 @@ def validate_config(config: RoutingConfig) -> None:
         if not chain or len(chain) > 32 or len(set(chain)) != len(chain) or not set(chain) <= known:
             raise ConfigError("每份顺位应包含 1–32 个不同且存在的来源")
     for node in config.overrides:
-        if node not in NODE_LABELS:
+        if node not in NODE_LABELS and node not in RETIRED_WANDER_NODES:
             raise ConfigError("无效节点 ID")
         from .catalog import SINGLE_SOURCE_NODES
         if node in SINGLE_SOURCE_NODES and len(config.overrides[node]) != 1:
@@ -185,6 +201,7 @@ def validate_config(config: RoutingConfig) -> None:
         validate_policies(config, known)
     except ValueError as exc:
         raise ConfigError(str(exc)) from None
+    validate_persona_policy(config, known)
 
 
 def normalize_legacy_groups(config: RoutingConfig) -> RoutingConfig:
@@ -204,7 +221,7 @@ def normalize_legacy_groups(config: RoutingConfig) -> RoutingConfig:
 
 
 def add_builtin_sources(config: RoutingConfig, env: dict) -> RoutingConfig:
-    """Expose existing official brains without changing any saved chain."""
+    """Expose selectable official sources without changing any saved chain."""
     updated = config.model_copy(deep=True)
     known = {m.id for s in updated.stations for m in s.models}
     station_ids = {s.id for s in updated.stations}
@@ -217,8 +234,9 @@ def add_builtin_sources(config: RoutingConfig, env: dict) -> RoutingConfig:
         updated.stations.append(Station(id="deepseek_expression", name="DS 官方 · Flash", base_url=env.get("DEEPSEEK_FLASH_API_URL") or env.get("DEEPSEEK_API_URL") or "https://api.deepseek.com/v1",
             key_env="DEEPSEEK_FLASH_API_KEY" if env.get("DEEPSEEK_FLASH_API_KEY") else "DEEPSEEK_API_KEY", models=[ModelSource(id="direct_flash", label="DS Flash", model=env.get("DEEPSEEK_FLASH_MODEL") or "deepseek-v4-flash-vision-exp", profile="deepseek", thinking="default", roles=["internal", "expression"])]))
     for ident in GROUP_IDS - set(updated.chains):
-        updated.chains[ident] = ["direct_pro" if ident == "main_chat" else "direct_flash"]
+        updated.chains[ident] = ["direct_flash"]
     return updated
+
 
 
 def load_config(path: Path = ENV_PATH) -> tuple[RoutingConfig, dict[str, str], str]:
@@ -241,9 +259,24 @@ def public_config(path: Path = ENV_PATH) -> dict:
     config, env, revision = load_config(path)
     result = config.model_dump()
     for station in result["stations"]:
-        station["key_configured"] = bool(env.get(station["key_env"], "").strip())
-    return {**result, "revision": revision, "groups": public_groups(), "categories": public_categories(config), "profiles": PROFILES,
-            "stable_sources": {"main": "direct_pro", "expression": "direct_flash", "internal": "direct_flash"}}
+        from .credentials import credential_state
+        station.update(credential_state(station, env))
+    from .policies import EXPRESSION_ROUTES
+    from .catalog import NODE_DETAILS
+    expressions = []
+    for route in NODE_LABELS:
+        if route not in EXPRESSION_ROUTES:
+            continue
+        sources, _ = _resolve_loaded_chain(route, config, env, revision, now=None)
+        first = next(iter(sources), None)
+        expressions.append({"id": route, "label": NODE_LABELS[route],
+            "description": NODE_DETAILS.get(route, ('', ''))[1],
+            "source_id": first['model']['id'] if first else None,
+            "model": first['model']['model'] if first else None,
+            "source_name": first['station']['name'] if first else None})
+    return {**result, "revision": revision, "expression_nodes": expressions, "groups": public_groups(), "categories": public_categories(config), "profiles": PROFILES,
+            "stable_sources": {"expression": "direct_flash", "internal": "direct_flash"},
+            "persona_expression_catalog": public_catalog(config, env, revision)}
 
 
 def save_config(config: RoutingConfig, revision: str, path: Path = ENV_PATH) -> dict:
@@ -290,21 +323,32 @@ def save_config(config: RoutingConfig, revision: str, path: Path = ENV_PATH) -> 
     return public_config(path)
 
 
-def resolve_chain(route: str, path: Path = ENV_PATH, *, now=None) -> tuple[list[dict], int]:
+def resolve_chain(route: str, path: Path = ENV_PATH, *, now=None, preferred_source=None) -> tuple[list[dict], int]:
     from .catalog import SINGLE_SOURCE_NODES
+    if route == "main_chat":
+        raise ConfigError("主聊天使用选定的模型档案")
     if route in SINGLE_SOURCE_NODES:
         raise ConfigError('独立复审节点须使用单来源调用，不参与顺位回退')
     from .scope import current_snapshot, selection_time
     snapshot = current_snapshot() if path == ENV_PATH else None
     config, env, revision = snapshot or load_config(path)
-    chain, selection = select_ids(config, route, now or (selection_time() if snapshot else None))
+    return _resolve_loaded_chain(route, config, env, revision, now=now or (selection_time() if snapshot else None),
+                                 preferred_source=preferred_source)
+
+
+def _resolve_loaded_chain(route, config, env, revision, *, now, preferred_source=None):
+    if is_covered(config, route):
+        return resolve_persona_chain(route, config, env, revision, now=now, preferred_source=preferred_source)
+    chain, selection = select_ids(config, route, now)
     managed = selection["inherited"] or (selection["period"] == "override" and
-        (selection["category"] in config.policies or route_role(route) in {"main", "expression"}))
+        (selection["category"] in config.policies or route_role(route) == "expression"))
     selection["managed"] = managed
     if managed:
-        stable = "direct_pro" if route_role(route) == "main" else "direct_flash"
+        stable = "direct_flash"
         chain = [key for key in chain if key != stable] + [stable]
     indexed = {model.id: (station, model) for station in config.stations for model in station.models}
+    if preferred_source in indexed:
+        chain = [preferred_source, *[key for key in chain if key != preferred_source]]
     result = []
     for ordinal, source_id in enumerate(chain, 1):
         station, model = indexed[source_id]
@@ -318,7 +362,7 @@ def resolve_chain(route: str, path: Path = ENV_PATH, *, now=None) -> tuple[list[
                        "api_key": env.get(station.key_env, ""), "ordinal": ordinal,
                        "selection": {**selection, "revision": revision},
                        "availability_managed": True,
-                       "stable": source_id == ("direct_pro" if route_role(route) == "main" else "direct_flash")})
+                       "stable": source_id == "direct_flash"})
     if managed:
         for ordinal, source in enumerate(result, 1):
             source["ordinal"] = ordinal

@@ -128,12 +128,13 @@ class RemoteSocialVisitStore:
     async def ensure_like(self, moment_id: str, actor: str, *, source_key: str) -> dict:
         if actor != 'k':
             raise ValueError('remote_social_actor_invalid')
-        old = await self.get_moment(moment_id)
-        identity = await self.me()
-        existed = any(row.get('author') == identity for row in (old or {}).get('reactions') or [])
+        await self.me()
         result = await self._request('PUT', '/social/v1/moments/' + quote(moment_id, safe='') + '/like',
                                      payload={'liked': True})
-        return {**result, 'inserted': not existed, 'existing': existed}
+        if result.get('ok') is False or result.get('active') is not True or result.get('moment_id', moment_id) != moment_id:
+            raise ValueError('remote_like_unconfirmed')
+        changed = result.get('changed')
+        return {**result, **({'inserted': changed, 'existing': not changed} if type(changed) is bool else {})}
 
     async def set_nickname(self, nickname: str) -> dict:
         return await self._request('PUT', '/social/v1/me/profile', payload={'nickname': nickname})

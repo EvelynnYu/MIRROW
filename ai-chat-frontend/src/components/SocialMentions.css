@@ -18,3 +18,16 @@
 .social-mention-chip button{border:0;background:transparent;color:inherit;padding:2px;cursor:pointer;font:inherit}.social-mention-chip button:last-child{font-size:16px}
 .social-mention-problem{display:block;color:#b87962;font-size:12px}.social-mentions-inline .social-mention-problem{position:absolute;bottom:100%;left:0;width:220px;background:var(--md-card,#fff);padding:8px;border-radius:8px}
 .social-feed-content+.social-mention-chips,.social-feed-comment-text+.social-mention-chips{margin:6px 0}
+
+.app:not(.night-mode) .social-mention-picker {
+  border-color: rgba(255, 255, 255, 0.92);
+  background: var(--ms-glass-panel, linear-gradient(165deg, rgba(252, 254, 255, 0.97), rgba(241, 246, 253, 0.95)));
+  box-shadow: var(--ms-bevel), var(--ms-shadow-lg);
+}
+.app:not(.night-mode) .social-mention-picker footer button {
+  background: var(--ms-btn-iris, linear-gradient(120deg, #0e9eb8, #4d7fe6 52%, #754ee0));
+}
+.app:not(.night-mode) .social-mention-chip {
+  background: rgba(18, 169, 196, 0.12);
+  color: var(--ms-cyan-deep, #0e8ba3);
+}

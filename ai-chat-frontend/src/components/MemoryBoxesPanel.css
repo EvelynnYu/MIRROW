@@ -10,3 +10,20 @@
 .memory-box-source { padding: 0.55rem 0; border-top: 1px solid var(--border-color); }
 .memory-box-source span { color: var(--text-secondary); font-size: 0.78rem; }
 .memory-box-source p { margin: 0.25rem 0 0; white-space: pre-wrap; overflow-wrap: anywhere; line-height: 1.6; color: var(--text-primary); }
+
+.app:not(.night-mode) .memory-boxes-panel {
+  border-top-color: var(--ms-hair, rgba(70, 110, 160, 0.13));
+}
+.app:not(.night-mode) .memory-box-card {
+  border: 1px solid rgba(255, 255, 255, 0.92);
+  border-radius: 14px;
+  background: var(--ms-glass, linear-gradient(160deg, rgba(255, 255, 255, 0.92), rgba(255, 255, 255, 0.66)));
+  box-shadow: var(--ms-bevel, inset 0 1px 0 rgba(255, 255, 255, 0.95));
+}
+.app:not(.night-mode) .memory-box-time {
+  font-family: var(--ms-mono, ui-monospace, monospace);
+  color: var(--ms-cyan-deep, #0e8ba3);
+}
+.app:not(.night-mode) .memory-box-source {
+  border-top-color: var(--ms-hair, rgba(70, 110, 160, 0.13));
+}

@@ -5,6 +5,24 @@ originating client platform without importing the application entrypoint.
 """
 
 from contextvars import ContextVar, Token
+from typing import Awaitable, Callable
+
+# Each chat request owns its holder, shared with any child task executing a tool.
+chat_upload_source: ContextVar[tuple[str, str, int] | None] = ContextVar("chat_upload_source", default=None)
+
+_request_visual_transport: ContextVar[bool] = ContextVar('behavior_visual_transport', default=False)
+
+
+def set_request_visual_transport(enabled: bool) -> Token:
+    return _request_visual_transport.set(bool(enabled))
+
+
+def reset_request_visual_transport(token: Token) -> None:
+    _request_visual_transport.reset(token)
+
+
+def has_request_visual_transport() -> bool:
+    return _request_visual_transport.get()
 
 
 _request_platform: ContextVar[str] = ContextVar(
@@ -89,15 +107,28 @@ def get_request_identity() -> tuple[str, str, str]:
     )
 
 
-_request_visual_transport: ContextVar[bool] = ContextVar('behavior_visual_transport', default=False)
-
-def set_request_visual_transport(enabled: bool) -> Token:
-    return _request_visual_transport.set(bool(enabled))
-
-
-def reset_request_visual_transport(token: Token) -> None:
-    _request_visual_transport.reset(token)
+_tool_progress_emitter: ContextVar[Callable[[str], Awaitable[None]] | None] = ContextVar(
+    "behavior_tool_progress_emitter", default=None
+)
 
 
-def has_request_visual_transport() -> bool:
-    return _request_visual_transport.get()
+def set_tool_progress_emitter(emitter: Callable[[str], Awaitable[None]] | None) -> Token:
+    return _tool_progress_emitter.set(emitter)
+
+
+def reset_tool_progress_emitter(token: Token) -> None:
+    _tool_progress_emitter.reset(token)
+
+
+async def emit_tool_progress(description: str) -> None:
+    """Emit an ephemeral UI-only step description for long-running foreground tools."""
+    clean = str(description or "").strip()
+    if not clean:
+        return
+    emitter = _tool_progress_emitter.get()
+    if emitter is None:
+        return
+    try:
+        await emitter(clean)
+    except Exception:
+        pass

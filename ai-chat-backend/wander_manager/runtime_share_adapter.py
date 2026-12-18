@@ -165,7 +165,11 @@ class RuntimeShareAdapter:
         facts = "\n".join(activity_sections) or "- 没有已完成的节点"
         event_type = EventType(activity["activity_type"])
         label = strategy_for(event_type).display_name
-        xhs_card = self._selected_xhs_card(run["run_id"])
+        try:
+            xhs_card = self._selected_xhs_card(run["run_id"])
+        except Exception as exc:
+            logger.warning('XHS share still pending (%s)', type(exc).__name__)
+            return False
         from .essays import selected_card, card_text
         essay_card = selected_card(self.store, run['run_id'])
         from .reading_illustrations import entry as picture_entry, fact as picture_fact
@@ -367,16 +371,15 @@ class RuntimeShareAdapter:
             if not any(node.get("node_id") == node_id and node.get("state") == NodeState.COMPLETED.value
                        for node in self.store.list_nodes(activity["activity_id"])):
                 continue
-            try:
-                from xhs_posts.cards import k_card_from_node
-                from xhs_posts.store import XhsPostStore
-                return k_card_from_node(
-                    XhsPostStore(self.store.db_path), node_id,
-                    comment_draft=str(normalized.get("xhs_comment_draft") or ""),
-                    require_invite_link=False,
-                )
-            except Exception:
-                return None
+            from xhs_posts.cards import k_card_from_node
+            from xhs_posts.store import XhsPostStore
+            if not normalized.get("xhs_comment_draft"):
+                continue
+            return k_card_from_node(
+                XhsPostStore(self.store.db_path), node_id,
+                comment_draft=str(normalized.get("xhs_comment_draft") or ""),
+                require_invite_link=False,
+            )
         return None
 
     @staticmethod
@@ -524,13 +527,17 @@ class RuntimeShareAdapter:
                        and (node.get("side_effect_refs") or {}).get("xhs_post_action", {}).get("status") == "completed"
                        and (node.get("side_effect_refs") or {}).get("xhs_post_action", {}).get("changed"))
             if kept:
-                description += f" · MIRROW 留帖 {kept} 篇"
+                platform = sum(1 for n in nodes if ((n.get('side_effect_refs') or {}).get('xhs_post_action') or {}).get('platform') == 'xiaohongshu' and ((n.get('side_effect_refs') or {}).get('xhs_post_action') or {}).get('status') == 'completed' and ((n.get('side_effect_refs') or {}).get('xhs_post_action') or {}).get('changed'))
+                if platform:
+                    description += f" · 小红书收藏 {platform} 篇"
+                if kept > platform:
+                    description += f" · MIRROW 留帖 {kept - platform} 篇"
         summary = str(activity.get("summary") or "").strip()
         if no_new_interactions:
             summary = '没有新评论或艾特，本次查看已结束。'
         if event_type == EventType.XHS_DIRECT_MESSAGES:
-            reports = [str((node.get('source_payload') or {}).get('summary') or '') for node in nodes
-                       if node.get('execution_status') == 'succeeded']
+            reports = [str((n.get('source_payload') or {}).get('summary') or '') for n in nodes
+                       if n.get('execution_status') in {'succeeded', 'failed'}]
             if any(reports):
                 summary = '\n'.join(dict.fromkeys(report for report in reports if report))
         status = ("success" if terminal_state == "completed" and (count > 0 or timer_completed)

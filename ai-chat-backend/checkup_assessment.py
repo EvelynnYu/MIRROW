@@ -44,4 +44,4 @@ def goal_assessment_text(value):
     if status not in {'confirmed', 'uncertain'}:
         return ''
     label = '已确认' if status == 'confirmed' else '仍不确定'
-    return f'查岗目标（AI 本次复核）：{label}。依据：' + _redact_tool_fact(str(value.get('reason') or ''))
+    return f'查岗目标（K 本次复核）：{label}。依据：' + _redact_tool_fact(str(value.get('reason') or ''))

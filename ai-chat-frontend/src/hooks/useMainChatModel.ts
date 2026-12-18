@@ -7,6 +7,7 @@ export interface MainChatModelProfile {
   model: string;
   supports_vision: boolean;
   available: boolean;
+  retired?: boolean;
   missing_env: string[];
   group_id?: string;
   group_label?: string;
@@ -25,15 +26,16 @@ export function useMainChatModel() {
   const [state, setState] = useState<MainChatModelState | null>(null);
   const [switching, setSwitching] = useState(false);
 
+  const [loadError, setLoadError] = useState('');
   const refresh = useCallback(async () => {
-    const response = await fetch(`${getApiBase()}/api/config/main-chat-model`, { cache: 'no-store' });
+    const response = await fetch(`${getApiBase()}/api/config/main-chat-model`, { cache: 'no-store', signal: AbortSignal.timeout(20000) });
     if (!response.ok) throw new Error('读取主聊天模型失败');
     setState(await response.json() as MainChatModelState);
+    setLoadError('');
   }, []);
 
-  useEffect(() => {
-    void refresh().catch(() => undefined);
-  }, [refresh]);
+  const retry = useCallback(() => refresh().catch(() => setLoadError('读取模型失败')), [refresh]);
+  useEffect(() => { void retry(); }, [retry]);
 
   useEffect(() => {
     const sync = (event: Event) => {
@@ -66,5 +68,5 @@ export function useMainChatModel() {
     }
   }, []);
 
-  return { state, switching, switchProfile };
+  return { state, switching, switchProfile, loadError, retry };
 }

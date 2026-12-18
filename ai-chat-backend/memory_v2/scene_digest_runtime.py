@@ -16,7 +16,6 @@ _watcher = None
 _pending = set()
 _cutoff_reader = None
 _last_report = {"status": "not_started"}
-_recovery_started = False
 _retry_dates = set()
 _closed_dates = {}
 _close_tasks = set()
@@ -86,7 +85,7 @@ def notify_closed(active_date):
 
 
 def recovery_dates(source, start):
-    """Scan metadata since the explicit rollout date; no historical backfill."""
+    """Only days still eligible for daytime reading need the scene watcher."""
     return source.list_active_dates(from_active_date=start)
 
 
@@ -102,6 +101,15 @@ async def digest_day(source, cache, active_date, *, completed_before="", encoder
     from scene_manager.scene import configured_gap_minutes
     from .experiment import _encode_plan
     from .source_materials import freeze_active_date
+    from . import half_day_context
+    from .formal_box_policy import for_day
+    if active_date >= half_day_context.START_DATE and for_day(active_date, memory_db_path=memory_db):
+        if active_date in _closed_dates or (completed_before and active_date < completed_before):
+            return {'status': 'complete', 'encoded_batches': 0, 'reused_batches': 0,
+                    'request_count': 0, 'formal_owner': 'day_ingestion'}
+        await asyncio.to_thread(freeze_active_date, source, active_date, memory_db=memory_db,
+                                checkpoint_dirs=checkpoint_dirs)
+        return await half_day_context.digest(source, cache, active_date)
     freeze_active_date(source, active_date, memory_db=memory_db, checkpoint_dirs=checkpoint_dirs)
     planner = SceneReplayPlanner(source, replay_config, gap_minutes=configured_gap_minutes())
     boxes = planner.boxes_for_day(active_date, completed_before=completed_before)
@@ -276,17 +284,26 @@ def _start_recovery():
         _watcher = asyncio.create_task(_recover(), name="memory_v2_scene_recovery")
 
 
-async def recover_once():
-    global _recovery_started
-    from .online_ingest import configuration_from_environment
+async def recover_once(*, now=None):
+    from .online_ingest import configuration_from_environment, conservative_completed_before_active_date
     start = scene_start_date()
     config = configuration_from_environment() if start else None
     if config is None:
         return 0
-    dates = await asyncio.to_thread(_read_recovery_dates, config.authority_db_path, start)
-    if _recovery_started:
-        dates = tuple(sorted(set(dates[-2:]) | _retry_dates))
-    _recovery_started = True
+    from datetime import datetime, timedelta
+    from .half_day_context import START_DATE, ZONE
+    now = now or datetime.now(ZONE)
+    cutoff = (await _cutoff_reader() if _cutoff_reader else
+              conservative_completed_before_active_date(now))
+    if not cutoff:
+        return 0
+    lower = max(start, cutoff)
+    if now.date().isoformat() >= START_DATE:
+        # A conservative close watermark can be held back by another topic.
+        # Daytime notes only serve today's reading (including a midnight tail).
+        lower = max(lower, START_DATE, (now.date() - timedelta(days=1)).isoformat())
+    dates = await asyncio.to_thread(_read_recovery_dates, config.authority_db_path, lower)
+    dates = sorted(set(dates) | _retry_dates)
     for day in dates:
         _enqueue(day)
     return len(dates)
@@ -310,7 +327,7 @@ async def _recover():
 
 
 async def shutdown():
-    global _loop, _cutoff_reader, _watcher, _task, _recovery_started
+    global _loop, _cutoff_reader, _watcher, _task
     _loop = _cutoff_reader = None
     active = [task for task in (_task, _watcher, *_close_tasks) if task and not task.done()]
     for task in active:
@@ -318,7 +335,6 @@ async def shutdown():
     if active:
         await asyncio.gather(*active, return_exceptions=True)
     _task = _watcher = None
-    _recovery_started = False
     _retry_dates.clear()
     _closed_dates.clear()
     _close_tasks.clear()

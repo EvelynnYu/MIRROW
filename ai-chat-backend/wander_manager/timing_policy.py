@@ -1,4 +1,8 @@
-"""Small, deterministic boundary between model timing intent and real clocks."""
+"""Small, deterministic boundary between model timing intent and real clocks.
+
+``deferred_wait`` is retained for legacy defer payloads; new planning maps a
+wait to a short sleep activity instead of creating a separate defer state.
+"""
 from __future__ import annotations
 
 import math

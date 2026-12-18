@@ -59,6 +59,8 @@ def chapter_facts(rows: list[dict[str, Any]]) -> list[dict[str, Any]]:
                                     "reason": _text(payload.get("reason"), 500)})
         if action == "save_chapter_reflection":
             fact["reflection"] = _text(params.get("reflection"))
+        from .game_results import result_fact
+        result = result_fact(payload)
         ending = ((outcome.get("ending") if isinstance(outcome, dict) else None)
                   if action == "start_next_chapter" else
                   before.get("ending") or (outcome.get("ending") if isinstance(outcome, dict) else None))
@@ -66,6 +68,8 @@ def chapter_facts(rows: list[dict[str, Any]]) -> list[dict[str, Any]]:
             fact["ending"] = _text(ending.get("title"), 160)
         elif isinstance(ending, str):
             fact["ending"] = _text(ending, 160)
+        if result and result.get('endings'):
+            fact['ending'] = '；'.join(item['title'] for item in result['endings'] if item.get('title'))
     return chapters
 
 
@@ -101,6 +105,8 @@ def game_step_summary(receipt: dict[str, Any]) -> str:
     outcome = receipt.get("outcome") or {}
     before = before if isinstance(before, dict) else {}
     outcome = outcome if isinstance(outcome, dict) else {}
+    if receipt.get("test_restart_pending") is True:
+        return f"{game}：已保留上次测试结果，下一步开始重新作答，本次测试尚未完成。"
     scene = outcome if action == "start_next_chapter" else before
     chapter = scene.get("chapter") or {}
     chapter = chapter if isinstance(chapter, dict) else {}
@@ -119,7 +125,10 @@ def game_step_summary(receipt: dict[str, Any]) -> str:
             "start_next_chapter": "进入了新章节",
             "create_save": "建立了新存档",
             "new": "开启了新周目",
+            "read_completed_result": "读取了这个存档已完成的结果",
             "cmd": "推进了一步",
+            "view": "查看了一下当前状态",
+            "status": "查看了一下当前状态",
             "mbti_start": "开始了16题人格测试",
             "sins_virtues_start": "开始了35题七宗罪七美德测试",
             "mbti_answer_batch": "提交了16题作答",
@@ -127,9 +136,12 @@ def game_step_summary(receipt: dict[str, Any]) -> str:
             "mbti_get_result": "查看了已完成的测试结果",
             "sins_virtues_get_result": "查看了已完成的测试结果",
         }.get(action, "完成了一步游戏行动")
-    outcome_text = _text(outcome.get("text"), 180).split("[STATE]", 1)[0].strip()
-    if action == "cmd" and outcome_text and not outcome_text.startswith(("{", "[")):
-        event += f"，结果是{outcome_text}"
+    from .game_results import human_text
+    outcome_text = human_text(_text(outcome.get("text"), 4000))
+    if action in {"cmd", "view"} and outcome_text:
+        first_line = outcome_text.splitlines()[0].strip()
+        if first_line:
+            event += f"，结果是{first_line[:120]}"
     suffix = ("，测试结果已确认" if receipt.get("game") in {"mbti", "sins_virtues"}
               else "，本周目已确认完结") if receipt.get("game_complete") is True else ""
     return f"{place}：{event}{suffix}。"

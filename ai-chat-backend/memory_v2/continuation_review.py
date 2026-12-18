@@ -17,6 +17,37 @@ class ContinuationReviewError(RuntimeError):
     pass
 
 
+def returned_review_refs(db_path):
+    """Cheap nominations only. The reviewer verifies the exact wire and sources on replay."""
+    from wander_manager.flash_structured import parse_json_object
+    path = Path(db_path)
+    folder = path.with_name('.' + path.name + '.continuation-reviews')
+    results = []
+    for record in folder.glob('*.json'):
+        try:
+            state = json.loads(record.read_text('utf8'))
+        except (FileNotFoundError, ValueError):
+            continue
+        if not isinstance(state, dict):
+            continue
+        for attempt in state.get('attempts', [state]):
+            if attempt.get('status') != 'returned':
+                continue
+            raw = attempt.get('raw')
+            body = parse_json_object(raw) if isinstance(raw, str) else raw
+            if isinstance(body, dict) and isinstance(body.get('thread_judgments'), list):
+                results.append({str(row.get('candidate_ref') or '').strip()
+                                for row in body['thread_judgments'] if isinstance(row, dict)})
+    return results
+
+
+def has_returned_review(output, returned_refs):
+    proposed = {row['candidate_ref'] for row in output['thread_judgments'] if row['outcome'] == 'continue'}
+    # The exact parser can restore one clipped final character against the frozen page.
+    return not proposed or any(all(ref in refs or ref[:-1] in refs for ref in proposed)
+                               for refs in returned_refs)
+
+
 def restore_clipped_review_ref(body, proposed, candidates):
     """A single missing final character can be recovered from the frozen page."""
     rows = body.get('thread_judgments') if isinstance(body, dict) else None
@@ -55,6 +86,7 @@ async def review(store, plan, judgments, *, source, provider=None, allow_call=Tr
         entries = manifest(connection, events)
     messages = page_messages(SimpleNamespace(plan=material_plan, prompt_version=PAGE_PROMPT_VERSION,
                                             source_manifest=entries))
+    compact_owned = bool(json.loads(messages[-1]['content']).get('compact_owned_parts', False))
     messages[0]['content'] += (' Independently review only review_candidates, using the other candidates as '
         'competition context. Return exactly one judgment for every review candidate. An ongoing relationship, '
         'creative practice, shared theme or repeated ritual is not one occurrence. Identify the concrete unfinished '
@@ -105,7 +137,7 @@ async def review(store, plan, judgments, *, source, provider=None, allow_call=Tr
             backup = resolve_single_source('memory_continuation_review_backup', require_ready=False, optional=True)
             frozen = json.loads(kwargs['messages'][-1]['content'])
             def preflight():
-                fresh = SourceBoundContinuationModel(source, None)._material(entries)
+                fresh = SourceBoundContinuationModel(source, None)._material(entries, compact_owned=compact_owned)
                 if any(fresh[key] != frozen.get(key) for key in ('sources', 'event_evidence')):
                     raise ContinuationReviewError('continuation_sources_changed_before_review')
             return await transport_request(folder, kwargs, primary=selected, backup=backup,

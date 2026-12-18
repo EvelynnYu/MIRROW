@@ -1,7 +1,7 @@
 """
 记账本 - 数据模型
 """
-from pydantic import BaseModel
+from pydantic import BaseModel, Field
 from typing import Optional, List
 
 
@@ -13,11 +13,17 @@ class LedgerEntry(BaseModel):
     source_context: str = ""        # 触发场景简述
     wander_event_id: Optional[str] = None
     created: str                    # ISO timestamp
-    status: str = "active"          # active | dormant
+    status: str = "active"          # active | settled | deleted；dormant/archived 仅兼容旧历史
     comment: str = ""               # 用户备注（非空=有争议）
     session_id: str = ""            # 创建时的会话ID，用于上下文恢复
-    last_active: str = ""           # 最后活跃时间（被touch时刷新），空=未初始化
-    settled_at: str = ""            # 结算/归档时间，非空=已结算
+    last_active: str = ""           # 旧字段保留，不再据此续期或过期
+    settled_at: str = ""            # 新记录销账时间；旧 archived 不能据此推断结算原因
+
+    settlement_note: str = ""       # 销账时留下的一句话
+
+
+class LedgerSettleRequest(BaseModel):
+    settlement_note: str = Field(default="", max_length=200)
 
 
 class LedgerEntryWithContext(LedgerEntry):

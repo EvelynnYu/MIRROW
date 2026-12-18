@@ -20,10 +20,24 @@ def reading_contract(pages):
             '每张写一条字符串，保留可辨认的图片文字和与理解相关的画面；模糊或被裁掉的部分据实说明。')
 
 
+def _extract_observation_text(value):
+    if isinstance(value, str):
+        return value.strip()
+    if isinstance(value, dict):
+        for key in ('observation', 'text', 'content', 'description'):
+            candidate = value.get(key)
+            if isinstance(candidate, str) and candidate.strip():
+                return candidate.strip()
+    return ''
+
+
 def observations(raw, pages):
     values = raw.get('image_observations') if isinstance(raw, dict) else None
-    if (not isinstance(values, list) or len(values) != len(pages)
-            or any(not isinstance(value, str) or not value.strip() for value in values)):
+    if not isinstance(values, list) or len(values) != len(pages):
         raise ValueError('gallery_observations_incomplete')
-    return [{'page': label, 'observation': value.strip(), 'omitted_chars': 0}
-            for (label, _), value in zip(pages, values)]
+    texts = [_extract_observation_text(value) for value in values]
+    if any(not text for text in texts):
+        raise ValueError('gallery_observations_incomplete')
+    return [{'page': label, 'observation': text, 'omitted_chars': 0}
+            for (label, _), text in zip(pages, texts)]
+

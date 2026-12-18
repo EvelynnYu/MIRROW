@@ -30,9 +30,10 @@ def partition(evidence):
     return batches
 
 
-async def run(batches, run_single, *, source_date, session_id, progress_cb=None):
+async def run(batches, run_single, *, source_date, session_id, progress_cb=None, contract=None):
     rid = maintenance.digest({'pipeline': 'other-day-batches-v1', 'date': source_date,
-                              'session': session_id, 'batches': batches})
+                              'session': session_id, 'batches': batches,
+                              **({'contract': contract} if contract else {})})
     path = maintenance.folder() / 'other_day_runs' / (rid + '.json')
     async with _lock:
         state = json.loads(path.read_text('utf-8')) if path.exists() else {

@@ -16,14 +16,14 @@ def reconstruction_recovery_dates(source, settled_dates, receipts, *, cutoff, me
     pending = set()
     completed = set()
     for day in settled_dates:
-        from .formal_box_policy import for_day
-        if for_day(day, memory_db_path=memory_db_path):
-            continue
         receipt = receipts.get(day, {})
         interrupted = receipt.get('status') == 'attempting'
         failed = (receipt.get('status') == 'error' and
                   str(receipt.get('error_code', '')).startswith('scene_reconstruction_'))
         if not (interrupted or failed) or not start <= day < cutoff:
+            continue
+        from .formal_box_policy import for_day
+        if for_day(day, memory_db_path=memory_db_path):
             continue
         boxes = planner.boxes_for_day(day, completed_before=cutoff)
         if not boxes or not all(box.closed for box in boxes):

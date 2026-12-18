@@ -13,6 +13,7 @@ import threading
 import uuid
 import time
 import ipaddress
+from collections import Counter
 from contextvars import ContextVar
 from datetime import datetime
 
@@ -66,6 +67,8 @@ def redact(value):
     if isinstance(value, list):
         return [redact(item) for item in value]
     if isinstance(value, dict):
+        if value.get('type') in {'input_audio', 'audio', 'audio_url', 'input_audio_url'}:
+            return {'type': value['type'], 'diagnostic_note': '音频载荷已隐藏，原消息仍包含此内容块'}
         if value.get('type') in {'image_url', 'input_image', 'image'}:
             return {'type': value['type'], 'diagnostic_note': '图像载荷已隐藏，原消息仍包含此内容块'}
         return {str(key): ('[凭据已隐藏]' if re.search(r'(?i)^(api[_-]?key|access[_-]?token|token|secret|password|authorization)$', str(key)) else redact(item))
@@ -75,6 +78,8 @@ def redact(value):
 
 def _signature(message):
     from prompt_ledger import _provider_message_fields, _value_digest
+    if isinstance(message, dict):
+        message={k:v for k,v in message.items() if k not in {'section','source_message_id'}}
     return _value_digest(_provider_message_fields(message))
 
 
@@ -112,7 +117,7 @@ def observe_build(*, call_id, recipe, scenario, messages, sections, dynamic_last
 
 
 def observe_provider(messages, *, model='', provider='', use_bound=True,
-                     source_messages=None, request_projection=None, request_id=None):
+                     source_messages=None, request_projection=None, request_id=None, receipt_sources=None):
     """Capture serialized messages immediately before submission, without headers.
 
     Explicit call IDs prove request lineage, NOT message completeness. Without
@@ -153,7 +158,13 @@ def observe_provider(messages, *, model='', provider='', use_bound=True,
                 event['projection_verified'] = verified_projection
             mapping = []
             cursor = 0
+            build_counts,source_counts=Counter(build['signature']),Counter(source_signatures)
             for index, signature in enumerate(build['signature']):
+                # A bound call proves the request lineage, not which of two
+                # identical event bodies survived selection. Never guess an ID.
+                if build_counts[signature] > 1 or source_counts[signature] > 1:
+                    mapping.append({'builder_index':index+1,'provider_index':None,'match':'ambiguous_source'})
+                    continue
                 found = next((pos for pos in range(cursor,len(source_signatures)) if source_signatures[pos] == signature),None)
                 kind = 'exact'
                 provider_index = found + 1 if found is not None else None
@@ -175,6 +186,18 @@ def observe_provider(messages, *, model='', provider='', use_bound=True,
                 if found is not None:
                     cursor = found+1
             event['builder_message_map'] = mapping
+            event['receipt_message_map'] = []
+            for source in receipt_sources or []:
+                index = source.get('source_index', 0)
+                if not verified_projection or not 0 < index <= len(source_messages or []):
+                    continue
+                if _signature(source_messages[index-1]) != source.get('signature'):
+                    continue
+                mapped = next((r for r in request_projection.get('source_projection_map', [])
+                               if r.get('source_index') == index), {})
+                if mapped.get('provider_index'):
+                    event['receipt_message_map'].append({'event_ids': source['event_ids'],
+                                                        'provider_index': mapped['provider_index']})
             build['snapshot']['providers'].append(event)
             build['snapshot']['providers'] = build['snapshot']['providers'][-3:]
             return call_id, request_id
@@ -198,11 +221,47 @@ def finish_provider(handle, status, error_type=None):
                         event['status'] = status
 
 
+def attach_provider_usage(call_id: str, usage: dict, *, request_id: str = "") -> bool:
+    """Attach normalized provider token/latency metrics to an active build snapshot."""
+    if not call_id or not isinstance(usage, dict):
+        return False
+    allowed = (
+        'available', 'prompt_tokens', 'completion_tokens', 'total_tokens',
+        'cache_hit_tokens', 'cache_miss_tokens', 'cost_yuan', 'latency_ms',
+    )
+    safe_usage = {k: usage.get(k) for k in allowed if k in usage}
+    safe_usage.setdefault('available', any(
+        safe_usage.get(k) is not None for k in ('prompt_tokens', 'completion_tokens', 'total_tokens', 'cache_hit_tokens', 'cache_miss_tokens')
+    ))
+    with _LOCK:
+        build = _BUILDS.get(call_id)
+        if not build:
+            return False
+        providers = build['snapshot'].get('providers') or []
+        target = None
+        if request_id:
+            target = next((event for event in providers if event.get('request_id') == request_id), None)
+        elif providers:
+            target = providers[-1]
+        if target is not None:
+            target['provider_usage'] = dict(safe_usage)
+        elif request_id:
+            return False
+        build['snapshot']['latest_usage'] = dict(safe_usage)
+        return True
+
+
 def list_inspections():
     with _LOCK:
         _expire()
-        return [{key: item['snapshot'][key] for key in ('call_id', 'recipe', 'scenario', 'timestamp')}
-                | {'provider_count': len(item['snapshot']['providers'])} for item in reversed(list(_BUILDS.values()))]
+        return [
+            {key: item['snapshot'][key] for key in ('call_id', 'recipe', 'scenario', 'timestamp')}
+            | {
+                'provider_count': len(item['snapshot']['providers']),
+                'latest_usage': copy.deepcopy(item['snapshot'].get('latest_usage')),
+            }
+            for item in reversed(list(_BUILDS.values()))
+        ]
 
 
 def get_inspection(call_id):
@@ -215,3 +274,36 @@ def get_inspection(call_id):
 def clear_inspections():
     with _LOCK:
         _BUILDS.clear()
+
+
+def observed_event_views(source_ids):
+    """Only exact source ownership plus verified provider carriers is evidence."""
+    ids=set(source_ids)
+    found={}
+    with _LOCK:
+        _expire()
+        for build in _BUILDS.values():
+            snap=build['snapshot']
+            for provider in snap['providers']:
+                if provider.get('status') not in {'response_received','response_parse_error'}:
+                    continue
+                if not provider.get('body_available'):continue
+                candidates=[]
+                for mapping in provider.get('builder_message_map',[]):
+                    i=mapping['builder_index']-1
+                    if i>=len(snap['messages']):continue
+                    source=snap['messages'][i]
+                    if source.get('source_message_id') in ids and source.get('section') in {'wander_activity_event','tool_history_fact'}:
+                        candidates.append(('history',mapping.get('provider_index')))
+                for mapping in provider.get('receipt_message_map',[]):
+                    if ids.intersection(mapping['event_ids']):
+                        candidates.append(('tool_receipt',mapping['provider_index']))
+                for kind,index in candidates:
+                    if not index or not 0<index<=len(provider['messages']):continue
+                    message=provider['messages'][index-1]
+                    content=message.get('content')
+                    if not isinstance(content,str):continue
+                    found[(kind,snap['recipe'])]={'kind':kind,'recipe':snap['recipe'],
+                        'timestamp':provider['timestamp'],'role':message.get('role'),
+                        'text':content,'evidence':'provider_response'}
+    return list(found.values())

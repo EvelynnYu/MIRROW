@@ -9,3 +9,16 @@
 .body-knowledge summary:focus-visible { outline: 2px solid var(--accent-color, #9c7bb5); outline-offset: 4px; }
 .body-knowledge-archive { margin-top: 20px; }
 .body-knowledge-prose { white-space: pre-wrap; }
+
+.app:not(.night-mode) .body-knowledge-container {
+  border: 1px solid rgba(255, 255, 255, 0.92);
+  border-radius: 18px;
+  background: var(--ms-glass, linear-gradient(160deg, rgba(255, 255, 255, 0.92), rgba(255, 255, 255, 0.66)));
+  box-shadow: var(--ms-bevel, inset 0 1px 0 rgba(255, 255, 255, 0.95)), var(--ms-shadow-sm, 0 6px 18px -10px rgba(60, 90, 140, 0.32));
+}
+.app:not(.night-mode) .body-knowledge details {
+  border-bottom-color: var(--ms-hair, rgba(70, 110, 160, 0.13));
+}
+.app:not(.night-mode) .body-knowledge summary:focus-visible {
+  outline: 2px solid var(--ms-cyan, #12a9c4);
+}

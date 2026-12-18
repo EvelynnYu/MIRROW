@@ -87,5 +87,10 @@
   "xhs_direct_messages": [
     "💬",
     "查看小红书私信"
+  ],
+  "power_schedule": [
+    "⚡",
+    "电源托管",
+    "安排休眠唤醒"
   ]
 }

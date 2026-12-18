@@ -1,4 +1,4 @@
-"""Private API for per-AI-message Memory V2 recall diagnostics."""
+"""Private API for per-K-message Memory V2 recall diagnostics."""
 
 from __future__ import annotations
 

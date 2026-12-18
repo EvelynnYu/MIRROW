@@ -42,6 +42,7 @@ def init_db():
                 is_ai_generated INTEGER DEFAULT 0,
                 created_by TEXT DEFAULT 'user',
                 last_triggered_at TEXT,
+                skip_occurrence TEXT DEFAULT '',
                 created_at TEXT NOT NULL,
                 updated_at TEXT NOT NULL
             )
@@ -60,6 +61,8 @@ def init_db():
             ("max_rounds", "INTEGER DEFAULT 2"),
             ("trigger_window_seconds", "INTEGER DEFAULT 300"),
             ("alarm_enabled", "INTEGER DEFAULT 0"),
+            # 周期任务"取消一次"：保存被跳过的那个触发分钟（YYYY-MM-DDTHH:MM）
+            ("skip_occurrence", "TEXT DEFAULT ''"),
         ]:
             try:
                 conn.execute(f"ALTER TABLE scheduled_tasks ADD COLUMN {col} {col_def}")
@@ -113,6 +116,10 @@ def init_db():
             ("resolved_at", "TEXT DEFAULT ''"),
             ("last_error", "TEXT DEFAULT ''"),
             ("alarm_cancel_pending", "INTEGER DEFAULT 0"),
+            ("task_created_at", "TEXT DEFAULT ''"),
+            ("task_schedule_json", "TEXT DEFAULT ''"),
+            ("review_due_at", "TEXT DEFAULT ''"),
+            ("decision_json", "TEXT DEFAULT ''"),
         ]:
             try:
                 conn.execute(f"ALTER TABLE pending_reminders ADD COLUMN {col} {col_def}")
@@ -150,6 +157,7 @@ def _row_to_task(row: sqlite3.Row) -> ScheduledTask:
         max_rounds=row["max_rounds"] or 2,
         trigger_window_seconds=row["trigger_window_seconds"] or 300,
         last_triggered_at=row["last_triggered_at"],
+        skip_occurrence=(row["skip_occurrence"] or "") if "skip_occurrence" in row.keys() else "",
         created_at=row["created_at"],
         updated_at=row["updated_at"],
     )
@@ -157,6 +165,11 @@ def _row_to_task(row: sqlite3.Row) -> ScheduledTask:
 
 def create_task(req: TaskCreateRequest) -> ScheduledTask:
     """创建任务"""
+    with _get_conn() as conn:
+        return _insert_task(conn, req)
+
+
+def _insert_task(conn, req: TaskCreateRequest) -> ScheduledTask:
     now = datetime.now().isoformat()
     task_id = str(uuid.uuid4())
     task = ScheduledTask(
@@ -181,26 +194,25 @@ def create_task(req: TaskCreateRequest) -> ScheduledTask:
         created_at=now,
         updated_at=now,
     )
-    with _get_conn() as conn:
-        conn.execute(
-            """INSERT INTO scheduled_tasks
-               (id, title, description, reason, ai_context,
-                task_type, trigger_type, trigger_config,
-                notify_method, alarm_enabled, message_content, is_active, is_ai_generated,
-                created_by, tool_name, tool_params, execution_prompt,
-                max_rounds, trigger_window_seconds,
-                last_triggered_at, created_at, updated_at)
-               VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)""",
-            (
-                task.id, task.title, task.description, task.reason, task.ai_context,
-                task.task_type, task.trigger_type, json.dumps(task.trigger_config),
-                json.dumps(task.notify_method), int(task.alarm_enabled), task.message_content,
-                int(task.is_active), int(task.is_ai_generated),
-                task.created_by, task.tool_name, json.dumps(task.tool_params),
-                task.execution_prompt, task.max_rounds, task.trigger_window_seconds,
-                task.last_triggered_at, task.created_at, task.updated_at,
-            ),
-        )
+    conn.execute(
+        """INSERT INTO scheduled_tasks
+           (id, title, description, reason, ai_context,
+            task_type, trigger_type, trigger_config,
+            notify_method, alarm_enabled, message_content, is_active, is_ai_generated,
+            created_by, tool_name, tool_params, execution_prompt,
+            max_rounds, trigger_window_seconds,
+            last_triggered_at, created_at, updated_at)
+           VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)""",
+        (
+            task.id, task.title, task.description, task.reason, task.ai_context,
+            task.task_type, task.trigger_type, json.dumps(task.trigger_config),
+            json.dumps(task.notify_method), int(task.alarm_enabled), task.message_content,
+            int(task.is_active), int(task.is_ai_generated),
+            task.created_by, task.tool_name, json.dumps(task.tool_params),
+            task.execution_prompt, task.max_rounds, task.trigger_window_seconds,
+            task.last_triggered_at, task.created_at, task.updated_at,
+        ),
+    )
     return task
 
 
@@ -234,19 +246,93 @@ def delete_task(task_id: str) -> bool:
         return cursor.rowcount > 0
 
 
-def find_active_by_trigger(trigger_type: str, trigger_config: dict) -> Optional[ScheduledTask]:
-    """按 trigger_type + trigger_config 查找活跃任务（用于去重）。"""
-    import json as _json
-    tc_json = _json.dumps(trigger_config, ensure_ascii=False, sort_keys=True)
+def retire_triggered_once(task: ScheduledTask) -> str:
+    """Retire only this claimed version; occurrence/history records are independent."""
+    if task.trigger_type != 'datetime' or not task.last_triggered_at:
+        return 'unchanged'
+    from .task_kind import is_checkup_task
+    delete = task.task_type == 'self_task' and is_checkup_task(task)
+    predicate = "id=? AND trigger_type='datetime' AND last_triggered_at=? AND updated_at=?"
+    values = (task.id, task.last_triggered_at, task.updated_at)
     with _get_conn() as conn:
-        conn.row_factory = sqlite3.Row
-        row = conn.execute(
-            "SELECT * FROM scheduled_tasks WHERE trigger_type=? AND trigger_config=? AND is_active=1 LIMIT 1",
-            (trigger_type, tc_json)
-        ).fetchone()
-        if row:
-            return _row_to_task(row)
-    return None
+        if delete:
+            cursor = conn.execute('DELETE FROM scheduled_tasks WHERE ' + predicate, values)
+        else:
+            cursor = conn.execute('UPDATE scheduled_tasks SET is_active=0, updated_at=? WHERE ' + predicate,
+                                  (datetime.now().isoformat(), *values))
+        return ('deleted' if delete else 'inactive') if cursor.rowcount else 'unchanged'
+
+
+def _trigger_value(kind, config):
+    from .reminder_presentation import local_datetime
+    if kind == 'datetime':
+        at = local_datetime(config.get('datetime'))
+        if at:
+            return at.replace(tzinfo=None)
+    if kind == 'cron' and config.get('cron'):
+        return ' '.join(config['cron'].split())
+    return config
+
+
+def create_reminder_once(req: TaskCreateRequest) -> tuple[ScheduledTask, bool]:
+    """Serialize retries; distinct reminder titles may share a trigger."""
+    with _get_conn() as conn:
+        conn.execute('BEGIN IMMEDIATE')
+        rows = conn.execute(
+            """SELECT * FROM scheduled_tasks WHERE is_active=1 AND trigger_type=?
+               AND trim(title)=? AND task_type IN ('reminder','message') ORDER BY created_at""",
+            (req.trigger_type, req.title.strip()),
+        )
+        target = _trigger_value(req.trigger_type, req.trigger_config)
+        for row in rows:
+            existing = _row_to_task(row)
+            if _trigger_value(existing.trigger_type, existing.trigger_config) == target:
+                return existing, False
+        return _insert_task(conn, req), True
+
+
+class ScheduleOverlap(ValueError):
+    """A recovered action did not distinguish an existing task at this time."""
+
+
+def _self_task_slot(kind, config):
+    value = _trigger_value(kind, config)
+    if isinstance(value, datetime):
+        return value.replace(second=0, microsecond=0)
+    return value if kind == 'cron' and isinstance(value, str) else None
+
+
+def create_self_task_once(req: TaskCreateRequest, *, separate_from=None) -> tuple[ScheduledTask, bool]:
+    """Serialize assistant scheduling across chat, reminders and proactive actions.
+
+    Only a recovered action supplies separate_from. Its comparison must still
+    cover the live tasks at write time, including concurrent additions.
+    """
+    slot = _self_task_slot(req.trigger_type, req.trigger_config)
+    if slot is None:
+        raise ValueError('自主任务需要有效的执行时间或周期')
+    fields = ('title', 'reason', 'description', 'execution_prompt', 'tool_name', 'tool_params',
+              'notify_method', 'alarm_enabled', 'message_content', 'max_rounds', 'trigger_window_seconds')
+    with closing(_get_conn()) as conn, conn:
+        conn.execute('BEGIN IMMEDIATE')
+        rows = conn.execute("""SELECT * FROM scheduled_tasks WHERE task_type='self_task'
+                               AND is_active=1 AND trigger_type=? ORDER BY created_at""", (req.trigger_type,))
+        unchecked = []
+        for row in rows:
+            task = _row_to_task(row)
+            if _self_task_slot(task.trigger_type, task.trigger_config) != slot:
+                continue
+            if task.trigger_type == 'datetime' and task.last_triggered_at:
+                last = _trigger_value('datetime', {'datetime': task.last_triggered_at})
+                if isinstance(last, datetime) and last >= _trigger_value('datetime', task.trigger_config):
+                    continue
+            if all(getattr(task, key) == getattr(req, key) for key in fields):
+                return task, False
+            if separate_from is not None and task.id not in separate_from:
+                unchecked.append(task.title)
+        if unchecked:
+            raise ScheduleOverlap('同一时段已有「' + '」「'.join(unchecked) + '」，本次补调用未另建排期。')
+        return _insert_task(conn, req), True
 
 
 def get_task(task_id: str) -> Optional[ScheduledTask]:
@@ -272,38 +358,10 @@ def list_tasks(include_inactive: bool = False) -> List[ScheduledTask]:
         return [_row_to_task(r) for r in rows]
 
 
-def get_proactive_schedule_snapshot(now: Optional[datetime] = None) -> Dict[str, Any]:
-    """Read the current queue and recent checkup volume for proactive messages."""
-    now = now or datetime.now()
-    cutoff = (now - timedelta(hours=24)).isoformat()
-    with closing(_get_conn()) as conn:
-        active_rows = conn.execute(
-            "SELECT * FROM scheduled_tasks WHERE is_active=1 ORDER BY created_at DESC LIMIT 50"
-        ).fetchall()
-        active_totals = conn.execute(
-            "SELECT COUNT(*) AS total, "
-            "SUM(CASE WHEN task_type='self_task' AND title LIKE '查岗%' THEN 1 ELSE 0 END) AS checkups, "
-            "SUM(CASE WHEN task_type IN ('reminder', 'message', 'inconsistency') THEN 1 ELSE 0 END) AS reminders "
-            "FROM scheduled_tasks WHERE is_active=1"
-        ).fetchone()
-        recent_checkup_count = conn.execute(
-            "SELECT COUNT(*) FROM scheduled_tasks "
-            "WHERE created_by='ai' AND task_type='self_task' "
-            "AND title LIKE '查岗%' AND created_at>=?",
-            (cutoff,),
-        ).fetchone()[0]
-    return {
-        "active_tasks": [_row_to_task(row) for row in active_rows],
-        "active_count": active_totals["total"],
-        "active_checkup_count": active_totals["checkups"] or 0,
-        "active_reminder_count": active_totals["reminders"] or 0,
-        "recent_checkup_count": recent_checkup_count,
-    }
-
-
 def get_due_tasks() -> List[ScheduledTask]:
-    """获取当前到期的活跃任务"""
+    """获取当前到期的活跃任务（顺带清掉已经过去的跳过标记）"""
     now = datetime.now()
+    now_key = now.strftime("%Y-%m-%dT%H:%M")
     results = []
     with _get_conn() as conn:
         rows = conn.execute(
@@ -311,6 +369,10 @@ def get_due_tasks() -> List[ScheduledTask]:
         ).fetchall()
     for row in rows:
         task = _row_to_task(row)
+        if task.skip_occurrence and task.skip_occurrence < now_key:
+            # 这个跳过的触发时刻已经过去，标记自动失效，任务下次照常触发
+            update_task(task.id, {"skip_occurrence": ""})
+            task.skip_occurrence = ""
         if _is_due(task, now):
             results.append(task)
     return results
@@ -347,6 +409,9 @@ def _is_due(task: ScheduledTask, now: datetime) -> bool:
             return False
         if not _match_cron(parts, now):
             return False
+        # 「取消一次」：被跳过的那个触发分钟不触发，任务本身保留
+        if task.skip_occurrence and now.strftime("%Y-%m-%dT%H:%M") == task.skip_occurrence:
+            return False
         if task.last_triggered_at is None:
             return True
         # 同一分钟内不重复触发
@@ -355,6 +420,22 @@ def _is_due(task: ScheduledTask, now: datetime) -> bool:
             return False
         return True
     return False
+
+
+def next_cron_occurrence(parts: list, after: datetime, *, horizon_days: int = 400) -> Optional[datetime]:
+    """从 after 之后找出下一次 cron 触发时刻（分钟精度）。
+
+    after 所在分钟不算，避免"跳过下一次"时把当前这一分钟算进去。
+    """
+    if len(parts) < 5:
+        return None
+    cursor = (after + timedelta(minutes=1)).replace(second=0, microsecond=0)
+    end = after + timedelta(days=horizon_days)
+    while cursor <= end:
+        if _match_cron(parts, cursor):
+            return cursor
+        cursor += timedelta(minutes=1)
+    return None
 
 
 def _match_cron(parts: list, dt: datetime) -> bool:
@@ -403,8 +484,9 @@ def create_pending_reminder(pending: PendingReminder) -> str:
                 recheck_stage, resolved, reminder_type,
                 workflow_state, alarm_id, alarm_scheduled_at,
                 alarm_trigger_at, alarm_dismissed_at, grace_due_at,
-                resolved_at, last_error, alarm_cancel_pending)
-               VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)""",
+                resolved_at, last_error, alarm_cancel_pending,
+                task_created_at, review_due_at, decision_json, task_schedule_json)
+               VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)""",
             (
                 pending.id, pending.task_id, pending.task_title,
                 pending.reason, pending.ai_context,
@@ -416,6 +498,8 @@ def create_pending_reminder(pending: PendingReminder) -> str:
                 pending.alarm_dismissed_at, pending.grace_due_at,
                 pending.resolved_at, pending.last_error,
                 pending.alarm_cancel_pending,
+                pending.task_created_at, pending.review_due_at, pending.decision_json,
+                pending.task_schedule_json,
             ),
         )
     return pending.id

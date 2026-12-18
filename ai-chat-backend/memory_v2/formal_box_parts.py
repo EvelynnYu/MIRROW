@@ -6,6 +6,18 @@ from hashlib import sha256
 VERSION = 'source-parts-v1'
 
 
+def canonical_part(value, *, source=None):
+    """Resolve alternate spellings of the same address, without inferring a source."""
+    if not isinstance(value, str):
+        return value
+    match = re.fullmatch(r'(?:s)?([1-9]\d*):(?:p)?([1-9]\d*)', value)
+    if match:
+        return f's{match[1]}:p{match[2]}'
+    if source and re.fullmatch(r'p[1-9]\d*', value):
+        return f'{source}:{value}'
+    return value
+
+
 def parts(ref, content):
     # Punctuation only supplies stable addresses. The model sees the complete
     # message and decides which addresses describe each affair.

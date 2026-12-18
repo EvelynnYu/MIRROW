@@ -1,7 +1,7 @@
 .social-feed-filters { display:flex; flex-wrap:wrap; align-items:center; gap:10px; padding:10px 16px; border-bottom:1px solid var(--border-color,#ddd); background:var(--bg-primary,#fff); flex:0 0 auto; }
 .social-feed-filter-segments { display:flex; padding:3px; border-radius:13px; background:var(--bg-secondary,#f4f1f6); }
 .social-feed-filter-segments button { min-height:40px; min-width:48px; padding:5px 10px; border:0; border-radius:10px; background:transparent; color:var(--text-secondary,#726875); font-size:13px; cursor:pointer; }
-.social-feed-filter-segments button[aria-pressed=true] { color:var(--text-primary,#514164); background:color-mix(in srgb,#b8a4de 22%,var(--bg-primary,#fff)); box-shadow:0 2px 6px #00000008; }
+.social-feed-filter-segments button[aria-pressed=true] { color:var(--text-primary,#514164); background:rgba(184,164,222,.22); box-shadow:0 2px 6px #00000008; }
 .social-feed-filter-segments button:disabled { opacity:.35; cursor:not-allowed; }
 .social-source-label { display:block; width:fit-content; margin:10px 0 0 auto; border:0; padding:2px 0; background:transparent; color:var(--text-secondary,#827875); font-size:11px; line-height:1.6; font-weight:400; letter-spacing:.02em; }
 button.social-source-label { cursor:pointer; min-height:36px; }
@@ -54,4 +54,28 @@ button.social-source-label { cursor:pointer; min-height:36px; }
   .social-feed-comment-box input,.social-feed-compose-sheet textarea { font-size:16px; }
   .social-feed-fab { width:48px; height:48px; right:16px; bottom:calc(16px + env(safe-area-inset-bottom)); }
   .social-feed-comments { margin-top:8px; }
+}
+
+.app:not(.night-mode) .social-feed-filters {
+  border-bottom: 1px solid var(--ms-hair, rgba(70, 110, 160, 0.13));
+  background: rgba(247, 251, 255, 0.9);
+  -webkit-backdrop-filter: blur(10px);
+  backdrop-filter: blur(10px);
+}
+.app:not(.night-mode) .social-feed-filter-segments {
+  border: 1px solid var(--ms-hair, rgba(70, 110, 160, 0.13));
+  background: rgba(235, 243, 251, 0.88);
+}
+.app:not(.night-mode) .social-feed-filter-segments button {
+  color: var(--ms-ink-soft, #66768e);
+}
+.app:not(.night-mode) .social-feed-filter-segments button[aria-pressed=true] {
+  color: var(--ms-cyan-deep, #0e8ba3);
+  background: #ffffff;
+  box-shadow: inset 0 -1.5px 0 var(--ms-cyan, #12a9c4), 0 4px 10px -6px rgba(60, 90, 140, 0.32);
+}
+.app:not(.night-mode) .social-timeline-shelf {
+  border-color: rgba(255, 255, 255, 0.92);
+  background: var(--ms-glass, linear-gradient(160deg, rgba(255, 255, 255, 0.92), rgba(255, 255, 255, 0.66)));
+  box-shadow: var(--ms-bevel), var(--ms-shadow-sm);
 }

@@ -13,7 +13,7 @@ ROOT = Path(__file__).resolve().parent
 LOCK = threading.RLock()
 INSTANCE = uuid.uuid4().hex
 LABELS = {'self': '自我书', 'interest': '兴趣爱好', 'world': '世界书', 'other': '他者书',
-          'brief': '认知摘要', 'source_preparation': '认知原料准备', 'memory_v2': 'Memory V2',
+          'scp': 'SCP', 'brief': '认知摘要', 'source_preparation': '认知原料准备', 'memory_v2': 'Memory V2',
           'diary_generation': '日记生成', 'diary_backfill': '日记补全',
           'daily_aggregation': '身体聚合', 'social_feed_summary': '朋友圈收尾',
           'unified_analysis': '认知整理', 'habit': '习惯复核'}
@@ -37,6 +37,7 @@ REASONS = {'invalid_references': '候选的来源引用缺失或无法定位；�
 REASONS.update({
     'book_no_changes_object': '模型返回了普通文字，未交可写入的词条。',
     'book_changes_pending': '本次认知书有词条待核对。',
+    'brief_themes_pending': '认知简版还有主题待处理。',
     'memory_encoding_failed': '当日记忆编码尚未完成；已成功批次保留，等待从失败处恢复。',
     'memory_continuation_pending': '当天日结已完成；跨日事件关联尚待处理，不重新生成当天记忆。',
     'memory_scene_pending': '事件日结已完成；派生场景整理尚待恢复。',
@@ -137,6 +138,7 @@ def observed_tasks(state):
         roots_by_id[root_id] = d
         if date not in roots or p.stat().st_mtime_ns > roots[date][0]:
             roots[date] = (p.stat().st_mtime_ns, d, root_id)
+    latest_brief_date = max((date for date, (_, d, _) in roots.items() if d.get('brief', {}).get('source_revision')), default='')
     for date, (_, d, root_id) in roots.items():
         from day_end_issue_evidence import habit_observation
         habit_key = key(date, 'habit')
@@ -179,6 +181,12 @@ def observed_tasks(state):
                     'updated_at': d.get('completed_at') or d.get('started_at', '')}
                 if d.get('book_contract') == 'four-book-digestion-v1' and lane in {'self', 'interest'}:
                     observed[key(date, lane)]['shared_book_root'] = d['id']
+            elif status == 'completed_with_rejections' and lane == 'brief' and date == latest_brief_date:
+                from day_end_issue_evidence import pending_brief_count
+                count = pending_brief_count(ROOT, d['brief'])
+                if count:
+                    observed[key(date, lane)] = {'date': date, 'lane': lane, 'code': 'brief_themes_pending',
+                        'updated_at': d.get('completed_at', ''), 'detail_reason': f'认知简版还有 {count} 个主题待处理。'}
             elif status == 'completed_with_rejections' and d.get('lane_results', {}).get(lane, {}).get('pending_changes'):
                 receipt = d['lane_results'][lane]
                 details = [f"第 {x['index']} 条：{x['reason']}" if 'index' in x else x['reason']

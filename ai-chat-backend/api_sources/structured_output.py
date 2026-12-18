@@ -1,13 +1,17 @@
-"""Preserve the full output contract when a GPT source selects prompt JSON."""
+"""Preserve output contracts for transports without native schema support."""
 from copy import deepcopy
 import json
 
 
 def uses_prompt_schema(source, json_mode, response_format):
     model = source['model']
-    return bool(json_mode and model['profile'] == 'gpt-reasoning'
-                and model['json_mode'] == 'prompt'
-                and source['station']['protocol'] in {'openai-chat', 'openai-responses'}
+    station = source['station']
+    prompt_gpt = (model['profile'] == 'gpt-reasoning' and model['json_mode'] == 'prompt'
+                  and station['protocol'] in {'openai-chat', 'openai-responses'})
+    official_deepseek_chat = (model['profile'] == 'deepseek'
+        and station.get('id') in {'deepseek_direct', 'deepseek_expression', 'deepseek_main'}
+        and station['protocol'] == 'openai-chat')
+    return bool(json_mode and (prompt_gpt or official_deepseek_chat)
                 and response_format and response_format.get('type') == 'json_schema')
 
 

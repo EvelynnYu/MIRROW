@@ -636,6 +636,36 @@ class EventChronicleDB:
                 logger.warning(f'Scene 编辑后重算失败（消息已更新）: {exc}')
         return updated
 
+    def complete_voice_transcription(self, session_id, message_id, job_id, expected_content, text, status):
+        """CAS the two voice fields; never resurrect, reorder or rebuild scene topology."""
+        with self._lock:
+            with sqlite3.connect(self.db_path, timeout=10) as conn:
+                conn.row_factory = sqlite3.Row
+                conn.execute('BEGIN IMMEDIATE')
+                row = conn.execute('SELECT * FROM conversation_messages WHERE session_id=? AND message_id=? AND role=?',
+                                   (session_id, message_id, 'user')).fetchone()
+                if not row:
+                    return None
+                saved = dict(row)
+                attachment = json.loads(saved.get('voice_attachment') or '{}')
+                if (attachment.get('transcription_id') != job_id
+                        or attachment.get('path') != f'/voice/user/{job_id}.wav'):
+                    return None
+                if attachment.get('transcription_status') != 'pending':
+                    # SQL may have committed before a cache/observer failure.
+                    expected_final = (text or expected_content) if expected_content == '🔈 语音消息' else expected_content
+                    return saved if attachment.get('transcription_status') == status and attachment.get('text') == text and saved['content'] == expected_final else None
+                if saved['content'] != expected_content:
+                    return None  # Manual edits own their text.
+                attachment.update(text=text, transcription_status=status)
+                content = (text or expected_content) if expected_content == '🔈 语音消息' else expected_content
+                encoded = json.dumps(attachment, ensure_ascii=False)
+                conn.execute('UPDATE conversation_messages SET content=?,voice_attachment=? WHERE session_id=? AND message_id=?',
+                             (content, encoded, session_id, message_id))
+                conn.commit()
+                return {**saved, 'content': content, 'voice_attachment': encoded}
+
+
     def update_message_tool_calls(self, message_id: str, tool_calls_json: str) -> bool:
         """按 message_id 更新 tool_calls 列（语音注入 voice_path 后同步 SQLite 用）。
 
@@ -1189,7 +1219,7 @@ def _read_yesterday_messages_formatted(target_date: str=None) -> Optional[str]:
         if is_user:
             lines.append(f'[{ts}] 人类伙伴说{voice_marker}：{content}')
         elif m['role'] == 'system':
-            lines.append(f'[{ts}] [群聊摘要] {content[:300]}')
+            lines.append(f'[{ts}] [系统] {content[:300]}')
         elif is_sentinel:
             lines.append(f'[{ts}] AI🛡️：{content}')
         elif is_reminder:

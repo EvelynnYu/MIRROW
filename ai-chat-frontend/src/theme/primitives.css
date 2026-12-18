@@ -1,0 +1,169 @@
+/* Mirrorshadow 镜影：遵循 Chrome 103 兼容目标与公开外观约定。
+   提供统一页头、霜白玻璃卡、AI 冷青光脊观测卡、虹彩/细冷线按钮、表单与等宽读数样式。
+   兼容目标 chrome103：遵循 Chrome 103 兼容目标与公开外观约定。 */
+
+/* 1. 纯琉璃光学极简页头（替换旧 mirrorRoom 水彩画横幅） */
+.app:not(.night-mode) :is(
+  .settings-header,
+  .memory-library .memory-header,
+  .events-header,
+  .reading-header,
+  .persona-page-header,
+  .monitor-v2-header,
+  .image-gallery-header,
+  .social-feed-header,
+  .ms-page-header
+) {
+  background-color: var(--ms-base);
+  background-image:
+    radial-gradient(48% 120% at 8% 0%, rgba(127, 225, 238, 0.18), transparent 68%),
+    radial-gradient(44% 120% at 92% 0%, rgba(198, 176, 255, 0.18), transparent 68%),
+    repeating-linear-gradient(90deg, rgba(18, 169, 196, 0.032) 0 1px, transparent 1px 24px),
+    repeating-linear-gradient(0deg, rgba(125, 88, 224, 0.024) 0 1px, transparent 1px 24px),
+    linear-gradient(180deg, rgba(252, 254, 255, 0.96), rgba(244, 248, 253, 0.9));
+  background-size: auto;
+  background-position: center;
+  background-repeat: no-repeat;
+  border-bottom: 1px solid transparent;
+  border-image: linear-gradient(90deg, transparent, rgba(18, 169, 196, 0.34) 26%, rgba(125, 88, 224, 0.32) 74%, transparent) 1;
+}
+
+.app:not(.night-mode) :is(
+  .settings-header,
+  .memory-library .memory-header,
+  .events-header,
+  .reading-header,
+  .persona-page-header,
+  .monitor-v2-header,
+  .image-gallery-header,
+  .social-feed-header,
+  .ms-page-header
+) :is(h1, h2, h3) {
+  font-family: var(--ms-serif);
+  color: var(--ms-ink);
+  letter-spacing: 0.04em;
+}
+
+.app:not(.night-mode) :is(.settings-eyebrow, .monitor-eyebrow, .memory-library-eyebrow, .ms-eyebrow) {
+  font-family: var(--ms-mono);
+  font-size: 10px;
+  font-weight: 600;
+  letter-spacing: 0.18em;
+  color: var(--ms-cyan-deep);
+}
+
+/* 2. 标准画布与玻璃卡片原语 */
+.app:not(.night-mode) .ms-page {
+  background-color: var(--ms-base);
+  background-image:
+    radial-gradient(45% 30% at 14% 8%, rgba(127, 225, 238, 0.14), transparent 70%),
+    radial-gradient(45% 32% at 88% 82%, rgba(198, 176, 255, 0.14), transparent 70%),
+    linear-gradient(180deg, #f8fbfe, #eff4fa 70%, #f3f6fb);
+  color: var(--ms-ink);
+}
+
+.app:not(.night-mode) .ms-glass-card {
+  color: var(--ms-ink);
+  border: 1px solid var(--ms-hair-2);
+  border-radius: 16px;
+  background: var(--ms-glass);
+  box-shadow: var(--ms-bevel), var(--ms-shadow-sm);
+}
+
+.app:not(.night-mode) .ms-glass-card-k {
+  position: relative;
+  overflow: hidden;
+  color: var(--ms-ink-2);
+  border: 1px solid rgba(18, 169, 196, 0.22);
+  border-radius: 16px;
+  background:
+    repeating-linear-gradient(0deg, rgba(18, 169, 196, 0.03) 0 1px, transparent 1px 4px),
+    linear-gradient(160deg, rgba(255, 255, 255, 0.94), rgba(238, 250, 253, 0.78));
+  box-shadow: var(--ms-bevel), 0 12px 28px -20px rgba(18, 169, 196, 0.55);
+}
+
+.app:not(.night-mode) .ms-glass-card-k::before {
+  content: '';
+  position: absolute;
+  left: 0;
+  top: 12px;
+  bottom: 12px;
+  width: 2px;
+  border-radius: 2px;
+  background: linear-gradient(180deg, #3fd4e6, var(--ms-cyan) 60%, rgba(18, 169, 196, 0));
+  box-shadow: 0 0 8px var(--ms-cyan-glow);
+  pointer-events: none;
+}
+
+/* 3. 控件、输入与读数原语 */
+.app:not(.night-mode) .ms-btn-primary {
+  border: 0;
+  border-radius: 11px;
+  color: #fff;
+  background: var(--ms-btn-iris);
+  box-shadow: 0 8px 20px -10px var(--ms-violet-glow);
+  cursor: pointer;
+  transition: filter 0.16s, transform 0.12s;
+}
+
+.app:not(.night-mode) .ms-btn-primary:hover:not(:disabled) {
+  filter: brightness(1.04);
+}
+
+.app:not(.night-mode) .ms-btn-primary:active:not(:disabled) {
+  transform: scale(0.98);
+}
+
+.app:not(.night-mode) .ms-btn-ghost {
+  border: 1px solid var(--ms-hair-2);
+  border-radius: 11px;
+  color: var(--ms-ink-2);
+  background: rgba(255, 255, 255, 0.84);
+  box-shadow: var(--ms-bevel);
+  cursor: pointer;
+  transition: border-color 0.16s, color 0.16s, background-color 0.16s;
+}
+
+.app:not(.night-mode) .ms-btn-ghost:hover:not(:disabled) {
+  color: var(--ms-cyan-deep);
+  border-color: rgba(18, 169, 196, 0.42);
+  background: rgba(236, 251, 253, 0.82);
+}
+
+.app:not(.night-mode) .ms-field {
+  color: var(--ms-ink);
+  background: rgba(255, 255, 255, 0.92);
+  border: 1px solid var(--ms-hair-2);
+  border-radius: 10px;
+  outline: none;
+  transition: border-color 0.16s, box-shadow 0.16s;
+}
+
+.app:not(.night-mode) .ms-field:focus {
+  border-color: var(--ms-cyan);
+  box-shadow: 0 0 0 3px rgba(18, 169, 196, 0.14);
+}
+
+.app:not(.night-mode) .ms-pill {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  padding: 3px 10px;
+  border-radius: 999px;
+  border: 1px solid rgba(18, 169, 196, 0.25);
+  background: rgba(236, 251, 253, 0.85);
+  color: var(--ms-cyan-deep);
+  font-size: 11px;
+  font-weight: 550;
+}
+
+.ms-mono-num {
+  font-family: var(--ms-mono);
+  font-variant-numeric: tabular-nums;
+}
+
+@keyframes ms-spin { to { transform: rotate(360deg); } }
+@keyframes ms-pop-in {
+  from { opacity: 0; transform: translateY(4px) scale(0.96); }
+  to { opacity: 1; transform: translateY(0) scale(1); }
+}

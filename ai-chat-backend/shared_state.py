@@ -129,7 +129,6 @@ from datetime import datetime as _dt
 from typing import Optional as _Opt
 _last_private_chat_time: _Opt[_dt] = None
 _last_private_chat_time_resolved: bool = False
-_last_group_chat_time: _Opt[_dt] = None
 
 def set_last_private_chat_time(dt: _dt):
     global _last_private_chat_time, _last_private_chat_time_resolved
@@ -142,7 +141,7 @@ def _restore_last_private_chat_time() -> _Opt[_dt]:
     ``last_reply_time.json`` belongs to the mode switch and describes the
     physical/activation clock.  It is deliberately not used here: a AI push,
     notification, or an old device-idle timestamp must never become evidence
-    that A-Ning sent a private message.  The conversation chronicle is the
+    that the user sent a private message.  The conversation chronicle is the
     authority for this fact.
     """
     try:
@@ -190,14 +189,6 @@ def get_last_private_chat_time(resolve_from_store: bool=True) -> _Opt[_dt]:
         _last_private_chat_time_resolved = True
     return _last_private_chat_time
 
-def set_last_group_chat_time(dt: _dt):
-    global _last_group_chat_time
-    _last_group_chat_time = dt
-
-def get_last_group_chat_time() -> _Opt[_dt]:
-    return _last_group_chat_time
-_last_k_group_context: str = ''
-_last_peer_group_context: str = ''
 _mobile_ws_count: int = 0
 
 def get_mobile_connected() -> bool:

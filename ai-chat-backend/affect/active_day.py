@@ -22,7 +22,8 @@ def read_active_days(folder, items, *, session_id='', now=''):
     """
     folder = Path(folder)
     refs = {item['component_id']: [ref for ref in item.get('source_refs', [])
-            if ref.get('relation') in {'self_report', 'causal'}] for item in items}
+            if ref.get('relation') in ({'self_report'} if item.get('owner') == 'k_self'
+                and item.get('authorship') != 'human_correction' else {'self_report', 'causal'})] for item in items}
     messages = {ref['source_id'] for group in refs.values() for ref in group
                 if ref.get('source_type') == 'conversation_message'}
     activities = {ref['source_id'] for group in refs.values() for ref in group

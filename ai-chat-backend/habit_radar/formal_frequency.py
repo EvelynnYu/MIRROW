@@ -1,5 +1,6 @@
 """Occurrence identity from formal boxes, shared evidence and actual receipts."""
 import json
+import re
 from hashlib import sha256
 
 from memory_v2.behavior_evidence import FORMAL_VERSION
@@ -8,9 +9,11 @@ from .frequency import FrequencyEvidence
 
 
 def behavior_label(label):
-    # The formal vocabulary calls this action 催睡. A published legacy day
-    # also uses its unabbreviated spelling. Keep distinct acts like 催午休.
-    return '催睡' if label == '催睡觉' else label
+    # Different formal days use several labels for prompting someone to sleep.
+    # Totals and ordinals must group the same witnessed behavior before counting days.
+    if isinstance(label, str) and re.fullmatch(r'(?:催|劝|提醒|叮嘱|督促)(?:去)?睡(?:觉)?', label):
+        return '催睡'
+    return label
 
 
 def receipt_occurrence(row):

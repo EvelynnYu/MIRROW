@@ -1,5 +1,7 @@
 # MIRROW · 本地单用户源码骨架
 
+2026-12-17 同步已公开模块的近期迭代：包括 Web 前端「琉璃镜」界面与消息悬浮操作胶囊、`api_sources` 通用渠道与用量治理、语音异步转写、小红书行动回执与电源托管/游戏展示增量更新，以及 Android 心率中继线程化改造；私有、未公开与外设相关模块均未纳入。[本次更新说明](docs/RELEASE_20261217_UPDATE.md)。
+
 2026-12-14 新增**自主电源托管与 Windows 定时唤醒联动**（`windows_power_mcp` + `ai-chat-backend/power_manager` + 漫想 `POWER_SCHEDULE` + 哨兵 4 类苏醒触发与记忆召回 + 前端「AI 的身体 → 电源托管」设置页）。独立的零私有依赖 MCP 包发布在 [Windows Power MCP v0.3.0](https://github.com/EvelynnYu/MIRROW/releases/tag/windows-power-mcp-v0.3.0)（亦随仓库根目录 `windows_power_mcp/` 提供），已内置配对的本地 Web 设置界面 `windows-power-mcp-ui`（或 `python -m windows_power_mcp --ui`），单独下载 MCP 包即可直接管理策略、默认作息、定时计划与历史记录。
 
 2026-12-04 整理了公开版的设备工具、聊天上下文和移动端入口。小衣柜作为独立 MCP 发布，可从[小衣柜发布页](https://github.com/EvelynnYu/MIRROW/releases/tag/wardrobe-mcp-v0.1.0)下载并接入。

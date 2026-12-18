@@ -162,6 +162,66 @@ class ConversationManager:
                 logger.warning(f'load_conversation: summaries 读取失败 [{e}]')
         return ConversationData(session_id=session_id, messages=messages, summaries=summaries, topic_state=topic_state)
 
+    def load_topic_state(self, session_id: str) -> TopicState:
+        # 话题状态：优先 SQLite topic_state 表，回退 V1 JSON
+        topic_state = None
+        try:
+            from event_chronicle import get_global_chronicle
+            chronicle = get_global_chronicle()
+            ts_data = chronicle.get_topic_state(session_id)
+            if ts_data:
+                topic_state = TopicState(
+                    is_topic_active=bool(ts_data.get("is_active")),
+                    topic_start_time=ts_data.get("start_time") or None,
+                    topic_message_count=ts_data.get("message_count", 0),
+                    topic_round_count=ts_data.get("round_count", 0),
+                    last_activity_time=ts_data.get("last_activity_time") or datetime.now().isoformat(),
+                    last_message_role=ts_data.get("last_message_role") or None,
+                    drift_detection_start=ts_data.get("drift_detection_start", 0),
+                    manually_ended=bool(ts_data.get("manually_ended", 0)),
+                    ended_at=ts_data.get("ended_at") or None,
+                )
+        except Exception as e:
+            logger.warning(f"load_conversation: SQLite topic_state 读取失败 [{e}]")
+
+        # 回退：V1 JSON（兼容旧数据）
+        if not topic_state:
+            filepath = self._get_file_path(session_id)
+            if os.path.exists(filepath):
+                try:
+                    with open(filepath, 'r', encoding='utf-8') as f:
+                        data = json.load(f)
+                    if data.get("topic_state"):
+                        topic_state = TopicState(**data["topic_state"])
+                except Exception as e:
+                    logger.warning(f"load_conversation: V1 JSON topic_state 读取失败 [{e}]")
+
+        # 仍然没有 → 创建默认
+        if not topic_state:
+            topic_state = TopicState(last_activity_time=datetime.now().isoformat())
+
+        return topic_state
+
+    def load_conversation_metadata(self, session_id: str) -> ConversationData:
+        """话题状态和旧版摘要独立于消息表，可单独读取、保存。"""
+        # 摘要仍从 V1 JSON 读取（后续可迁移）
+        summaries = []
+        filepath = self._get_file_path(session_id)
+        if os.path.exists(filepath):
+            try:
+                with open(filepath, 'r', encoding='utf-8') as f:
+                    data = json.load(f)
+                summaries = [Summary(**s) for s in data.get("summaries", [])]
+            except Exception as e:
+                logger.warning(f"load_conversation: summaries 读取失败 [{e}]")
+
+        return ConversationData(
+            session_id=session_id,
+            summaries=summaries,
+            topic_state=self.load_topic_state(session_id)
+        )
+
+
     def save_conversation(self, conversation: ConversationData) -> None:
         """保存会话数据（话题状态写 SQLite topic_state 表，V1 JSON 作为备份）"""
         if conversation.topic_state:

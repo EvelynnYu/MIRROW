@@ -11,12 +11,14 @@ from __future__ import annotations
 import asyncio
 from dataclasses import dataclass, field
 import hashlib
+from functools import cached_property
 import logging
 import os
 from pathlib import Path
 import re
 import sqlite3
 import threading
+from time import perf_counter
 from typing import Any, Iterable, Optional
 
 
@@ -51,11 +53,10 @@ _SOURCE_LABELS = {
     "events": "重要事件",
     "diary": "日记",
     "calendar": "纪念日",
-    "open_loops": "已结束开放线索",
+    "open_loops": "已结束的挂念",
     "experiences": "相关经历",
     "wander": "漫想经历",
     "essays": "随笔",
-    "federated_room": "跨家群聊原话",
 }
 
 
@@ -150,7 +151,11 @@ class SearchDocument:
     role: str = ""
     metadata: dict[str, Any] = field(default_factory=dict)
 
-    @property
+    @cached_property
+    def normalized_text(self) -> str:
+        return _normalized(self.text)
+
+    @cached_property
     def content_hash(self) -> str:
         return hashlib.sha256(self.text.encode("utf-8")).hexdigest()[:20]
 
@@ -192,15 +197,25 @@ class SearchHit:
         }
 
 
-def _rows_to_conversation_documents(rows: Iterable[sqlite3.Row], *, exclude_text: str = '') -> list[SearchDocument]:
+def _rows_to_conversation_documents(rows: Iterable[sqlite3.Row], *, exclude_text: str = '', cache=None) -> list[SearchDocument]:
     from context_builder.event_history_adapter import adapt_history_for_context
 
-    groups: dict[tuple[str, str], list[dict[str, Any]]] = {}
+    # Resolve live domain facts and mixed legacy/new receipts before partitioning.
+    projected = adapt_history_for_context([dict(row) for row in rows])
     excluded = _normalized(sanitize_archive_text(exclude_text, limit=None))
-    for item in adapt_history_for_context([dict(row) for row in rows]):
+    if cache is not None:
+        return cache.documents(projected, excluded)
+    return _windows_for_clean_rows(
+        ({**row, 'content': sanitize_archive_text(row.get('content'), limit=None)} for row in projected),
+        excluded=excluded)
+
+
+def _windows_for_clean_rows(rows, *, excluded='') -> list[SearchDocument]:
+    groups: dict[tuple[str, str], list[dict[str, Any]]] = {}
+    for item in rows:
         # Sanitize the whole message before splitting, so protocol/secret
         # boundaries cannot be broken into apparently harmless fragments.
-        content = sanitize_archive_text(item.get("content"), limit=None)
+        content = item['content']
         if not content or (excluded and excluded in _normalized(content)):
             continue
         key = (str(item.get("active_date") or ""), str(item.get("session_id") or ""))
@@ -218,7 +233,7 @@ def _rows_to_conversation_documents(rows: Iterable[sqlite3.Row], *, exclude_text
                 '_part_offset': offset, '_part_index': index + 1, '_part_count': len(parts)})
 
     documents: list[SearchDocument] = []
-    labels = {"user": "你", "assistant": "AI", "system": "系统事实"}
+    labels = {"user": "人类伙伴", "assistant": "K", "system": "系统事实"}
     # Two-message overlap catches facts split at a boundary without turning
     # the whole archive into thousands of near-duplicate result windows.
     window_size, max_chars = 10, 2600
@@ -230,7 +245,7 @@ def _rows_to_conversation_documents(rows: Iterable[sqlite3.Row], *, exclude_text
             window, lines, size = [], [], 0
             for msg in messages[start:start + window_size]:
                 part_label = f"（同条消息·第{msg['_part_index']}/{msg['_part_count']}段）" if msg['_part_count'] > 1 else ''
-                line = f"[{labels.get(str(msg.get('role') or ''), 'AI')}{part_label}] {msg['content']}"
+                line = f"[{labels.get(str(msg.get('role') or ''), 'K')}{part_label}] {msg['content']}"
                 line = sanitize_archive_text(line, limit=None)
                 added = len(line) + bool(lines)
                 if lines and size + added > max_chars:
@@ -275,11 +290,16 @@ class BookshelfSearchService:
         self.query_instruction = query_instruction
         self._index_lock = threading.Lock()
         self._async_lock = asyncio.Lock()
+        from .bookshelf_window_cache import ConversationWindowCache
+        from .bookshelf_vector_cache import BookshelfVectorCache
+        derived = Path(self.cache_path).with_suffix('.search.db')
+        self._windows = ConversationWindowCache(derived)
+        self._semantic_cache = BookshelfVectorCache(self.cache_path, derived)
 
     def _load_documents(self, sources: set[str], *, exclude_text: str = '') -> list[SearchDocument]:
         if not os.path.isfile(self.db_path):
             return []
-        conn = sqlite3.connect(self.db_path, timeout=10)
+        conn = sqlite3.connect(Path(self.db_path).resolve().as_uri() + '?mode=ro', uri=True, timeout=10)
         conn.row_factory = sqlite3.Row
         docs: list[SearchDocument] = []
         try:
@@ -292,7 +312,7 @@ class BookshelfSearchService:
                     f"{event_col}, {calls_col} FROM conversation_messages "
                     "ORDER BY active_date, session_id, timestamp, id"
                 ).fetchall()
-                docs.extend(_rows_to_conversation_documents(rows, exclude_text=exclude_text))
+                docs.extend(_rows_to_conversation_documents(rows, exclude_text=exclude_text, cache=self._windows))
             if "bookmarks" in sources:
                 rows = conn.execute(
                     "SELECT id, original_msg_id, session_id, original_timestamp, collected_by, "
@@ -350,71 +370,8 @@ class BookshelfSearchService:
         return self._embedder
 
     def _document_vectors(self, documents: list[SearchDocument]):
-        """Reuse unchanged vectors from a safe NPZ sidecar and encode the rest."""
-        import numpy as np
-
         with self._index_lock:
-            cached: dict[tuple[str, str], Any] = {}
-            cached_by_id: dict[str, tuple[str, Any]] = {}
-            if os.path.isfile(self.cache_path):
-                try:
-                    # Materialize arrays then release the NPZ handle before
-                    # replacing this file; Windows rejects replacing an open ZIP.
-                    with np.load(self.cache_path, allow_pickle=False) as data:
-                        ids = data["ids"].tolist()
-                        hashes = data["hashes"].tolist()
-                        vectors = data["vectors"]
-                    if len(ids) == len(hashes) == len(vectors):
-                        cached = {(str(i), str(h)): vectors[n] for n, (i, h) in enumerate(zip(ids, hashes))}
-                        cached_by_id = {
-                            str(i): (str(h), vectors[n])
-                            for n, (i, h) in enumerate(zip(ids, hashes))
-                            if not str(i).startswith("federated_room:")
-                        }
-                except Exception as exc:
-                    logger.info("bookshelf vector cache ignored: %s", type(exc).__name__)
-
-            vectors: list[Any] = [None] * len(documents)
-            missing_indices: list[int] = []
-            for index, doc in enumerate(documents):
-                vector = cached.get((doc.id, doc.content_hash))
-                if vector is None:
-                    missing_indices.append(index)
-                else:
-                    vectors[index] = vector
-            if missing_indices:
-                embedder = self._get_embedder()
-                encoded = embedder.embed_texts(
-                    [documents[index].text for index in missing_indices], batch_size=32
-                )
-                for index, vector in zip(missing_indices, encoded):
-                    vectors[index] = vector
-
-            matrix = np.asarray(vectors, dtype=np.float32)
-            norms = np.linalg.norm(matrix, axis=1, keepdims=True)
-            matrix = matrix / np.maximum(norms, 1e-8)
-            try:
-                cache_dir = os.path.dirname(self.cache_path)
-                if cache_dir:
-                    os.makedirs(cache_dir, exist_ok=True)
-                temp_path = self.cache_path + ".tmp.npz"
-                # Preserve vectors from other bookshelf partitions. A search
-                # restricted to bookmarks must not evict the already-built
-                # conversation index and make the next query rebuild it.
-                for index, doc in enumerate(documents):
-                    if doc.source != "federated_room":
-                        cached_by_id[doc.id] = (doc.content_hash, matrix[index])
-                saved_ids = list(cached_by_id)
-                np.savez_compressed(
-                    temp_path,
-                    ids=np.asarray(saved_ids),
-                    hashes=np.asarray([cached_by_id[item][0] for item in saved_ids]),
-                    vectors=np.asarray([cached_by_id[item][1] for item in saved_ids], dtype=np.float32),
-                )
-                os.replace(temp_path, self.cache_path)
-            except Exception as exc:
-                logger.info("bookshelf vector cache write skipped: %s", type(exc).__name__)
-            return matrix
+            return self._semantic_cache.matrix(documents, self._get_embedder())
 
     @staticmethod
     def _fuzzy(query: str, text: str) -> float:
@@ -436,13 +393,17 @@ class BookshelfSearchService:
         # The production embedder exposes its tokenizer; small injected test
         # embedders without a token limit can consume whole documents directly.
         splitter = FullTextEmbedder(embedder, '') if hasattr(embedder, '_ensure_model_loaded') else None
+        self._semantic_cache.load()
+        profile = ''
+        if splitter:
+            embedder._ensure_model_loaded()
+            tokenizer = embedder.model.tokenizer
+            profile = f'{type(tokenizer).__qualname__}:{getattr(tokenizer, "name_or_path", "")}:{embedder.model.max_seq_length}:1'
         passages, locations = [], []
         for index, doc in enumerate(documents):
-            offset = 0
-            for part_index, text in enumerate(splitter.windows(doc.text) if splitter else (doc.text,)):
+            for part_index, (text, offset) in enumerate(self._semantic_cache.passages(doc, splitter, profile)):
                 passages.append(SearchDocument(id=f'{doc.id}:semantic:{part_index}', source=doc.source, text=text))
                 locations.append((index, offset))
-                offset += len(text)
         matrix = self._document_vectors(passages)
         query_parts = splitter.windows(query, prefix=self.query_instruction) if splitter else (query,)
         query_vectors = np.asarray(embedder.embed_texts([self.query_instruction + part for part in query_parts],
@@ -466,13 +427,17 @@ class BookshelfSearchService:
         exclude_text: str = "",
         date: str = "",
     ) -> dict[str, Any]:
+        started = perf_counter()
         query = sanitize_archive_text(query, limit=300)
         selected_sources = (
             {"conversation", "bookmarks", "events", "diary"}
             if sources is None else set(sources)
         )
-        documents = (await asyncio.to_thread(self._load_documents, selected_sources, exclude_text=exclude_text)
+        documents = (list(await asyncio.to_thread(self._load_documents, selected_sources, exclude_text=exclude_text))
                      if selected_sources else [])
+        current_ids = {doc.id for doc in documents}
+        if 'conversation' in selected_sources:
+            current_ids.update(self._windows.canonical_ids())
         documents.extend(extra_documents or [])
         if date:
             documents = [doc for doc in documents if doc.date == date]
@@ -483,31 +448,44 @@ class BookshelfSearchService:
         if excluded:
             documents = [
                 doc for doc in documents
-                if not (doc.source == "conversation" and excluded in _normalized(doc.text))
+                if not (doc.source == "conversation" and excluded in doc.normalized_text)
             ]
-        if not query or not documents:
-            return {"hits": [], "semantic_available": False, "query": query}
-
-        normalized_query = _normalized(query)
-        terms = _query_terms(query)
-        latin_terms = [term for term in terms if _LATIN_RE.fullmatch(term)]
         semantic_scores: list[Optional[float]] = [None] * len(documents)
         semantic_focus: list[Optional[int]] = [None] * len(documents)
         semantic_available = False
+        loaded = perf_counter()
         async with self._async_lock:
             try:
-                semantic_scores, semantic_focus = await asyncio.to_thread(self._semantic_scores, documents, query)
-                semantic_available = True
+                if selected_sources and os.path.isfile(self.db_path):
+                    await asyncio.to_thread(self._semantic_cache.discard_missing, current_ids, selected_sources)
+                if query and documents:
+                    semantic_scores, semantic_focus = await asyncio.to_thread(self._semantic_scores, documents, query)
+                    semantic_available = True
             except Exception as exc:
                 logger.info("bookshelf semantic search unavailable: %s", type(exc).__name__)
 
+        if not query or not documents:
+            return {"hits": [], "semantic_available": False, "query": query}
+        searched = perf_counter()
+        result = await asyncio.to_thread(self._rank, documents, query, semantic_scores, semantic_focus,
+                                         semantic_available, limit, min_score)
+        logger.info('Bookshelf search: documents=%d hits=%d prepare=%.2fs semantic=%.2fs rank=%.2fs',
+                    len(documents), len(result['hits']), loaded - started, searched - loaded, perf_counter() - searched)
+        return result
+
+    def _rank(self, documents, query, semantic_scores, semantic_focus, semantic_available, limit, min_score):
+        normalized_query = _normalized(query)
+        terms = _query_terms(query)
+        latin_terms = [term for term in terms if _LATIN_RE.fullmatch(term)]
+        normalized_terms = {term: _normalized(term) for term in terms}
+        weights = {term: 2.0 if term in latin_terms or len(value) >= 4 else 1.0
+                   for term, value in normalized_terms.items()}
+        total_weight = max(sum(weights.values()), 1.0)
         scored: list[SearchHit] = []
         for index, doc in enumerate(documents):
-            normalized_text = _normalized(doc.text)
-            matched = [term for term in terms if _normalized(term) in normalized_text]
-            weights = [2.0 if term in latin_terms or len(_normalized(term)) >= 4 else 1.0 for term in terms]
-            matched_weight = sum(weight for term, weight in zip(terms, weights) if term in matched)
-            coverage = matched_weight / max(sum(weights), 1.0)
+            normalized_text = doc.normalized_text
+            matched = [term for term, value in normalized_terms.items() if value in normalized_text]
+            coverage = sum(weights[term] for term in matched) / total_weight
             named_coverage = (
                 sum(1 for term in latin_terms if _normalized(term) in normalized_text) / len(latin_terms)
                 if latin_terms else 0.0
@@ -555,7 +533,7 @@ class BookshelfSearchService:
         seen: set[tuple[str, str, str]] = set()
         for hit in scored:
             key = ((hit.document.source, hit.document.id, "")
-                   if hit.document.source in {"federated_room", "essays"} else
+                   if hit.document.source in {"essays"} else
                    (hit.document.source, hit.document.date, hit.document.session_id))
             if key in seen:
                 continue

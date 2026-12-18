@@ -10,7 +10,7 @@ import logging
 
 from visual_dialogue import generate_visual_dialogue
 from routers.phone_browse.context import build_phone_browse_messages
-from context_builder.proactive_output import clean_proactive_output
+from visible_reply import clean_visible_reply
 
 logger = logging.getLogger(__name__)
 
@@ -28,5 +28,5 @@ async def phone_browse_vision_llm(image_b64: str, prompt: str) -> dict:
         "image_url": f"data:image/jpeg;base64,{image_b64}",
     }], turn_text=prompt, allow_tools=False)
     if isinstance(result, dict):
-        return {"content": clean_proactive_output(result.get("content", "")), "reasoning": result.get("reasoning")}
-    return {"content": clean_proactive_output(str(result)), "reasoning": None}
+        return {"content": clean_visible_reply(result.get("content", "")), "reasoning": result.get("reasoning")}
+    return {"content": clean_visible_reply(str(result)), "reasoning": None}

@@ -1,0 +1,338 @@
+/* Mirrorshadow 镜影：遵循 Chrome 103 兼容目标与公开外观约定。
+   所有规则限定于 .app:not(.night-mode)，完整保留 .app.night-mode 暗夜暖桃样式。
+   兼容目标 chrome103：遵循 Chrome 103 兼容目标与公开外观约定。 */
+
+/* ═════════ 1. 事件纪与日记本（EventChroniclePage） ═════════ */
+.app:not(.night-mode) .events-fullscreen,
+.app:not(.night-mode) .memory-fullscreen {
+  color: var(--ms-ink);
+  text-align: left;
+  background-color: var(--ms-base);
+  background-image:
+    radial-gradient(50% 34% at 10% 4%, rgba(127, 225, 238, 0.2), transparent 72%),
+    radial-gradient(46% 32% at 92% 10%, rgba(198, 176, 255, 0.2), transparent 72%),
+    linear-gradient(180deg, #f8fbfe, #eef3fa 70%, #f4f7fc);
+}
+
+.app:not(.night-mode) .events-header {
+  padding: 16px 20px;
+  border-radius: 18px;
+}
+
+.app :is(.events-header-left, .memory-header-left) {
+  min-width: 0;
+}
+
+.app :is(.events-header-left, .memory-header-left) .back-btn {
+  width: auto;
+  flex: 0 0 auto;
+  white-space: nowrap;
+}
+
+.app :is(.events-header-left, .memory-header-left) h2 {
+  white-space: nowrap;
+}
+
+.app .memory-library-eyebrow {
+  display: block;
+  white-space: nowrap;
+}
+
+.app:not(.night-mode) .events-header-left h2 {
+  font-family: var(--ms-serif);
+  color: var(--ms-ink);
+}
+
+.app:not(.night-mode) .events-header .back-btn {
+  border: 1px solid var(--ms-hair-2);
+  border-radius: 10px;
+  background: rgba(255, 255, 255, 0.88);
+  color: var(--ms-ink-2);
+  box-shadow: var(--ms-bevel);
+}
+
+.app:not(.night-mode) .events-header .back-btn:hover {
+  border-color: rgba(18, 169, 196, 0.45);
+  color: var(--ms-cyan-deep);
+}
+
+.app:not(.night-mode) .events-tab-btn {
+  border: 1px solid var(--ms-hair-2);
+  border-radius: 11px;
+  background: rgba(255, 255, 255, 0.86);
+  color: var(--ms-ink-soft);
+  box-shadow: var(--ms-bevel);
+}
+
+.app:not(.night-mode) .events-tab-btn:hover:not(.active) {
+  border-color: rgba(18, 169, 196, 0.42);
+  color: var(--ms-cyan-deep);
+  background: rgba(236, 251, 253, 0.9);
+}
+
+.app:not(.night-mode) .events-tab-btn.active {
+  border: 0;
+  background: var(--ms-btn-iris);
+  color: #ffffff;
+  box-shadow: 0 8px 20px -10px var(--ms-violet-glow);
+}
+
+.app:not(.night-mode) .diary-sidebar,
+.app:not(.night-mode) .diary-content,
+.app:not(.night-mode) .events-sidebar,
+.app:not(.night-mode) .events-detail {
+  border: 1px solid rgba(255, 255, 255, 0.92);
+  border-radius: 18px;
+  background: var(--ms-glass);
+  box-shadow: var(--ms-bevel), var(--ms-shadow-sm);
+}
+
+.app:not(.night-mode) .diary-item {
+  border: 1px solid var(--ms-hair);
+  border-radius: 12px;
+  background: rgba(255, 255, 255, 0.72);
+  text-align: left;
+  transition: background-color 0.16s, border-color 0.16s;
+}
+
+.app:not(.night-mode) .diary-item:hover {
+  background: rgba(18, 169, 196, 0.06);
+}
+
+.app:not(.night-mode) .diary-item.active {
+  background: linear-gradient(160deg, rgba(255, 255, 255, 0.98), rgba(235, 250, 253, 0.88));
+  border-color: rgba(18, 169, 196, 0.36);
+  box-shadow: inset 2.5px 0 0 var(--ms-cyan);
+}
+
+.app:not(.night-mode) .diary-item-date {
+  font-family: var(--ms-mono);
+  color: var(--ms-cyan-deep);
+}
+
+.app:not(.night-mode) .diary-entry-title {
+  font-family: var(--ms-serif);
+  color: var(--ms-ink);
+}
+
+.app:not(.night-mode) .diary-entry-time {
+  font-family: var(--ms-mono);
+  color: var(--ms-ink-soft);
+}
+
+.app:not(.night-mode) .diary-entry-body {
+  color: var(--ms-ink);
+}
+
+.app:not(.night-mode) .event-item {
+  border: 1px solid var(--ms-hair);
+  border-left: 3px solid var(--ms-cyan);
+  border-radius: 12px;
+  background: rgba(255, 255, 255, 0.72);
+}
+
+.app:not(.night-mode) .event-item:hover {
+  background: rgba(236, 251, 253, 0.86);
+}
+
+.app:not(.night-mode) .event-item.editing {
+  background: linear-gradient(160deg, rgba(255, 255, 255, 0.98), rgba(235, 250, 253, 0.9));
+  border-color: var(--ms-cyan);
+}
+
+.app:not(.night-mode) .event-item-date {
+  font-family: var(--ms-mono);
+  color: var(--ms-cyan-deep);
+}
+
+.app:not(.night-mode) .events-detail :is(.form-input, .form-textarea, select, input, textarea) {
+  border: 1px solid var(--ms-hair-2);
+  border-radius: 10px;
+  background: rgba(255, 255, 255, 0.92);
+  color: var(--ms-ink);
+}
+
+.app:not(.night-mode) .events-detail :is(.form-input, .form-textarea, select, input, textarea):focus {
+  border-color: var(--ms-cyan);
+  box-shadow: 0 0 0 3px rgba(18, 169, 196, 0.14);
+  outline: none;
+}
+
+.app:not(.night-mode) .events-fullscreen p[role="alert"] button {
+  margin-left: 10px;
+  padding: 5px 12px;
+  border: 1px solid rgba(194, 65, 90, 0.35);
+  border-radius: 999px;
+  background: rgba(255, 255, 255, 0.9);
+  color: var(--ms-danger);
+  font: inherit;
+  font-size: 0.82rem;
+  font-weight: 600;
+  cursor: pointer;
+}
+
+@media (max-width: 768px) {
+  .app:not(.night-mode) .events-header {
+    padding: 12px 14px;
+    border-radius: 14px;
+  }
+}
+
+/* ═════════ 2. 记忆库顶栏 Tabs 与状态条 ═════════ */
+.app:not(.night-mode) .memory-tabs {
+  gap: 6px;
+  padding: 4px;
+  border: 1px solid var(--ms-hair);
+  border-bottom: 1px solid var(--ms-hair);
+  border-radius: 13px;
+  background: rgba(238, 244, 251, 0.86);
+}
+
+.app:not(.night-mode) .memory-tab {
+  border: 0;
+  border-radius: 9px;
+  background: transparent;
+  color: var(--ms-ink-soft);
+  padding: 8px 14px;
+}
+
+.app:not(.night-mode) .memory-tab.active {
+  background: #ffffff;
+  color: var(--ms-cyan-deep);
+  box-shadow: inset 0 -1.5px 0 var(--ms-cyan), 0 4px 10px -6px rgba(60, 90, 140, 0.32);
+}
+
+.app:not(.night-mode) .memory-status-bar {
+  background: rgba(255, 255, 255, 0.82);
+  border-color: var(--ms-hair-2);
+  color: var(--ms-ink-soft);
+  border-radius: 10px;
+}
+
+.app:not(.night-mode) .memory-status-bar.warn {
+  color: var(--ms-warn);
+  background: var(--ms-warn-bg);
+  border-color: rgba(196, 132, 32, 0.35);
+}
+
+.app:not(.night-mode) .memory-status-bar.alert {
+  color: var(--ms-danger);
+  background: var(--ms-danger-bg);
+  border-color: rgba(194, 65, 90, 0.35);
+}
+
+.app:not(.night-mode) .memory-upload-toast.success {
+  background: var(--ms-success-bg);
+  color: var(--ms-success);
+  border-color: rgba(21, 153, 114, 0.32);
+}
+
+.app:not(.night-mode) .memory-upload-toast.error {
+  background: var(--ms-danger-bg);
+  color: var(--ms-danger);
+  border-color: rgba(194, 65, 90, 0.32);
+}
+
+/* ═════════ 3. 监控台内嵌遗留卡片、神经元与 API 调用面板 ═════════ */
+.app:not(.night-mode) .monitor-v2 .monitor-card,
+.app:not(.night-mode) .neuron-summary-bar,
+.app:not(.night-mode) .neuron-card,
+.app:not(.night-mode) .neuron-group-header {
+  border: 1px solid rgba(255, 255, 255, 0.92);
+  border-radius: 16px;
+  background: var(--ms-glass);
+  box-shadow: var(--ms-bevel), var(--ms-shadow-sm);
+}
+
+.app:not(.night-mode) .monitor-v2 .monitor-card h3 {
+  border-bottom-color: var(--ms-hair);
+  color: var(--ms-ink);
+}
+
+.app:not(.night-mode) .monitor-v2 .stat-item {
+  border-bottom-color: var(--ms-hair);
+}
+
+.app:not(.night-mode) .monitor-v2 .status-ok {
+  color: var(--ms-success);
+  background: var(--ms-success-bg);
+}
+
+.app:not(.night-mode) .monitor-v2 .status-error {
+  color: var(--ms-danger);
+  background: var(--ms-danger-bg);
+}
+
+.app:not(.night-mode) .monitor-v2 .status-warning {
+  color: var(--ms-warn);
+  background: var(--ms-warn-bg);
+}
+
+.app:not(.night-mode) .monitor-v2 .status-info {
+  color: var(--ms-cyan-deep);
+  background: rgba(18, 169, 196, 0.12);
+}
+
+.app:not(.night-mode) .neuron-filter-btn {
+  border: 1px solid var(--ms-hair-2);
+  border-radius: 999px;
+  background: rgba(255, 255, 255, 0.86);
+  color: var(--ms-ink-soft);
+}
+
+.app:not(.night-mode) .neuron-filter-btn.active {
+  background: rgba(18, 169, 196, 0.12);
+  border-color: rgba(18, 169, 196, 0.42);
+  color: var(--ms-cyan-deep);
+  font-weight: 600;
+}
+
+.app:not(.night-mode) .neuron-group-header:hover {
+  background: rgba(236, 251, 253, 0.9);
+}
+
+.app:not(.night-mode) .neuron-card-header:hover {
+  background: rgba(18, 169, 196, 0.06);
+}
+
+.app:not(.night-mode) .neuron-trace-content,
+.app:not(.night-mode) .neuron-history-item:nth-child(odd) {
+  background: rgba(236, 245, 253, 0.72);
+}
+
+.app:not(.night-mode) .monitor-v2 .api-calls-toolbar :is(input, select, button),
+.app:not(.night-mode) .monitor-v2 .api-pagination button {
+  border: 1px solid var(--ms-hair-2);
+  border-radius: 10px;
+  background: rgba(255, 255, 255, 0.9);
+  color: var(--ms-ink);
+  box-shadow: var(--ms-bevel);
+}
+
+.app:not(.night-mode) .monitor-v2 :is(
+  .api-call-metrics > div,
+  .api-call-category,
+  .api-call-task,
+  .api-attempt
+) {
+  border: 1px solid rgba(255, 255, 255, 0.92);
+  border-radius: 14px;
+  background: var(--ms-glass);
+  box-shadow: var(--ms-bevel), var(--ms-shadow-sm);
+}
+
+.app:not(.night-mode) .monitor-v2 .api-call-metrics strong {
+  font-family: var(--ms-mono);
+  color: var(--ms-cyan-deep);
+}
+
+/* ═════════ 4. 桌面端防止 desktop.css L139 压平珍珠底渐变 ═════════ */
+@media (min-width: 1024px) {
+  .app:not(.night-mode)[data-platform="pc"] :is(.events-fullscreen, .memory-fullscreen) {
+    background-color: var(--ms-base);
+    background-image:
+      radial-gradient(50% 34% at 10% 4%, rgba(127, 225, 238, 0.2), transparent 72%),
+      radial-gradient(46% 32% at 92% 10%, rgba(198, 176, 255, 0.2), transparent 72%),
+      linear-gradient(180deg, #f8fbfe, #eef3fa 70%, #f4f7fc);
+  }
+}

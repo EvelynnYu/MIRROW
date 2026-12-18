@@ -93,7 +93,8 @@ def screen_items(call, parent):
         return [visual_item(row, fallback_tool=call['tool'], error=call.get('error') or '')
                 for row in rows if isinstance(row, dict)]
     if extra.get('images') or extra.get('image_base64'):
-        return [source_item('pc_screen' if call['tool'] == 'take_screenshot' else 'camera',
-                            parent['description'], 'partial', result='已取得画面，但未完成分析',
-                            error=call.get('error') or '', captured=True, analyzed=False)]
+        images = extra.get('images') or [{'source_key': 'pc_screen' if call['tool'] == 'take_screenshot' else 'camera'}]
+        return [source_item(image.get('source_key') or call['tool'], image.get('label') or parent['description'],
+                            'partial', result='已取得画面，但未完成分析',
+                            error=call.get('error') or '', captured=True, analyzed=False) for image in images]
     return [parent]

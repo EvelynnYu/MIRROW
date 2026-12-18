@@ -8,53 +8,27 @@ from .profile_scopes import SCOPES, CAPSULE_LIMITS, empty_capsules
 from .prompt_request import CognitionPrompt
 from .output_repair import ContractError, parse, run
 
-VERSION = 'cognition-brief-v23'
-CONTRACT = '''把现行认知书的 changed_themes 归纳成适合 助手 日常使用的简版认识。
-每个主题形成少量完整、自然、有辨识度的认识。可以概括、融合重复表达；保留改变含义的条件、例外、主观分量与时间范围。事件细节只在解释认识确有必要时保留。
+VERSION = 'cognition-brief-v24'
+CONTRACT = '''把现行认知书的 changed_themes 归纳成适合 AI 日常使用的简版认识。
+每个主题形成少量完整、自然、有辨识度的认识。可以概括、融合重复表达；保留改变含义的条件、例外、主观分量与时间范围，不改变主体、不虚构事实、不把临时经历写成永久规律。事件细节只在解释认识确有必要时保留。
 sources 是完整相关书页，帮助理解同页语境；只有 changed_themes 是本轮需整理的主题。一个主题的一般认识与特定领域认识可分别成项，已覆盖的意思无需重复。
-正文不需要引文、材料编号或审核说明。过去经历的今天/昨天按原书确切发生时间理解；无法确定日期时只概括其仍成立的认识，具体事件留在原书。
-六种 scope：general 整体认识，writing 创作审美，life_rhythm 生活规律，music 音乐，gaming 游戏，social 交往。self 是 助手 自我认识，other 是 助手 的他者理解，world 是已记录事实，保留各自性质。
+正文不需要引文、材料编号或审核说明。时间限定与发生背景（如某月、某段时间或某次事件后）直接自然写进正文句子里。
+六种 scope：general 整体认识，writing 创作审美，life_rhythm 生活规律，music 音乐，gaming 游戏，social 交往。self 是 AI 自我认识，other 是 AI 的他者理解，world 是已记录事实，保留各自性质。
 每项通常一两句话；必要条件完整时可更长。priority 为 0 到 100，表达其日常使用价值，程序按此安排篇幅。每个主题恰好返回一项；没有适合常驻的认识时 points:[]。
 输出 {"summaries":[{"theme":1,"points":[{"scope":"general","text":"归纳后的完整认识","priority":70,"temporal":{"period":"unspecified","as_of":"","review_after":""}}]}]}。
-temporal.period 使用 longstanding/recent/unspecified。as_of 和 review_after 只填写书页正文已有的 YYYY-MM-DD 日期，留空用空字符串。书页只写到月份、上旬或下旬时，把这份时间精度保留在正文，period 用 unspecified；recent 需要书页里明确写到日的 as_of。
-每个主题只归纳认识正文。'''
-REVIEW = '''核对本次改动主题的简版归纳。sources 是完整相关书页，themes 是本次主题，candidates 是归纳稿；候选 theme 对应 themes.n。
-判断归纳有没有改变主体、虚构事实、扩大适用范围、抹掉关键例外或把临时经历当永久认识；也看是否完成归纳而仍在堆情节。口语、感受、带不确定性的理解可以保留。
-按候选自己的主题及相关书页理解；其他独立主题不必抄入。无需逐句引文。每个候选只批准或拒绝一次，拒绝时简短说明具体问题。
-字数预算由程序处理；本轮判断含义与适用领域，不因篇幅或其他候选重复而谎报无依据。
-输出 {"approved_indices":[0],"rejections":[{"index":1,"reason":"具体含义问题"}]}。'''
+temporal.period 可填 longstanding/recent/unspecified（拿不准用 unspecified）；as_of 和 review_after 为可选 YYYY-MM-DD 日期，不明确就留空字符串。
+每个主题只归纳认识正文，并在交稿前自行核对主语、适用范围和例外是否准确。'''
+REVIEW = 'single-pass-v24'
 
 
 def summary_object(raw):
     """Read one complete summary payload, without reconstructing any theme."""
+    from structured_json_text import extract_json_object
     from .provider_contract import require_complete
     if isinstance(raw, dict) and 'content' in raw:
         require_complete(raw)
         raw = raw['content']
-    if isinstance(raw, str):
-        text = raw.strip().lstrip('\ufeff').strip()
-        try:
-            raw = json.loads(text)
-        except json.JSONDecodeError:
-            # Prose outside a single JSON value is harmless. Never search
-            # inside a damaged object for a smaller, apparently valid one.
-            if '```' in text:
-                block = re.fullmatch(r'[^{}`\[\]]*```(?:json)?[^\S\n]*\n(.*?)```[^{}`\[\]]*', text, re.S | re.I)
-                if not block:
-                    raise
-                raw = json.loads(block[1].strip())
-            else:
-                start = re.match(r'[^{}\[\]"]*', text).end()
-                raw, end = json.JSONDecoder().raw_decode(text, start)
-                if re.search(r'[{}\[\]"]', text[end:]):
-                    raise json.JSONDecodeError('Ambiguous summary payload', text, end)
-        if isinstance(raw, str):
-            raw = json.loads(raw)
-    if isinstance(raw, list):
-        return {'summaries': raw}
-    if not isinstance(raw, dict):
-        raise json.JSONDecodeError('Expected summary object or list', '', 0)
-    return raw
+    return extract_json_object(raw, allow_list_key='summaries', allow_missing_summary_bracket=True)
 
 
 def validate(raw, changed):
@@ -77,26 +51,62 @@ def validate(raw, changed):
     return result
 
 
+def _iso_date_or_empty(value):
+    if not isinstance(value, str) or not value.strip():
+        return ''
+    text = value.strip()
+    try:
+        from datetime import date as _date
+        return text if _date.fromisoformat(text).isoformat() == text else ''
+    except ValueError:
+        return ''
+
+
+def validate_point(point, unit):
+    if not isinstance(point, dict) or not isinstance(point.get('text'), str) or not point['text'].strip():
+        raise ContractError('theme_brief_point', '正文需非空文本')
+    raw_scope = str(point.get('scope') or '').strip().casefold()
+    scope = raw_scope if raw_scope in SCOPES else 'general'
+    raw_priority = point.get('priority', 50)
+    priority = max(0, min(100, raw_priority)) if type(raw_priority) is int else 50
+    raw_temporal = point.get('temporal')
+    period, as_of, review_after = 'unspecified', '', ''
+    if isinstance(raw_temporal, dict):
+        cand_period = str(raw_temporal.get('period') or '').strip().casefold()
+        if cand_period in ('longstanding', 'recent', 'unspecified'):
+            period = cand_period
+        as_of = _iso_date_or_empty(raw_temporal.get('as_of', ''))
+        review_after = _iso_date_or_empty(raw_temporal.get('review_after', ''))
+        if period == 'recent' and not as_of:
+            period = 'unspecified'
+        if period != 'recent':
+            as_of = ''
+            review_after = ''
+        elif review_after and review_after < as_of:
+            review_after = ''
+    timing = {'period': period, 'as_of': as_of, 'review_after': review_after}
+    return {'text': point['text'].strip(), 'scope': scope,
+            'priority': priority, 'temporal': timing,
+            'source_voice': unit['domain'], 'summary': True,
+            'references': [unit['reference']], 'theme_bindings': [theme_units.binding(unit)]}
+
+
 def validate_theme(row, unit):
-    from .brief_temporal import validate as temporal
     points = row.get('points')
     if not isinstance(points, list):
         raise ContractError('theme_brief_points', 'points 需要列表，没有常驻认识时填空列表')
-    selected = []
-    for point in points:
-        if (not isinstance(point, dict) or point.get('scope') not in SCOPES
-                or not isinstance(point.get('text'), str) or not point['text'].strip()
-                or type(point.get('priority', 50)) is not int or not 0 <= point.get('priority', 50) <= 100):
-            raise ContractError('theme_brief_point', '正文需非空文本，priority 取0到100整数；scope 只选 ' + ', '.join(SCOPES))
+    selected, skipped = [], []
+    for index, point in enumerate(points, 1):
         try:
-            timing = temporal(point, [unit])
-        except books.BookError as exc:
-            raise ContractError('theme_brief_time', str(exc)) from exc
-        selected.append({'text': point['text'].strip(), 'scope': point['scope'],
-            'priority': point.get('priority', 50), 'temporal': timing,
-            'source_voice': unit['domain'], 'summary': True,
-            'references': [unit['reference']], 'theme_bindings': [theme_units.binding(unit)]})
-    return {'binding': theme_units.binding(unit), 'subject_id': unit['subject_id'], 'points': selected}
+            selected.append(validate_point(point, unit))
+        except ContractError as exc:
+            skipped.append({'index': index, 'code': exc.code, 'message': str(exc)})
+    if skipped and not selected:
+        raise ContractError(skipped[0]['code'], skipped[0]['message'])
+    result = {'binding': theme_units.binding(unit), 'subject_id': unit['subject_id'], 'points': selected}
+    if skipped:
+        result['skipped_points'] = skipped
+    return result
 
 
 def review_result(raw, candidates):
@@ -172,7 +182,7 @@ async def compile(llm, rows, previous, *, root, source_date='', force=False):
     all_units = [u for u in theme_units.units(rows) if u['subject_id'] in ('k', 'human')]
     indexed = {u['key']: u for u in all_units}
     cache = []
-    if not force and (previous or {}).get('version') == VERSION:
+    if not force and (previous or {}).get('version') in {'cognition-brief-v23', VERSION}:
         for saved in previous.get('theme_cache', []):
             unit = indexed.get(saved['binding']['key'])
             if unit and saved['binding']['digest'] == unit['digest']:
@@ -203,28 +213,12 @@ async def compile(llm, rows, previous, *, root, source_date='', force=False):
             stage='brief_projection', source_date=source_date, preferred_thinking=False, shared_material_keys=('sources',)), llm,
             lambda raw: validate(raw, changed), binding=binding, checkpoint_date='', retry_syntax=False)
         generated = [r for r in returned if not r.get('pending')]
+        rejected = sum(len(r.get('skipped_points', [])) for r in generated)
         errors = {r['binding']['key']: r['pending'] for r in returned if r.get('pending')}
         accepted_keys = {r['binding']['key'] for r in generated}
         pending_details = [{'binding': theme_units.binding(u), 'pending': errors.get(u['key'],
             {'code': 'theme_missing', 'message': '上次返回遗漏此主题，请完成本主题'})}
             for u in changed if u['key'] not in accepted_keys]
-        candidates = []
-        theme_numbers = {u['key']: n for n, u in enumerate(changed, 1)}
-        for row in generated:
-            theme_number = theme_numbers[row['binding']['key']]
-            for p in row['points']:
-                candidates.append({'index': len(candidates), 'kind': 'point', 'subject_id': row['subject_id'],
-                    'theme': theme_number, **{k: v for k, v in p.items() if k != 'theme_bindings'}})
-        if candidates:
-            approved, refusals = await run(CognitionPrompt(REVIEW,
-                {'sources': sources, 'themes': theme_rows, 'candidates': candidates},
-                stage='brief_review', source_date=source_date, preferred_thinking=False, shared_material_keys=('sources',)), llm,
-                lambda raw: review_result(raw, candidates), binding=binding, checkpoint_date='')
-            rejected += len(refusals)
-            offset = 0
-            for row in generated:
-                old = row['points']; row['points'] = [p for i, p in enumerate(old, offset) if i in approved]
-                offset += len(old)
         cache.extend(generated)
     capsules, omissions = pack(cache)
     if any(o['point_count'] for o in omissions) and not any(c['points'] for c in capsules):

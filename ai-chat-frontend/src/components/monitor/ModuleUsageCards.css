@@ -1,0 +1,32 @@
+.module-usage { display:grid; gap:8px; margin-bottom:16px; }
+.module-usage h4 { margin:0; }
+.module-usage-card { border:1px solid var(--border-color, #dfd8cc); border-radius:12px; overflow:hidden; }
+.module-usage-top { display:flex; align-items:center; }
+.module-usage-top button { color:inherit; border:0; background:transparent; cursor:pointer; }
+.module-usage-values { flex:1; min-width:0; padding:11px 4px 11px 12px; display:grid; grid-template-columns:1.3fr 1fr 1fr; gap:5px; align-items:center; text-align:left; font:inherit; }
+.module-usage-values span { display:grid; font-size:12px; }
+.module-usage-values strong,.module-usage-values b { font-size:15px; font-variant-numeric:tabular-nums; }
+.module-usage-values small,.module-usage-samples,.module-usage-list small { font-size:11px; opacity:.8; }
+.module-usage-more { min-width:44px; min-height:44px; font-size:22px; }
+.module-usage-samples { display:block; padding:0 12px 8px; }
+.module-usage-list { border-top:1px solid var(--border-color, #dfd8cc); padding:6px 12px; max-height:52vh; overflow-y:auto; }
+.module-usage-list article { padding:7px 0; font-size:12px; }
+.module-usage-list article + article { border-top:1px solid var(--border-color, #dfd8cc); }
+.module-usage-list article > div { display:flex; gap:8px; justify-content:space-between; }
+.module-usage-list article small { display:block; overflow-wrap:anywhere; }
+
+.app:not(.night-mode) .module-usage-card {
+  border: 1px solid rgba(255, 255, 255, 0.92);
+  border-radius: 14px;
+  background: var(--ms-glass, linear-gradient(160deg, rgba(255, 255, 255, 0.92), rgba(255, 255, 255, 0.66)));
+  box-shadow: var(--ms-bevel, inset 0 1px 0 rgba(255, 255, 255, 0.95)), var(--ms-shadow-sm, 0 6px 18px -10px rgba(60, 90, 140, 0.32));
+}
+.app:not(.night-mode) .module-usage-values strong,
+.app:not(.night-mode) .module-usage-values b {
+  font-family: var(--ms-mono, ui-monospace, monospace);
+  color: var(--ms-cyan-deep, #0e8ba3);
+}
+.app:not(.night-mode) .module-usage-list,
+.app:not(.night-mode) .module-usage-list article + article {
+  border-top-color: var(--ms-hair, rgba(70, 110, 160, 0.13));
+}

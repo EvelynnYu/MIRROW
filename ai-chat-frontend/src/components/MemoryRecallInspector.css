@@ -16,7 +16,7 @@
   display: flex;
   flex-direction: column;
   overflow: hidden;
-  border: 1px solid color-mix(in srgb, var(--border-color) 80%, #a88ac4 20%);
+  border: 1px solid rgba(110, 130, 170, 0.28);
   border-radius: 18px;
   background: var(--bg-primary);
   color: var(--text-primary);
@@ -70,7 +70,7 @@
   padding: 14px;
   border: 1px solid var(--border-color);
   border-radius: 14px;
-  background: color-mix(in srgb, var(--bg-secondary) 48%, transparent);
+  background: rgba(140, 155, 190, 0.08);
 }
 
 .memory-recall-column.shadow { border-left: 3px solid #9670bd; }
@@ -127,7 +127,7 @@
 .memory-recall-evidence h5 { margin: 0 0 3px; font-size: 0.8rem; }
 .memory-recall-evidence > p { margin: 0 0 8px; color: var(--text-secondary); font-size: 0.72rem; }
 .memory-evidence-message { margin-top: 7px; padding: 9px 10px; border-radius: 9px; background: var(--bg-primary); border: 1px solid var(--border-color); }
-.memory-evidence-message.anchor { border-color: color-mix(in srgb, #9670bd 55%, var(--border-color)); }
+.memory-evidence-message.anchor { border-color: rgba(125, 88, 224, 0.48); }
 .memory-evidence-message span,
 .memory-evidence-message small { color: var(--text-secondary); font-size: 0.66rem; }
 .memory-evidence-message p { margin: 5px 0; white-space: pre-wrap; word-break: break-word; font-size: 0.78rem; line-height: 1.5; }
@@ -189,4 +189,62 @@
   .memory-recall-column { padding: 11px; }
   .memory-recall-section-title { flex-direction: column; }
   .memory-recall-section-title code { text-align: left; }
+}
+
+.app:not(.night-mode) .memory-recall-backdrop {
+  background: var(--ms-backdrop, rgba(24, 40, 66, 0.3));
+  -webkit-backdrop-filter: blur(8px);
+  backdrop-filter: blur(8px);
+}
+.app:not(.night-mode) .memory-recall-card {
+  border: 1px solid rgba(255, 255, 255, 0.92);
+  border-radius: 20px;
+  background: var(--ms-glass-panel, linear-gradient(165deg, rgba(252, 254, 255, 0.97), rgba(241, 246, 253, 0.95)));
+  box-shadow: var(--ms-bevel, inset 0 1px 0 rgba(255, 255, 255, 0.95)), var(--ms-shadow-lg, 0 26px 76px -22px rgba(45, 75, 125, 0.42));
+}
+.app:not(.night-mode) .memory-recall-header {
+  background:
+    radial-gradient(50% 140% at 8% 0%, rgba(127, 225, 238, 0.18), transparent 70%),
+    linear-gradient(180deg, rgba(252, 254, 255, 0.96), rgba(244, 248, 253, 0.9));
+  border-bottom: 1px solid transparent;
+  border-image: linear-gradient(90deg, transparent, rgba(18, 169, 196, 0.34), rgba(125, 88, 224, 0.32), transparent) 1;
+}
+.app:not(.night-mode) .memory-recall-header > button {
+  border: 1px solid var(--ms-hair, rgba(70, 110, 160, 0.13));
+  background: rgba(255, 255, 255, 0.88);
+  color: var(--ms-ink-soft, #66768e);
+}
+.app:not(.night-mode) .memory-recall-meta span,
+.app:not(.night-mode) .memory-recall-routing span,
+.app:not(.night-mode) .memory-recall-source-counts span {
+  background: rgba(236, 245, 253, 0.85);
+  border: 1px solid var(--ms-hair, rgba(70, 110, 160, 0.13));
+  color: var(--ms-ink-2, #2e3a4e);
+}
+.app:not(.night-mode) .memory-recall-column {
+  border-color: rgba(255, 255, 255, 0.92);
+  background: rgba(255, 255, 255, 0.72);
+  box-shadow: var(--ms-bevel);
+}
+.app:not(.night-mode) .memory-recall-column.shadow { border-left: 3px solid var(--ms-violet, #7d58e0); }
+.app:not(.night-mode) .memory-recall-column.actual { border-left: 3px solid var(--ms-cyan, #12a9c4); }
+.app:not(.night-mode) .memory-recall-candidate,
+.app:not(.night-mode) .memory-actual-section,
+.app:not(.night-mode) .memory-recall-raw-block,
+.app:not(.night-mode) .memory-evidence-message,
+.app:not(.night-mode) .memory-recall-feedback {
+  border-color: var(--ms-hair, rgba(70, 110, 160, 0.13));
+  background: rgba(255, 255, 255, 0.88);
+}
+.app:not(.night-mode) .memory-recall-decision.selected {
+  background: rgba(18, 169, 196, 0.12);
+  color: var(--ms-cyan-deep, #0e8ba3);
+}
+.app:not(.night-mode) .memory-recall-decision.eliminated {
+  background: rgba(125, 88, 224, 0.1);
+  color: var(--ms-violet, #7d58e0);
+}
+.app:not(.night-mode) .memory-recall-feedback-actions button:hover:not(:disabled) {
+  border-color: rgba(18, 169, 196, 0.45);
+  color: var(--ms-cyan-deep, #0e8ba3);
 }

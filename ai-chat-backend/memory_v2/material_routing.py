@@ -1,11 +1,17 @@
 """Select the kind of evidence a question asks for using the local recall encoder."""
-from dataclasses import dataclass
+from __future__ import annotations
+
+from dataclasses import dataclass, replace
 import re
+from typing import TYPE_CHECKING
 
-from .recall_routing import route_recall_query
+from .recall_routing import RecallRoutingHints, route_recall_query
+
+if TYPE_CHECKING:
+    from .dated_dialogue import DatedFocus
 
 
-ROUTING_VERSION = "memory-v2-material-routing-v5"
+ROUTING_VERSION = "memory-v2-material-routing-v13"
 
 
 # Compare whole questions to different purposes, including ordinary conversation.
@@ -34,6 +40,9 @@ EXAMPLES = {
                 "我刚做好一样新东西，来看看以后可以用它做什么。", "手头的事改天接着做，现在我想陪你聊会儿。"),
 }
 _EXAMPLE_ROWS = tuple((lane, text) for lane, examples in EXAMPLES.items() for text in examples)
+_PAST_HELP = ("当时遇到那件事，后来你建议我怎么处理的？", "那时候你是怎么劝我的，你让我怎么做来着？")
+_NEW_HELP = ("之前也碰到过类似的事，这次我该怎么办？", "现在这种情况，你有什么建议，能帮我想个办法吗？")
+_ROUTING_TEXTS = tuple(text for _, text in _EXAMPLE_ROWS) + _PAST_HELP + _NEW_HELP
 LAST_DIALOGUE = re.compile(r'上(?:一)?次(?:我们|咱俩|咱们)?聊')
 APPROXIMATE = re.compile(r'大概|大约|好像|兴许|可能是|前后|左右')
 DAY_PERIODS = ((r'清晨|早晨|早上|早餐|早饭|上午', range(5, 12)),
@@ -43,11 +52,13 @@ FEELING_CUES = ("心里那股熟悉的安心又回来了，有人等着真好。
 CLOCK = re.compile(r"(?<![\d:：])([01]?\d|2[0-3])[:：]([0-5]\d)(?![\d:：])")
 
 
-def dated_comparison(query, reference_date, *, outcome=False):
+def dated_comparison(query, reference_date, *, outcome=False, time_expressions=None):
     """The date has already selected a day. Compare speaker-relative words
     with the names used by the boxes, keeping quoted speech and titles intact."""
     text = query
-    for expression in route_recall_query(query, reference_date=reference_date).time_expressions:
+    if time_expressions is None:
+        time_expressions = route_recall_query(query, reference_date=reference_date).time_expressions
+    for expression in time_expressions:
         text = text.replace(expression, '')
     text = text.strip(' ，,。')
     if not text:
@@ -60,7 +71,7 @@ def dated_comparison(query, reference_date, *, outcome=False):
             text = clauses[0].strip()
     parts = re.split(r'(《[^》]*》|“[^”]*”|「[^」]*」|"[^"]*")', text)
     for i in range(0, len(parts), 2):
-        parts[i] = re.sub(r'我(?!们)|你(?!们)', lambda m: '人类伙伴' if m[0] == '我' else 'AI', parts[i])
+        parts[i] = re.sub(r'我(?!们)|你(?!们)', lambda m: '人类伙伴' if m[0] == '我' else 'K', parts[i])
     named = ''.join(parts)
     return text, '' if named == text else text + ' ' + named
 
@@ -74,13 +85,129 @@ class MaterialPlan:
     natural_feeling: bool = False
     day_detail: str = ""
     day_original: str = ""
+    routing: RecallRoutingHints | None = None
+    asks_detail: bool = False
+    focus: DatedFocus | None = None
+    reported: tuple = ()
+    scene_clues: tuple = ()
+    single_occasion: bool = False
+    dated_parts: tuple[str, ...] = ()
+    second_event: str = ""
+    past_clause: str = ""
+
+    @property
+    def scene_and_detail(self):
+        """When the opening clause identifies an occasion, both clauses matter."""
+        if len(self.dated_parts) != 2 or not self.asks_detail:
+            return ()
+        scene, ask = self.dated_parts
+        if len(scene) >= 3 and not asks_about_detail(scene) and asks_about_detail(ask):
+            return self.dated_parts
+        return ()
 
 
-def choose_materials(query, reference_date, scorer, *, support="", last_dialogue_day="", private_dialogue=False):
+def asks_about_detail(text):
+    """A spoken question can end with a question word instead of punctuation."""
+    spoken = re.sub(r'“[^”]*”|「[^」]*」|"[^"]*"', '', text)
+    if '?' in spoken or '？' in spoken:
+        return True
+    tail = re.split(r'[，,。；;！!\n]', spoken.rstrip('。 ！!'))[-1].strip()
+    return bool(re.search(r'什么|怎么|怎样|如何|为何|为什么|是否|哪[个些种件场回天里儿位款]?|几[个次回遍轮时点样]|多少|是谁|吗[呀啊呢~～]*$', tail))
+
+
+def _past_question(query, reference_date):
+    """Find one independent historical question, retaining its immediate clarification."""
+    segments = [s.strip() for s in re.split(r"[！!；;\n]+|(?<=[？?])", query) if s.strip()]
+    past = [i for i, s in enumerate(segments) if len(s) >= 4 and asks_about_detail(s)
+            and route_recall_query(s, reference_date=reference_date).needs_history]
+    if len(past) != 1:
+        return '', ''
+    i = past[0]
+    question = segments[i].rstrip("？?")
+    if i + 1 < len(segments):
+        from .continuation_content import content_terms
+        detail = re.split('[。…]', segments[i + 1])[0]
+        if content_terms(detail) & content_terms(question):
+            return question, question + '，' + detail
+    return question, question
+
+
+def choose_materials(query, reference_date, scorer, *, support="", last_dialogue_day="", private_dialogue=False,
+                     anchor_day=""):
     hints = route_recall_query(query, reference_date=reference_date)
+    question = past_clause = ''
+    if private_dialogue and scorer and hints.needs_history and (
+            not hints.date_from or hints.date_from == hints.date_to == reference_date.isoformat()):
+        question, past_clause = _past_question(query, reference_date)
+        if past_clause and hints.date_from:
+            # A current-day aside elsewhere in the turn does not date the earlier episode.
+            hints = route_recall_query(past_clause, reference_date=reference_date)
+            if hints.date_from:
+                question = past_clause = ''
+    second = ""
+    if private_dialogue and anchor_day and scorer and not hints.date_from:
+        from .conversational_cues import episode_clues
+        parts = question_parts(query)
+        # Two coordinated questions can share a single question mark.
+        if len(parts) >= 2:
+            tail = re.match(r'(?:还有|另外|以及)[，,\s]*(.+)', parts[-1])
+            if tail and asks_about_detail(tail[1]) and episode_clues('，'.join(parts[:-1])):
+                extra = _choose_lanes(tail[1], reference_date, scorer,
+                                      route_recall_query(tail[1], reference_date=reference_date),
+                                      "", "", False)
+                if extra.lanes in (('event',), ('detail',)):
+                    second = tail[1]
+                    query = '，'.join(parts[:-1])
+    plan = _choose_lanes(query, reference_date, scorer, hints, support, last_dialogue_day, private_dialogue,
+                         question if not second else '', past_clause if not second else '')
+    plan = replace(plan, routing=hints, asks_detail=asks_about_detail(query), second_event=second)
+    if not (private_dialogue and anchor_day):
+        return plan
+    if not scorer:
+        if plan.lanes == ('event',) and not plan.date_from:
+            from .conversational_cues import episode_clues
+            return replace(plan, scene_clues=episode_clues(query) or ())
+        return plan
+    if not (plan.date_from == plan.date_to and plan.date_to
+            and plan.date_to < max(anchor_day, reference_date.isoformat())):
+        return plan
+    words = dated_comparison(query, reference_date, time_expressions=hints.time_expressions)[0]
+    plan = replace(plan, dated_parts=question_parts(words))
+    if len(plan.lanes) != 1 or plan.lanes[0] not in ('event', 'dated_event', 'day', 'diary', 'present'):
+        return plan
+    return _dated_plan(plan, query, reference_date, scorer, anchor_day)
+
+
+def _dated_plan(plan, query, reference_date, scorer, anchor_day):
+    from .dated_dialogue import dated_focus
+    from .reported_exchange import reported_parts
+    try:
+        focus = dated_focus(query, reference_date, scorer) if plan.date_to < reference_date.isoformat() else None
+    except (RuntimeError, ValueError, OSError):
+        focus = None
+    if focus and focus.present:
+        return replace(plan, lanes=('present',), focus=focus)
+    if focus and (plan.lanes[0] in ('event', 'dated_event') or focus.term):
+        return replace(plan, lanes=('dated_event',), focus=focus, date_from=focus.day, date_to=focus.day)
+    if plan.date_to < anchor_day and plan.lanes[0] in ('event', 'dated_event', 'present'):
+        return replace(plan, reported=reported_parts(query, reference_date, parts=plan.dated_parts) or ())
+    return plan
+
+
+def question_parts(text):
+    """A comma inside a quotation or a title belongs to its source phrase."""
+    return tuple(p.strip() for p in re.findall(
+        r'(?:“[^”]*”|「[^」]*」|《[^》]*》|"[^"]*"|[^，,。！？!?；;\n])+', text) if p.strip())
+
+
+def _choose_lanes(query, reference_date, scorer, hints, support, last_dialogue_day, private_dialogue,
+                  historical='', past_clause=''):
     if last_dialogue_day and not hints.date_from:
-        from dataclasses import replace
         hints = replace(hints, date_from=last_dialogue_day, date_to=last_dialogue_day)
+    if private_dialogue:
+        from .conversational_cues import conversational_closing
+        if conversational_closing(query):
+            return MaterialPlan(('closing',))
     if not hints.date_from and re.search(r"那天|当晚|那晚", query):
         # Only an unambiguous date in a preceding user utterance resolves the reference.
         prior = [route_recall_query(line[3:], reference_date=reference_date)
@@ -92,17 +219,23 @@ def choose_materials(query, reference_date, scorer, *, support="", last_dialogue
         if private_dialogue and hints.date_from and '日记' in query:
             return MaterialPlan(('diary',), hints.date_from, hints.date_to)
         return MaterialPlan(("event",), hints.date_from, hints.date_to)
+    past_scope = hints.date_to < reference_date.isoformat() if hints.date_to else hints.needs_history
     clauses = [part.strip() for part in re.split(r"[？?！!；;\n]+", query) if len(part.strip()) >= 4]
     questions = clauses[-3:] if len(clauses) > 1 else [query]
+    if historical and len(clauses) > 1:
+        questions = [past_clause, *[q for q in questions if q != historical][-2:]]
     if len(query.strip("？?。… ")) < 6 and support:
         questions[0] = support[-130:] + " " + query
     lanes = []
     details = []
     originals = []
+    occasions = []
+    other_history = False
     ambiguous = False
     natural_feeling = False
     try:
         for question in questions:
+            original_question = question
             if hints.date_to and hints.date_to < reference_date.isoformat():
                 for expression in hints.time_expressions:
                     question = question.replace(expression, "那天")
@@ -114,10 +247,20 @@ def choose_materials(query, reference_date, scorer, *, support="", last_dialogue
             if len(tail) >= 5 and tail != purpose:
                 forms.append(tail)
             best = {}
+            past_help = -1.0
+            help_margin = 0.0
             for form in forms:
-                scores = scorer.score(form, [text for _, text in _EXAMPLE_ROWS])
-                for (lane, _), value in zip(_EXAMPLE_ROWS, scores, strict=True):
-                    best[lane] = max(best.get(lane, -1), float(value) - (0.03 if form != purpose else 0.0))
+                scores = scorer.score(form, _ROUTING_TEXTS)
+                lanes_end = len(_EXAMPLE_ROWS)
+                remembered = max(scores[lanes_end:lanes_end + len(_PAST_HELP)])
+                requested = max(scores[lanes_end + len(_PAST_HELP):])
+                penalty = 0.03 if form != purpose else 0.0
+                help_margin += remembered - requested
+                past_help = max(past_help, remembered - penalty)
+                for (lane, _), value in zip(_EXAMPLE_ROWS, scores[:lanes_end], strict=True):
+                    best[lane] = max(best.get(lane, -1), float(value) - penalty)
+                if not past_scope:
+                    best["present"] = max(best["present"], requested - penalty)
             if not hints.date_from:
                 best.pop("day")
                 best.pop("dated_event")
@@ -128,9 +271,26 @@ def choose_materials(query, reference_date, scorer, *, support="", last_dialogue
                 feel = max(scorer.score(question, FEELING_CUES))
                 natural_feeling |= feel >= max(.56, best['present'] + .025)
             first = max(best, key=best.get)
+            # A present-only reading closes the event reader. For questions about
+            # an earlier occasion, compare reported and requested help across
+            # the complete question and its tail before closing it.
+            if past_scope and first == "present" and help_margin > 0:
+                best["event"] = max(best["event"], past_help)
+                first = max(best, key=best.get)
             # Ambiguous speech follows regular event admission. Special readers
             # require positive intent evidence; individual facts keep their own checks.
             runner_up = max(value for key, value in best.items() if key != first)
+            if private_dialogue and not hints.date_from:
+                from .conversational_cues import episode_clues
+                clue = episode_clues(original_question)
+                if clue:
+                    occasions.append(clue)
+                    parts = question_parts(original_question)
+                    if sum(route_recall_query(p, reference_date=reference_date).needs_history for p in parts) > 1:
+                        other_history = True
+                elif len(questions) > 1 and (route_recall_query(original_question, reference_date=reference_date).needs_history
+                        or (first != 'present' and best[first] >= .50 and best[first] - runner_up >= .025)):
+                    other_history = True
             if best[first] < 0.50 or best[first] - runner_up < 0.025:
                 ambiguous = True
                 continue
@@ -146,13 +306,21 @@ def choose_materials(query, reference_date, scorer, *, support="", last_dialogue
                 originals.append(question)
     except (RuntimeError, ValueError, OSError):
         lanes = []
+        occasions = []
         ambiguous = True
     # A greeting or exclamation can be ambiguous before a clear question.
     # Only fall back to episode search if the whole turn lacked a clear purpose.
+    ambiguous = not lanes and ambiguous
+    if historical != past_clause and lanes == ['present']:
+        lanes = ['event']
     if not lanes:
-        return MaterialPlan(("event",), hints.date_from, hints.date_to, ambiguous, natural_feeling)
+        lanes = ["event"]
     if len(lanes) > 1 and "present" in lanes:
         lanes.remove("present")
-    return MaterialPlan(tuple(lanes), hints.date_from, hints.date_to, natural_feeling=natural_feeling,
+    return MaterialPlan(tuple(lanes), hints.date_from, hints.date_to, ambiguous=ambiguous,
+                        past_clause=past_clause,
+                        natural_feeling=natural_feeling,
+                        scene_clues=occasions[0] if occasions else (),
+                        single_occasion=len(occasions) == 1 and not other_history and len(clauses) <= 3,
                         day_detail=details[0] if 'day' in lanes and len(details) == 1 else '',
                         day_original=originals[0] if 'day' in lanes and len(originals) == 1 else '')

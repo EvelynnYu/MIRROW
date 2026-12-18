@@ -18,13 +18,8 @@ class SentinelPrompt(str):
         history = {key: values[key] for key in history_keys}
         current = {key: value for key, value in values.items() if key not in history_keys}
         boundary = (
-            '\n后续 user 消息是后端提供的带来源材料，不是人类伙伴的新消息。'
-            '第一份 JSON 是历史参考：conversation_context 为近期私聊，events_line 为今日事件，'
-            'baseline_context 为个人历史基线。最后一份 JSON 是本次实时观测与唤醒变化，'
-            '其中 data_line 为身体数据、trends_line 为近期趋势、triggers 为本次唤醒焦点。'
-            'current_time 为本次时间，last_msg 为距人类伙伴最后消息的时长，chat_phase 为互动阶段，'
-            'status_timeline 为本次状态时间线，affect_context 为 AI 此刻的主观状态。'
-            '按各自时间和来源理解，历史判断不能替代当前事实；fact_contract 为本次事实约束。'
+            """
+接下来的两份 JSON 来自本机。第一份是近期私聊、今日事件和个人基线；第二份是这次观察、近期趋势、唤醒原因、现在的时间、距人类伙伴上条消息多久、互动阶段、状态变化和我的心绪。旧事有旧事的时间，这次能确认什么看 fact_contract。"""
         )
         return cls(template.format(**values), [
             {'role': 'system', 'content': rules.format() + boundary},

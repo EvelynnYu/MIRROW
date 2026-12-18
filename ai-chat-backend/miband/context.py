@@ -1,5 +1,4 @@
 """Objective device facts; no wake-up or behavior decisions."""
-import json
 from datetime import datetime
 from .store import overview, TZ
 
@@ -15,14 +14,17 @@ def facts():
         parts.append(f"心率{hr['value']}bpm，测于{ts}" + ('，已过期' if hr['stale'] else ''))
     steps = data.get('steps')
     if steps:
-        parts.append(f"{steps['date']}已同步分钟步数合计{steps['value']}步（不是手机步数；可能未覆盖全天）")
+        parts.append(f"{steps['date']} 手环记录 {steps['value']} 步（仅手环同步，非手机总步数）")
     sleep = data.get('sleep')
     if sleep:
-        parts.append(
-            f"结束日期归属{sleep['date']}的设备睡眠分钟累计{sleep['total_sleep_min']}分钟；"
-            "原生分期提示未经厂商算法校准，当前不据此区分深睡、浅睡或REM；"
-            "这是历史记录，不等于当前入睡状态，也不同于人类伙伴声明睡眠"
-        )
+        hours, mins = divmod(max(0, int(sleep['total_sleep_min'])), 60)
+        if hours > 0 and mins > 0:
+            dur = f"{hours}小时{mins}分钟"
+        elif hours > 0:
+            dur = f"{hours}小时"
+        else:
+            dur = f"{mins}分钟"
+        parts.append(f"设备睡眠记录（{sleep['date']}）：约{dur}（历史记录，不等于当前入睡状态）")
     return '；'.join(parts)
 
 
@@ -33,4 +35,5 @@ def query(action):
         return None
     if not data.get('available') or (key and not data.get(key)):
         return None
-    return json.dumps(data if key is None else {'source': data['source'], key: data[key]}, ensure_ascii=False)
+    from .receipts import observation_receipt
+    return observation_receipt(data, key)

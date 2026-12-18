@@ -87,14 +87,15 @@ class DailyAggregator:
     # ── 各维度聚合 ──────────────────────────────────────
 
     def _aggregate_steps(self, target_date: str) -> Optional[Dict[str, Any]]:
-        """从 health_snapshots 取当天最后一条步数记录。返回 {steps, outing_steps, home_steps, avg_steps_7d, avg_outing_steps_7d}。"""
+        """按步数记录自己的归属日取最新值；旧记录沿用原自然日归属。"""
         try:
             conn = self._store._get_conn()
             row = conn.execute(
                 "SELECT steps_today FROM health_snapshots "
-                "WHERE date(timestamp)=? AND steps_today IS NOT NULL "
-                "ORDER BY timestamp DESC LIMIT 1",
-                (target_date,)
+                "WHERE steps_today IS NOT NULL AND (steps_logical_date=? OR "
+                "((steps_logical_date IS NULL OR steps_logical_date='') AND date(timestamp)=?)) "
+                "ORDER BY (steps_logical_date=?) DESC, timestamp DESC LIMIT 1",
+                (target_date, target_date, target_date)
             ).fetchone()
             if not row or row["steps_today"] is None:
                 return None

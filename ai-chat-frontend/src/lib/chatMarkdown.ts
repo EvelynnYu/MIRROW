@@ -36,9 +36,23 @@ export function markdownBubbleSegments(content: string, isUser = false): string[
     if (!source.trim()) return [];
     // Preserve the one-line chat rhythm even with inline bold on one line.
     // A syntax node spanning lines must remain together to keep its grammar.
-    if (node.type === 'paragraph' && !node.children.some(child => child.type !== 'text'
+    if (node.type === 'paragraph' && !node.children.some(child => child.type !== 'text' && child.type !== 'break'
       && child.position?.start.line !== child.position?.end.line)) {
-      return source.split(/\r?\n/).map(line => line.trim()).filter(Boolean);
+      // A Markdown hard break is a bubble boundary too. Use its source span
+      // to omit only the actual marker (spaces or backslash + newline), so
+      // escaped literal backslashes and inline code remain unchanged.
+      const runs: string[] = [];
+      let cursor = node.position?.start.offset ?? 0;
+      for (const child of node.children) {
+        if (child.type !== 'break') continue;
+        const start = child.position?.start.offset;
+        const end = child.position?.end.offset;
+        if (start === undefined || end === undefined) continue;
+        runs.push(content.slice(cursor, start));
+        cursor = end;
+      }
+      runs.push(content.slice(cursor, node.position?.end.offset));
+      return runs.flatMap(run => run.split(/\r?\n/).map(line => line.trim()).filter(Boolean));
     }
     return [source];
   });

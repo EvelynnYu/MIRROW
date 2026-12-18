@@ -11,16 +11,7 @@ class BookChoicesTool(BaseTool):
     ui_only_result = True
     description = '在主聊天中展示一至三个可点击的快捷回复，选项全文就是人类伙伴点击后发送的话或情境动作。'
     flash_description = '提供主聊天可点击的快捷回复选项'
-    pro_guide = (
-        '与人类伙伴围绕参考卡互动时，可以用 book_choices 提供一至三个可点击的下一步回复。'
-        '这是替人类伙伴拟好的消息：每项从人类伙伴的第一人称出发，‘我’指人类伙伴，‘你’指 AI，'
-        '承接 AI 在当前情节中的话和动作。人类伙伴点击后，整项原文作为她的新消息发送，你接着回应。'
-        '要提供可点击选项时，通过本次 book_choices 动作提交各项全文。'
-        '各项全文在动作块内分别用 <choice> 和 </choice> 标出首尾；'
-        '边界内就是实际显示并发送的完整消息，可包含动作、对白和换行。'
-        '例如：\n@book_choices\n<choice>我接过你递来的茶，笑着说：“坐这里陪我吧。”</choice>\n'
-        '<choice>我向窗外看去：“等雨小一点，我们出去走走。”</choice>\n@'
-    )
+    pro_guide = '围绕参考卡互动时，你可以给人类伙伴一至三个可点击的回复，让她挑着接你的话。写出每项原话，‘我’指人类伙伴，‘你’指 AI。她点下后，整项原文会成为她发来的消息。选项里有多段对白或动作时，可用 <choice> 和 </choice> 标出每一项，保留换行。'
     parameters_schema = {
         'type': 'object',
         'properties': {'options': {'type': 'array', 'minItems': 1, 'maxItems': 3,
@@ -30,7 +21,7 @@ class BookChoicesTool(BaseTool):
     }
 
     def get_user_facing_description(self, **kwargs):
-        return 'AI 留下了几个快捷回复'
+        return 'K 留下了几个快捷回复'
 
     def compile_action_text(self, instruction):
         if '<choice>' not in instruction and '</choice>' not in instruction:

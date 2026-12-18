@@ -3,8 +3,10 @@ import json
 
 from .encoding import EncodingContractError
 from .formal_box_contract import local_time
-from .formal_box_parts import parts
+from .formal_box_parts import canonical_part, parts
 from .formal_box_allocations import collect as collect_allocations
+from .formal_box_sanitize import decode_json_object, extract_object, optional_list
+from . import formal_box_corrections as correction_api
 from . import formal_box_occasions as occasions_api
 
 
@@ -15,7 +17,7 @@ GUIDANCE = '''把今天的原话按一件件实事分盒，标出每段原话属
 - 标题点明具体事件本身（如“修理旧收音机”“陪人类伙伴挑生日裙子”），而非笼统时段或陪伴状态（如“早晨照看人类伙伴”）。一条消息涉及多件事时，各盒分别引用对应段落。
 
 二、活动与阶段（activities）
-- 仅当同一具体目标/对象经历多步实质推进（换做法、目标变化、中断续接、得出结果，如修东西、拼模型、打完一局游戏、一次连续长谈）时建立活动（2–12 个阶段，通常 2–6 个；阶段标题写本步推进结果）。
+- 仅当同一具体目标/对象经历多步实质推进（换做法、目标变化、中断续接、得出结果，如修东西、破解玩具、打完一局游戏、一次连续长谈）时建立活动（2–12 个阶段，通常 2–6 个；阶段标题写本步推进结果）。
 - 反复发生的同类独立动作（多次查岗、多次闲聊、多次听歌、按时段陪伴守候）各自独立成盒，不归为活动。普通单事的 parent_id 留空字符串。
 
 三、盒内更正（corrections，可选）
@@ -23,12 +25,12 @@ GUIDANCE = '''把今天的原话按一件件实事分盒，标出每段原话属
 
 四、原话片段与真实记录
 - 每条消息已切分为 p1、p2……；整条归属写 ["*"]，局部归属列具体编号（如 ["s1:p1"]）；支持多件事的段落可共用。无独立记忆价值的纯过渡语或 technical_status=true 可留 allocations=[]（原话仍完整保留）。
-- speaker=event、听歌完成、工坊回执（含失败与中断）均属 AI 的真实经历，按发生情况正常成盒。
+- speaker=event、听歌完成、会客、工坊回执（含失败与中断）均属 AI 的真实经历，按发生情况正常成盒。
 
 五、同次场合（occasions）与输出合同
-- occasions 仅用于频次计数：同一次睡前连续聊天（即使跨多个话题）、同一顿饭或同一次洗澡被拆入 ≥2 个盒时共用同一 occasion_id（如 {"occasion_id": "occ_bedtime", "topic": "这次睡前讨论"}）；做完后再次发生或不同日期另编。多数盒无同次编号，occasion_id 留空字符串。
-- activities 每项 {"parent_id": "...", "topic": "..."}，须被 ≥2 个盒引用且不与 affair_id 重名；affairs 每项含 affair_id、topic、parent_id、occasion_id、corrections；assignments 按原消息顺序覆盖每条消息恰好一次，allocations 为 {"affair_id": "...", "part_refs": [...]}。
-- 根对象含 activities、affairs、assignments 及 occasions（无同次时 []）。只输出合法 JSON，不附解释。'''
+- occasion_id 为可选字段：仅当同一次睡前连续聊天、同一顿饭或同一次洗澡被拆入 ≥2 个盒时，在这些盒上写同一 occasion_id（如 "这次睡前讨论"）；独立单盒无需填写（或留空字符串）。
+- activities 每项 {"parent_id": "...", "topic": "..."}，须被 ≥2 个盒引用且不与 affair_id 重名；affairs 每项含 affair_id、topic（可选 parent_id、occasion_id、corrections）；assignments 按原消息顺序为需要成盒的消息分配 {"affair_id": "...", "part_refs": [...]}，纯寒暄/过渡消息可省略或留 allocations=[]。
+- 根对象含 affairs、assignments（及可选 activities、occasions）。只输出合法 JSON，不附解释。'''
 
 
 def schema():
@@ -42,6 +44,7 @@ def schema():
     occasion = {'occasion_id': text, 'topic': text}
     correction = {'later_part': text, 'earlier_part': text}
     affair = {'affair_id': text, 'topic': text, 'parent_id': {'type': 'string'},
+              'occasion_id': {'type': 'string'},
               'corrections': {'type': 'array', 'maxItems': 8, 'items': {
                   'type': 'object', 'properties': correction,
                   'required': list(correction), 'additionalProperties': False}}}
@@ -49,13 +52,13 @@ def schema():
         'activities': {'type': 'array', 'items': {'type': 'object',
             'properties': activity, 'required': list(activity), 'additionalProperties': False}},
         'affairs': {'type': 'array', 'items': {'type':'object',
-            'properties':{**affair, 'occasion_id': {'type': 'string'}},
-            'required':[*affair, 'occasion_id'],'additionalProperties':False}},
+            'properties': affair,
+            'required': ['affair_id', 'topic'], 'additionalProperties': False}},
         'occasions': {'type': 'array', 'items': {'type': 'object',
             'properties': occasion, 'required': list(occasion), 'additionalProperties': False}},
         'assignments': {'type': 'array', 'items': {'type': 'object', 'properties': fields,
                   'required': list(fields), 'additionalProperties': False}},
-        }, 'required': ['activities', 'affairs', 'assignments'], 'additionalProperties': False}
+        }, 'required': ['affairs', 'assignments'], 'additionalProperties': False}
 
 
 def messages(rows):
@@ -67,68 +70,138 @@ def messages(rows):
                 'paragraphs': {p['ref']: p['text'] for p in parts(f's{i}', row.content)}}
                for i, row in enumerate(rows, 1)]
     return [{'role': 'system', 'content': GUIDANCE}, {'role': 'user', 'content': json.dumps({
-        'conversation_participants': {'user': '人类伙伴', 'assistant': 'AI'},
+        'conversation_participants': {'user': '人类伙伴', 'assistant': 'K'},
         'sources': sources, 'output_schema': schema()}, ensure_ascii=False, separators=(',', ':'))}]
 
 
-def parse(raw, rows, *, strict_occasions=False):
+def parse(raw, rows, *, strict_occasions=False, strict_coverage=False):
     # Old saved returns keep their optional-field contract. New requests
-    # explicitly select strict parsing with the required-field schema.
-    value = json.loads(raw) if isinstance(raw, str) else raw
-    required = {'activities', 'affairs', 'assignments'}
-    if (not isinstance(value, dict) or not required <= set(value) or set(value) - required - {'occasions'}
-            or not isinstance(value['activities'], list) or not isinstance(value['affairs'], list)
-            or not isinstance(value['assignments'], list)):
-        raise EncodingContractError('formal_groups_root')
+    # explicitly select strict parsing only when requested by tests.
+    notes, repair_details = [], []
+    value = decode_json_object(
+        raw,
+        root_error='formal_groups_root',
+        required=('affairs', 'assignments'),
+        optional=('activities', 'occasions'),
+        notes=notes,
+    )
+    raw_activities = optional_list(value, 'activities', error_code='formal_groups_root', path='root', notes=notes)
+    if not isinstance(value['affairs'], list):
+        raise EncodingContractError(
+            'formal_groups_root',
+            repair_details=(f'root.affairs 必须是数组，实际类型：{type(value["affairs"]).__name__}',),
+        )
+    if not isinstance(value['assignments'], list):
+        raise EncodingContractError(
+            'formal_groups_root',
+            repair_details=(f'root.assignments 必须是数组，实际类型：{type(value["assignments"]).__name__}',),
+        )
     activities = {}
-    for item in value['activities']:
-        if not isinstance(item, dict) or set(item) != {'parent_id', 'topic'}:
-            raise EncodingContractError('formal_groups_activity')
-        key, topic = item['parent_id'], item['topic']
-        if (not isinstance(key, str) or not key.strip() or key == 'context' or key in activities
-                or not isinstance(topic, str) or not topic.strip()):
-            raise EncodingContractError('formal_groups_activity')
+    for idx, item in enumerate(raw_activities):
+        cleaned = extract_object(
+            item,
+            error_code='formal_groups_activity',
+            path=f'activities[{idx}]',
+            required=('parent_id', 'topic'),
+            notes=notes,
+        )
+        key, topic = cleaned['parent_id'], cleaned['topic']
+        if not isinstance(key, str) or not key.strip():
+            raise EncodingContractError(
+                'formal_groups_activity',
+                repair_details=(f'activities[{idx}].parent_id 必须是非空字符串',),
+            )
+        if key == 'context' or key in activities:
+            raise EncodingContractError(
+                'formal_groups_activity',
+                repair_details=(f'activities[{idx}].parent_id ({key}) 不可为保留字 context 或重复',),
+            )
+        if not isinstance(topic, str) or not topic.strip():
+            raise EncodingContractError(
+                'formal_groups_activity',
+                repair_details=(f'activities[{idx}].topic 必须是非空字符串',),
+            )
         activities[key] = topic.strip()
     boxes = {}
-    for item in value['affairs']:
-        required_box = {'affair_id','topic','parent_id','corrections'}
-        if (not isinstance(item,dict) or not required_box <= set(item)
-                or set(item) - required_box - {'occasion_id'}):
-            raise EncodingContractError('formal_groups_box')
-        key,topic,parent=item['affair_id'],item['topic'],item['parent_id']
-        if not isinstance(topic, str) or not topic.strip() or not isinstance(key,str) or not key.strip():
-            raise EncodingContractError('formal_groups_box')
+    for idx, item in enumerate(value['affairs']):
+        cleaned = extract_object(
+            item,
+            error_code='formal_groups_box',
+            path=f'affairs[{idx}]',
+            required=('affair_id', 'topic'),
+            optional=('parent_id', 'corrections', 'occasion_id'),
+            notes=notes,
+        )
+        key, topic = cleaned['affair_id'], cleaned['topic']
+        if not isinstance(key, str) or not key.strip():
+            raise EncodingContractError(
+                'formal_groups_box',
+                repair_details=(f'affairs[{idx}].affair_id 必须是非空字符串',),
+            )
+        if not isinstance(topic, str) or not topic.strip():
+            raise EncodingContractError(
+                'formal_groups_box',
+                repair_details=(f'affairs[{idx}].topic 必须是非空字符串',),
+            )
+        parent = cleaned.get('parent_id', '')
         if not isinstance(parent, str) or (parent and parent not in activities):
-            raise EncodingContractError('formal_groups_activity_ref:' + str(parent))
+            parent = ''
         if key in boxes or key == 'context':
-            raise EncodingContractError('formal_groups_duplicate_affair_id')
-        corrections = item['corrections']
-        if (not isinstance(corrections, list) or len(corrections) > 8
-                or any(not isinstance(c, dict) or set(c) != {'later_part', 'earlier_part'}
-                       or not all(isinstance(v, str) and v for v in c.values())
-                       for c in corrections)):
-            raise EncodingContractError('formal_groups_corrections')
+            raise EncodingContractError(
+                'formal_groups_duplicate_affair_id',
+                repair_details=(f'affairs[{idx}].affair_id ({key}) 重复或为保留字 context',),
+            )
+        raw_corrections = cleaned.get('corrections', [])
+        if raw_corrections is None:
+            notes.append(f'affairs[{idx}].corrections:null_to_list')
+            raw_corrections = []
+        corrections = []
+        if isinstance(raw_corrections, list):
+            for c in raw_corrections[:8]:
+                if (isinstance(c, dict) and {'later_part', 'earlier_part'} <= set(c)
+                        and all(isinstance(c[field], str) and c[field] for field in ('later_part', 'earlier_part'))):
+                    corrections.append({field: canonical_part(c[field]) for field in ('later_part', 'earlier_part')})
         boxes[key] = {'topic': topic.strip(), 'source_refs': [], 'owned_part_refs': [],
                       'parent_id': parent, 'corrections': corrections}
-        if 'occasion_id' in item:
-            identity = item['occasion_id']
+        if 'occasion_id' in cleaned:
+            identity = cleaned['occasion_id']
             boxes[key]['occasion_id'] = identity.strip() if isinstance(identity, str) else identity
-    occasions = occasions_api.catalog(value.get('occasions', []), {*activities, *boxes})
+    occasions = occasions_api.catalog(
+        value.get('occasions', []), {*activities, *boxes}, strict=strict_occasions, notes=notes,
+    )
     # Check declarations before empty/technical/duplicate boxes normalize away.
-    errors = occasions_api.reference_errors(boxes, occasions, strict=strict_occasions)
-    ignored, unallocated, allocation_errors = collect_allocations(value['assignments'], rows, boxes)
+    errors = occasions_api.reference_errors(boxes, occasions, strict=strict_occasions, details=repair_details)
+    ignored, unallocated, allocation_errors = collect_allocations(
+        value['assignments'], rows, boxes, strict_coverage=strict_coverage,
+        details=repair_details, notes=notes,
+    )
     errors.extend(allocation_errors)
     # A catalog entry nobody allocated is noise, not a broken day. Its material
     # (if any) still shows up in unallocated_part_refs above.
     empty_affairs = [key for key, box in boxes.items() if not box['source_refs']]
     for key in empty_affairs:
         boxes.pop(key)
+    day_parts = {p for box in boxes.values() for p in box['owned_part_refs']}
     for key, box in boxes.items():
         owned = set(box['owned_part_refs'])
+        local = []
         for correction in box['corrections']:
-            if correction['later_part'] not in owned or correction['earlier_part'] not in owned:
+            earlier, later = correction['earlier_part'], correction['later_part']
+            if later not in owned or earlier not in day_parts:
+                if strict_occasions:
+                    errors.append(f'formal_groups_correction_ref:{key}')
+                    repair_details.append(f'affairs[{key}].corrections 中的 {earlier} -> {later} 未同时归属本盒')
+                    break
+                continue
+            if earlier in owned:
+                local.append(correction)
+            elif correction_api.position(earlier) < correction_api.position(later):
+                box.setdefault('cross_box_corrections', []).append(correction_api.source_pair(rows, earlier, later))
+            elif strict_occasions:
                 errors.append(f'formal_groups_correction_ref:{key}')
+                repair_details.append(f'affairs[{key}].corrections 中的 {earlier} -> {later} 顺序倒置或未归属本盒')
                 break
+        box['corrections'] = local
     for box in boxes.values():
         box['source_refs'].sort(key=lambda ref: int(ref[1:]))
         box['owned_part_refs'].sort(key=lambda ref: tuple(int(v) for v in ref[1:].split(':p')))
@@ -156,7 +229,7 @@ def parse(raw, rows, *, strict_occasions=False):
     if errors:
         # These independent checks share one existing correction turn. Report
         # all of them before spending that turn, without accepting any bad box.
-        raise EncodingContractError(';'.join(dict.fromkeys(errors)))
+        raise EncodingContractError(';'.join(dict.fromkeys(errors)), repair_details=repair_details)
     for box in normalized:
         if box['parent_id'] and counts[box['parent_id']] < 2:
             box['parent_id'] = ''

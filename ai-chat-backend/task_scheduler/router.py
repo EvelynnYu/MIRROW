@@ -109,6 +109,20 @@ async def delete_task(task_id: str):
     return {"success": True}
 
 
+@router.post("/{task_id}/skip-once")
+async def skip_task_once(task_id: str):
+    """周期任务「取消一次」：只跳过下一次触发，任务保留。
+
+    一次性任务没有这个语义（跳过等于取消），返回 400 让调用方改用删除。
+    """
+    manager = get_global_task_manager()
+    result = manager.skip_once(task_id)
+    if not result.get("success"):
+        raise HTTPException(status_code=400, detail=result.get("error") or "跳过失败")
+    await manager.broadcast_update()
+    return result
+
+
 @router.post("/{task_id}/trigger")
 async def trigger_task_manual(task_id: str):
     """手动触发定时任务"""

@@ -14,3 +14,22 @@
 .social-person-card-actions button{min-height:42px;padding:8px 17px;border:0;border-radius:12px;background:#d99880;color:#2e2420;font:inherit;font-weight:700;cursor:pointer}
 .social-person-card-actions button:disabled{opacity:.6;cursor:default}
 .social-person-card-error{color:#b34840;font-size:13px}
+
+.app:not(.night-mode) .social-person-card {
+  border-color: rgba(255, 255, 255, 0.92);
+  background: var(--ms-glass-panel, linear-gradient(165deg, rgba(252, 254, 255, 0.97), rgba(241, 246, 253, 0.95)));
+  color: var(--ms-ink, #1d2738);
+  box-shadow: var(--ms-bevel), var(--ms-shadow-lg);
+}
+.app:not(.night-mode) .social-person-card-avatar img,
+.app:not(.night-mode) .social-person-card-avatar span {
+  background: rgba(18, 169, 196, 0.14);
+}
+.app:not(.night-mode) .social-person-card input {
+  border-color: var(--ms-hair-2, rgba(70, 110, 160, 0.22));
+  background: rgba(255, 255, 255, 0.94);
+}
+.app:not(.night-mode) .social-person-card-actions button {
+  background: var(--ms-btn-iris, linear-gradient(120deg, #0e9eb8, #4d7fe6 52%, #754ee0));
+  color: #ffffff;
+}

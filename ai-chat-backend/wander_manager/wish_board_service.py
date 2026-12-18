@@ -269,7 +269,7 @@ class WishStore:
         """Return the newest Human comment as a convenience, not a gate.
 
         Historical Human comments remain replyable.  The model receives their
-        real timestamps and any direct AI-reply timestamps and decides whether
+        real timestamps and any direct K-reply timestamps and decides whether
         an older comment merits a supplement.
         """
         if not self._table_exists(conn, "wish_comments"):
@@ -406,6 +406,7 @@ class WishStore:
         lines = [
             f"以下信息来自持久化许愿板，快照生成于 {snapshot_at}。",
             "愿望状态反映快照生成时的记录；评论行标注留言作者与写入时间。每条愿望的数字是稳定 wish_id：",
+            "候选标出人类伙伴最新的留言；没标就没有。历史人类伙伴留言也可按真实时间补回。重申依据按规范化文本去重计数。",
         ]
         for status, label in labels.items():
             selected = [w for w in board["wishes"] if w.get("status") == status]
@@ -418,7 +419,7 @@ class WishStore:
                     line += f"；最近理由：{wish['reason']}"
                 lines.append(line)
                 for comment in wish.get("all_comments") or []:
-                    author = {"human": "人类伙伴", "k": "AI", "system": "系统"}.get(
+                    author = {"human": "人类伙伴", "k": "K", "system": "系统"}.get(
                         str(comment.get("author") or ""), str(comment.get("author") or "未知")
                     )
                     marker = "【最新人类伙伴留言】" if comment.get("reply_candidate") else (
@@ -431,24 +432,23 @@ class WishStore:
                     lines.append(
                         f"      历史留言 {marker} "
                         f"[comment_id={comment.get('id')}, author={author}, written_at={comment.get('created_at') or '未记录'}]："
-                        f"{comment.get('content')}；AI直接回复时间={reply_times}"
+                        f"{comment.get('content')}；K直接回复时间={reply_times}"
                     )
                 candidate = wish.get("pending_reply_candidate")
                 if candidate:
                     lines.append(
                         "      待 AI 回复候选："
                         f"comment_id={candidate.get('comment_id')}，written_at={candidate.get('written_at') or '未记录时间'}，"
-                        f"age={candidate.get('age', 0)}秒；它只是最新留言，历史人类伙伴留言也可按真实时间自由选择补充回复。"
+                        f"age={candidate.get('age', 0)}秒。"
                     )
-                else:
-                    lines.append("      最新人类伙伴留言：无。")
                 basis_history = wish.get("reaffirm_basis_history") or []
                 if basis_history:
-                    lines.append("      最近 reaffirm 依据（仅客观历史，规范化后完全相同不重复计数）：")
+                    lines.append("      重申依据：")
                     for item in basis_history:
-                        lines.append(
-                            f"        [{item.get('written_at') or '未记录时间'}] {item.get('basis') or '（空）'}"
-                        )
+                        basis = item.get("basis") or "（空）"
+                        if item.get("basis") and basis == wish.get("reason"):
+                            basis = "同本条最近理由"
+                        lines.append(f"        [{item.get('written_at') or '未记录时间'}] {basis}")
         return "\n".join(lines)
 
     def _find_exact(self, conn: sqlite3.Connection, feature: str, *, include_deleted: bool = False) -> Optional[sqlite3.Row]:

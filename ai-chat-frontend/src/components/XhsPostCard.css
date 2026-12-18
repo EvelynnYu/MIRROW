@@ -31,3 +31,65 @@
 .xhs-post-bind summary { cursor:pointer; }
 .xhs-post-bind textarea { box-sizing:border-box; width:100%; padding:.6rem; border:1px solid #e5d8ce; border-radius:.6rem; background:#fff; }
 .xhs-post-bind label { display:flex; align-items:center; gap:.35rem; margin:.5rem 0; }
+.app:not(.night-mode) .xhs-post-card {
+  border: 1px solid rgba(255, 255, 255, 0.92);
+  border-radius: 18px;
+  background: var(--ms-glass, linear-gradient(160deg, rgba(255, 255, 255, 0.9), rgba(244, 248, 255, 0.72)));
+  color: var(--ms-ink, #1d2738);
+  box-shadow: var(--ms-bevel), var(--ms-shadow-sm);
+}
+.app:not(.night-mode) .xhs-post-card-stamp { color: var(--ms-cyan-deep, #0e8ba3); }
+.app:not(.night-mode) .xhs-post-card > span:not(.xhs-post-card-stamp) { color: var(--ms-ink-2, #324159); }
+.app:not(.night-mode) .xhs-post-card small { color: var(--ms-ink-soft, #526179); }
+.app:not(.night-mode) .xhs-post-modal-backdrop {
+  background: var(--ms-backdrop, rgba(220, 232, 245, 0.45));
+  -webkit-backdrop-filter: blur(8px);
+  backdrop-filter: blur(8px);
+}
+.app:not(.night-mode) .xhs-post-modal {
+  border: 1px solid rgba(255, 255, 255, 0.94);
+  border-radius: 22px;
+  background: var(--ms-glass-panel, linear-gradient(160deg, rgba(255, 255, 255, 0.95), rgba(240, 246, 254, 0.9)));
+  color: var(--ms-ink, #1d2738);
+  box-shadow: var(--ms-bevel), var(--ms-shadow-lg);
+}
+.app:not(.night-mode) .xhs-post-modal header,
+.app:not(.night-mode) .xhs-post-modal footer { color: var(--ms-cyan-deep, #0e8ba3); }
+.app:not(.night-mode) .xhs-post-modal small { color: var(--ms-ink-soft, #526179); }
+.app:not(.night-mode) .xhs-post-modal footer a {
+  background: var(--ms-btn-iris, linear-gradient(135deg, #0ea5c6, #6f4ee6));
+  color: #ffffff;
+}
+.app:not(.night-mode) .xhs-post-comment-draft {
+  background: rgba(236, 245, 253, 0.78);
+  border: 1px solid var(--ms-hair, rgba(70, 110, 160, 0.16));
+}
+.app:not(.night-mode) .xhs-post-comment-draft button,
+.app:not(.night-mode) .xhs-post-shelf-search button,
+.app:not(.night-mode) .xhs-post-shelf-list button {
+  border-color: var(--ms-hair-2, rgba(70, 110, 160, 0.22));
+  color: var(--ms-ink-2, #324159);
+  background: rgba(255, 255, 255, 0.9);
+}
+.app:not(.night-mode) .xhs-post-shelf { color: var(--ms-ink, #1d2738); }
+.app:not(.night-mode) .xhs-post-shelf > p { color: var(--ms-ink-soft, #526179); }
+.app:not(.night-mode) .xhs-post-shelf-search input,
+.app:not(.night-mode) .xhs-post-bind textarea {
+  border-color: var(--ms-hair-2, rgba(70, 110, 160, 0.22));
+  background: rgba(255, 255, 255, 0.94);
+  color: var(--ms-ink, #1d2738);
+}
+.app:not(.night-mode) .xhs-post-shelf-list article {
+  border-color: rgba(255, 255, 255, 0.92);
+  background: var(--ms-glass, linear-gradient(160deg, rgba(255, 255, 255, 0.9), rgba(244, 248, 255, 0.72)));
+}
+.app:not(.night-mode) .xhs-post-shelf-list small,
+.app:not(.night-mode) .xhs-post-shelf-list a { color: var(--ms-cyan-deep, #0e8ba3); }
+.app:not(.night-mode) .xhs-post-shelf-list blockquote {
+  border-left-color: var(--ms-cyan, #12a9c4);
+  color: var(--ms-ink-2, #324159);
+}
+.app:not(.night-mode) .xhs-post-bind {
+  border-top-color: var(--ms-hair, rgba(70, 110, 160, 0.16));
+  color: var(--ms-ink-soft, #526179);
+}

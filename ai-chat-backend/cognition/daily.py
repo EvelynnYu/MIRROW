@@ -55,7 +55,13 @@ async def run_daily(rows, llm, *, source_date, session_id, progress_cb=None, sta
                           json.dumps(state, ensure_ascii=False))
         raise SourceReadError('认知原料准备失败，请查看运行回执') from exc
     other_source_error = None
-    other_evidence = evidence
+    try:
+        from xhs_actions.cognition_evidence import for_day as xhs_evidence_for_day
+        from .other_book import entities
+        other_evidence = merge_evidence(evidence, xhs_evidence_for_day(source_date, session_id, known=entities()))
+    except Exception as exc:
+        other_source_error = exc
+        other_evidence = evidence
     interest_source_error = None
     try:
         interest_evidence = interest_daily.evidence_for_day(source_date)

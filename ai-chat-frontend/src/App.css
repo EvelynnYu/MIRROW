@@ -1774,6 +1774,21 @@ body {
   font-style: italic;
 }
 
+.voice-player-retry-btn {
+  margin-left: auto;
+  padding: 0.2rem 0.7rem;
+  font-size: 0.8rem;
+  color: var(--text-primary);
+  background: transparent;
+  border: 1px solid var(--border-color);
+  border-radius: 999px;
+  cursor: pointer;
+}
+
+.voice-player-retry-btn:hover {
+  border-color: var(--accent-color, #888);
+}
+
 .voice-player-header {
   display: flex;
   align-items: center;
@@ -5439,6 +5454,28 @@ body {
   width: auto;
 }
 
+.message-source-row {
+  min-width: 0;
+}
+
+.message-source-row > .model-source-label {
+  display: block;
+  padding: 4px 0 8px;
+  font-size: 11px;
+  line-height: 1.5;
+  color: var(--text-secondary);
+  overflow-wrap: anywhere;
+  text-align: start;
+}
+
+.message-source-row.has-source-label > .message {
+  margin-bottom: 0;
+}
+
+.message-source-row > .message.assistant + .model-source-label {
+  margin-inline-start: calc(40px + 1rem);
+}
+
 .bubble-group > .thinking-chain .thinking-chain-arrow {
   margin-left: auto;
 }
@@ -7618,7 +7655,7 @@ body {
   flex: 1;
 }
 
-.ta {
+.task-item-bar-inactive {
   color: var(--text-muted);
   font-size: 0.75rem;
   flex-shrink: 0;
@@ -7742,6 +7779,22 @@ body {
 .task-delete-btn:hover {
   opacity: 1;
   color: #e74c3c;
+}
+
+.task-skip-btn {
+  background: none;
+  border: 1px solid var(--border-color, #444);
+  border-radius: 6px;
+  font-size: 0.78rem;
+  cursor: pointer;
+  color: var(--text-secondary);
+  padding: 2px 8px;
+  margin-right: 6px;
+  transition: opacity 0.2s, color 0.2s;
+}
+
+.task-skip-btn:hover {
+  color: var(--accent);
 }
 
 .task-add-btn {

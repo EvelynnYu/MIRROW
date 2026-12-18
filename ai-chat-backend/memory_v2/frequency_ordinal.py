@@ -21,7 +21,7 @@ from .source_time import instant
 
 def ordinal_request(text):
     numbers = set(occurrence_terms(text))
-    if '第几次' in text and not numbers:
+    if re.search(r'第几[次回遍轮]', text) and not numbers:
         return 'reverse', 0
     if len(numbers) == 1 and re.search(r'怎么|怎样|哪|什么|原话|还记得|[？?]', text):
         return 'forward', int(numbers.pop()[1:-1])
@@ -30,7 +30,7 @@ def ordinal_request(text):
 
 def _catalog(paths, today):
     # This superset may include superseded boxes. Only a validated published
-    # day below can contribute an occurrence, an ordinal, or words for AI.
+    # day below can contribute an occurrence, an ordinal, or words for K.
     labels = defaultdict(set)
     for path in paths:
         path = Path(path).resolve()
@@ -49,10 +49,49 @@ def _catalog(paths, today):
 
 def _topic(text, catalog, actor=''):
     # Allow the object pronoun between verb and complement ("催我睡").
+    # A behavior label is deliberately short, so exact substring matching made
+    # a broad "提醒" outrank the more specific "催睡".  Compare the action
+    # and its object as a small semantic family before falling back to labels.
     words = re.sub(r'[你我](?:们)?', '', text)
     hits = {pair for pair in catalog if (not actor or pair[0] == actor)
             and len(pair[1]) >= 2 and (pair[1] in text or pair[1] in words)}
+    action, obj = _prompt_object(words)
+    if action and obj:
+        semantic = {pair for pair in catalog if (not actor or pair[0] == actor)
+                    and _behavior_object(pair[1]) == obj}
+        # The formal behavior directory is the authority for ordinals.  If it
+        # has no matching object, leave this to ordinary event/original recall
+        # rather than numbering every generic “提醒”.
+        if not semantic:
+            return set()
+        hits = semantic
     return {p for p in hits if not any(p[1] != q[1] and p[1] in q[1] for q in hits)}
+
+
+_PROMPT = re.compile(r'(?P<action>催|提醒|叫|劝|叮嘱|督促)(?:我|你|他|她|咱们|我们)?(?:去|要|该|得|一下)?'
+                     r'(?P<object>[^，。！？?!\s]{1,12})')
+_PROMPT_SUFFIX = re.compile(r'(?:时|的时候|是怎么|是怎样|怎么|怎样|算是第几|算第几|排第几|是第几|第几|说|原话|来着|吗|呀|呢).*')
+
+
+def _normalize_object(value):
+    value = _PROMPT_SUFFIX.sub('', value)
+    value = re.sub(r'(?:的事|这事|的事情)$', '', value).strip('的了过着')
+    # “催睡” is the existing formal vocabulary; only the two ordinary names
+    # for that exact behavior converge.  午休 and 泛休息 remain their own
+    # formal objects, rather than being folded into the nightly behavior.
+    return '睡' if value in {'睡', '睡觉'} else value
+
+
+def _prompt_object(text):
+    match = _PROMPT.search(text)
+    if not match:
+        return '', ''
+    return match['action'], _normalize_object(match['object'])
+
+
+def _behavior_object(label):
+    match = re.match(r'(?:催|提醒|叫|劝|叮嘱|督促)(.+)', label)
+    return _normalize_object(match[1]) if match else ''
 
 
 def _actor(text):
@@ -65,7 +104,7 @@ def _actor(text):
 
 
 def ordinal_followup(text):
-    return bool(re.fullmatch(r'\s*(?:那|这|当)?(?:一?次|回|天|晚)?(?:算|是|算是|已经是)?第几次[了呀啊呢嘛吗啦？?。~～\s]*', text))
+    return bool(re.fullmatch(r'\s*(?:那|这|当)?(?:一?次|回|天|晚)?(?:算是|已经是|算|是)?第几[次回遍轮][了呀啊呢嘛吗啦？?。~～\s]*', text))
 
 
 def _refers_back(text, label, direction):
@@ -264,7 +303,7 @@ def read_ordinal(service, query, request, recent, reference_date, anchor, today,
         if referents and not any(mid in referents and quoted in entry[3] for mid, entry in witnessed.items()):
             return None
         quotes = sorted(witnessed.values(), key=lambda q: (bool(referents and q[1] not in referents), q[0], q[1]))
-        who = 'AI' if topic[0] == 'k' else '人类伙伴'
+        who = 'K' if topic[0] == 'k' else '人类伙伴'
         scope = f'{start} 至 {end}，' if start else ''
         text = f'{scope}按有记录的活跃日算，{day} 是{who}第{index}次{topic[1]}。'
         if len(instances) > 1:

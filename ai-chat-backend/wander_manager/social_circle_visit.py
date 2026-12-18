@@ -218,7 +218,7 @@ class SocialCircleVisit:
         if node_retry.cancelled():
             decision = None
         if decision is None:
-            return {'status': 'decision_failed', 'exit': True, 'action_results': [], 'viewed_moment_ids': [item['id'] for item in items][:50]}
+            return {'status': 'decision_failed', 'exit': True, 'scope': page, 'action_results': [], 'viewed_moment_ids': [item['id'] for item in items][:50]}
         visible = {json.dumps([item['source']['site_id'], item['id']]) if aggregate else str(item['id']): item for item in items}
         highlighted = {str(row.get('comment_id') or '') for row in notices}
         visible_comment_ids = {identifier: read_comment_ids(_compact(item, highlighted, own_actor)) for identifier, item in visible.items()}
@@ -305,7 +305,7 @@ class SocialCircleVisit:
                         await self._notify(created['id'], kind)
                 else:
                     liked = await store.ensure_like(target, 'k', source_key=source_key)
-                    receipt = {'action': kind, 'status': 'success', 'moment_id': target, 'changed': bool(liked.get('inserted')), 'target_excerpt': _excerpt(visible[target].get('content'), 80), 'target_author': _excerpt((visible[target].get('people') or {}).get(visible[target].get('author'), {}).get('name'), 60)}
+                    receipt = {'action': kind, 'status': 'success', 'moment_id': target, 'changed': liked.get('inserted'), 'target_excerpt': _excerpt(visible[target].get('content'), 80), 'target_author': _excerpt((visible[target].get('people') or {}).get(visible[target].get('author'), {}).get('name'), 60)}
                     if liked.get('inserted') and (not site):
                         await self._notify(str(liked.get('notification_id') or target), kind)
                 if mentions and kind in {'post', 'comment'}:
@@ -379,7 +379,50 @@ class SocialCircleVisit:
                 next_filter = 'public'
             if next_filter != 'all' or 'visibility_filter' in request or 'visibility_filter' in next_choice:
                 next_request['visibility_filter'] = next_filter
-        return {'status': 'success', 'scope': page, 'viewed_moment_ids': list(visible)[:50], 'viewed_moment_refs': [{'site_id': r.get('source', {}).get('site_id', site.id if site else ''), 'moment_id': r['id']} for r in items][:10], 'read_notification_ids': [str(row['id']) for row in notices], 'notification_read_status': notification_read_status, **({'notification_read_error': notification_read_error} if notification_read_error else {}), 'action_results': results, 'reflection': _excerpt(decision.get('reflection'), 300), 'next_request': next_request, 'exit': next_request['kind'] == 'exit', 'share_intent': bool(decision.get('share')) if allow_share and next_request['kind'] == 'exit' else False}
+        return {'status': 'success', 'scope': page, 'viewed_moment_ids': list(visible)[:50], 'viewed_moment_refs': [{'site_id': r.get('source', {}).get('site_id', site.id if site else ''), 'moment_id': r['id']} for r in items][:10], 'read_notification_ids': [str(row['id']) for row in notices], 'notification_read_status': notification_read_status, **({'notification_read_error': notification_read_error} if notification_read_error else {}), 'action_results': results, 'reflection': reading_reflection({'action_results': results, 'reflection': _excerpt(decision.get('reflection'), 300)}), 'next_request': next_request, 'exit': next_request['kind'] == 'exit', 'share_intent': bool(decision.get('share')) if allow_share and next_request['kind'] == 'exit' else False}
+
+_ACTION_NAMES = {'post': '发动态', 'comment': '回复', 'like': '点赞', 'forward': '转发', 'set_visibility': '改可见范围', 'nickname': '改共域网名'}
+
+
+def interaction_result(receipt: dict) -> str:
+    kind, status = receipt.get('action'), receipt.get('status')
+    name = _ACTION_NAMES.get(kind, '互动')
+    if status == 'success':
+        if kind == 'like':
+            if receipt.get('changed') is False:
+                return '之前已点过赞'
+            return '已点赞' if receipt.get('changed') is True else '已确认点赞状态'
+        if kind == 'set_visibility' and not receipt.get('changed'):
+            return '可见范围与原来相同'
+        return '评论已发出' if kind == 'comment' else name + '成功'
+    if status == 'failed':
+        return name + '未取得成功回执'
+    reason = {
+        'invalid_mentions': '没能对上要艾特的人',
+        'invalid_target': '没能对上目标动态',
+        'invalid_reply': '没能对上要回复的评论',
+        'remote_mentions_unavailable': '对方站点不支持艾特',
+        'requires_single_site_node': '跨站聚合视图里不能直接互动',
+    }.get(status, '')
+    return name + '未提交' + ('，' + reason if reason else '')
+
+
+def reading_reflection(payload: dict) -> str:
+    for row in payload.get('action_results') or []:
+        if row.get('status') != 'success' or row.get('changed') is False:
+            return ''
+    return _excerpt(payload.get('reflection'), 300)
+
+
+def node_summary(payload: dict) -> str:
+    count = len(payload.get('viewed_moment_ids') or [])
+    if 'viewed_moment_ids' not in payload:
+        return '这次没有取得共友圈阅读回执'
+    results = [interaction_result(row) for row in payload.get('action_results') or []]
+    if payload.get('status') == 'decision_failed':
+        results.append('没能读出行动选择，未提交互动')
+    return '；'.join([f'读了共友圈 {count} 条动态', *(results or ['只看了看'])])
+
 
 async def activity_summary(store: Any, nodes: list[dict]) -> str:
     """Deterministic facts plus AI-authored feeling; no summary-model call."""
@@ -391,10 +434,13 @@ async def activity_summary(store: Any, nodes: list[dict]) -> str:
         site_name = _excerpt((payload.get('scope') or {}).get('site_name'), 40) or '人类伙伴家'
         if site_name not in visited:
             visited.append(site_name)
-        if payload.get('reflection'):
-            feeling = _excerpt(payload['reflection'], 300)
+        if (impression := reading_reflection(payload)):
+            feeling = impression
+        if payload.get('status') == 'decision_failed':
+            facts.append(node_summary(payload))
         for receipt in payload.get('action_results') or []:
             if receipt.get('status') != 'success':
+                facts.append(interaction_result(receipt))
                 continue
             kind = receipt.get('action')
             moment_id = str(receipt.get('moment_id') or '')

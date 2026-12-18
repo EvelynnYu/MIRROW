@@ -521,10 +521,10 @@ class WanderRuntimeRunner:
         return list(handled.values())
 
     async def execute_chat_xhs(self, *, session_id: str, instruction: str,
-                               source_turn_id: str = '') -> dict:
+                               source_turn_id: str = '', task=None) -> dict:
         from .xhs_chat_runtime import execute_chat_task
         return await execute_chat_task(self, session_id=session_id, instruction=instruction,
-                                       source_turn_id=source_turn_id)
+                                       source_turn_id=source_turn_id, task=task)
 
     @ordinary
     async def tick(self, *, only_run_id: str = "") -> RunnerTickResult:
@@ -575,13 +575,11 @@ class WanderRuntimeRunner:
                     return RunnerTickResult(self.default_interval_seconds, current_run_id, "idle")
                 if action.action == RuntimeActionType.WAIT:
                     return RunnerTickResult(self._seconds_until_due(action), action.run_id or "", "wait")
-                if action.action == RuntimeActionType.START_NODE:
-                    wait_result = await self._start_node(action, bundle)
-                    if wait_result is not None:
-                        return wait_result
-                    continue
-                if action.action == RuntimeActionType.RECOVER_NODE:
-                    wait_result = await self._recover_node(action, bundle)
+                if action.action in (RuntimeActionType.START_NODE, RuntimeActionType.RECOVER_NODE):
+                    from xhs_actions.visit import phone_visit
+                    run_node = self._start_node if action.action == RuntimeActionType.START_NODE else self._recover_node
+                    async with phone_visit():
+                        wait_result = await run_node(action, bundle)
                     if wait_result is not None:
                         return wait_result
                     continue
@@ -828,7 +826,8 @@ class WanderRuntimeRunner:
             )
             return None
         await self._apply_music_library_action(node.node_id, review, refreshed_activity)
-        self._apply_xhs_post_action(node.node_id, review, refreshed_activity)
+        from xhs_actions.node_actions import apply as apply_xhs_actions
+        await apply_xhs_actions(self.store, node.node_id, review, refreshed_activity)
         self._complete_review(node.node_id, review, refreshed_activity)
         await self._maybe_record_listen_music_self_book(
             node.node_id, review.reflection, refreshed_activity
@@ -923,7 +922,8 @@ class WanderRuntimeRunner:
                 )
             if review is not None:
                 await self._apply_music_library_action(node["node_id"], review, activity)
-                self._apply_xhs_post_action(node["node_id"], review, activity)
+                from xhs_actions.node_actions import apply as apply_xhs_actions
+                await apply_xhs_actions(self.store, node["node_id"], review, activity)
                 self._complete_review(node["node_id"], review, activity)
                 await self._maybe_record_listen_music_self_book(
                     node["node_id"], review.reflection, activity
@@ -1424,7 +1424,9 @@ class WanderRuntimeRunner:
                     if isinstance(raw.get("music_library_action"), dict) else None
                 ),
                 keep_post=bool(raw.get("keep_post")),
+                share_to_user=bool(raw.get("share_to_user")),
                 keep_post_reason=str(raw.get("keep_post_reason") or ""),
+                comment_text=str(raw.get("comment_text") or ""),
                 emotion_effect=_normalize_effect(effect),
                 continue_activity=bool(raw.get("continue_activity", True)),
                 abort_reason=str(raw.get("abort_reason") or ""),
@@ -1459,6 +1461,7 @@ class WanderRuntimeRunner:
                 share=bool(raw.get("share")),
                 continue_next=bool(raw.get("continue_next")),
                 next_inclination_note=str(raw.get("next_inclination_note") or ""),
+                bookshelf_note=str(raw.get("bookshelf_note") or ""),
                 emotion_effect=_normalize_effect(effect),
                 next_run_delay_seconds=raw.get("next_run_delay_seconds"),
                 timing_reason=str(raw.get("timing_reason") or ""),

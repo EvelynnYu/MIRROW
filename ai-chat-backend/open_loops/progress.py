@@ -89,7 +89,9 @@ def append_progress_evidence(evidence_index, *, store=None, authority_path=None)
         # Recheck before the quoted body is emitted; no stale semantic summary.
         if not sources_current(proofs, path):
             continue
-        parts.append(f"[已有挂念的最近进展｜{item['fact_confirmed_at']}]\n{item['latest_progress']}")
+        from context_builder.provider_event_humanizer import format_local_clock
+        clock = format_local_clock(item.get('fact_confirmed_at'), seconds=False) or item['fact_confirmed_at']
+        parts.append(f"[已有挂念的最近进展｜{clock}]\n{item['latest_progress']}")
         for mid in json.loads(item['fact_source_ids_json']):
             existing = next((key for key, value in evidence_index.items() if value.get('message_id') == mid), None)
             if existing:

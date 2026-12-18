@@ -131,7 +131,7 @@ export default function XhsDirectMessages() {
             change(path + '/block/retry')
           }>重试小红书同步</button>}
         </> : <>
-          {contact.is_owner ? <p>已核验为已配置的伙伴账号，私信可直接交给 AI。</p> : <label>绑定他者书身份
+          {contact.is_owner ? <p>已核验为人类伙伴，私信可直接交给 AI。</p> : <label>绑定他者书身份
             <select value={contact.entity_id || ''} disabled={busy} onChange={event =>
               change(path + '/binding', 'PUT', { entity_id: event.target.value, name: contact.name })
             }>

@@ -158,6 +158,8 @@ def _daily_material_lines(value: Any, timestamp: str, *, retained_impression='',
         kind = item.get("kind")
         if kind != 'music':
             flush_music()
+        if False:
+            pass
         if kind == 'xhs_interactions':
             from xhs_interactions.context import brief, capture
             view = capture(item)
@@ -170,13 +172,16 @@ def _daily_material_lines(value: Any, timestamp: str, *, retained_impression='',
             gap = '；关心的问题仍未确认' if goal != 'confirmed' else '；关心的问题已有依据'
             lines.append('这次观察' + state_text(state) + gap + '。逐项观察可在查岗记录中查看。')
         elif kind == "game":
-            from wander_manager.game_results import result_text
-            lines.extend(result_text(fact, titles_only=True) for fact in item.get('results') or [])
+            from wander_manager.game_results import key_results, result_text
+            results = key_results(item.get('results'))
+            lines.extend(result_text(fact, titles_only=True) for fact in results)
             chapters = item.get('chapters') or []
             labels = ['第' + str(c.get('number')) + '章' + ('《' + str(c['title']) + '》' if c.get('title') else '')
                       for c in chapters if isinstance(c, dict) and c.get('number') is not None]
-            lines.append('游戏经历（虚构）：' + ('、'.join(labels) or str(item.get('game_name') or '本次进展'))
-                         + '；选择、结局与章末感想在游戏记录中。')
+            name = (str(item.get('game_name') or '')
+                    or next((str(fact.get('game_name') or '') for fact in results if fact.get('game_name')), ''))
+            lines.append('游戏经历（虚构）：' + ('、'.join(labels) or name or '本次游玩')
+                         + '；选择、结果与章末感想在游戏记录中。')
         elif kind == "music":
             title = str(item.get("title") or "").strip()
             artist = str(item.get("artist") or "").strip()
@@ -200,6 +205,9 @@ def _daily_material_lines(value: Any, timestamp: str, *, retained_impression='',
             # timestamp instead of guessing an artifact.
             lines.append("可回溯：工作坊材料（作品柜中可查；本次 "
                          + (stamp or "时间见事件") + "）")
+        elif kind == "shopping":
+            lines.append("可回溯：购物浏览材料（购物记录中可查；本次 "
+                         + (stamp or "时间见事件") + "）")
         elif kind == "xhs":
             title = str(item.get("title") or "").strip()
             lines.append("可回溯：小红书帖子" + (f"《{title}》" if title else "")
@@ -210,6 +218,15 @@ def _daily_material_lines(value: Any, timestamp: str, *, retained_impression='',
                          + "（发布记录保留在来源库）")
     flush_music()
     return lines
+
+
+def _reading_impressions(frozen):
+    from memory_v2.experience_contract import impression_text
+    return list(dict.fromkeys(
+        feeling for item in frozen.get('materials') or []
+        if item.get('kind') in {'reading', 'bookshelf'}
+        and (feeling := impression_text(item.get('reflection'), node_ids=[item.get('source_node_id')]))
+    ))
 
 
 def _daily_projection(summary: str, extra: Any, result: str,
@@ -234,6 +251,8 @@ def _daily_projection(summary: str, extra: Any, result: str,
             lines.append(retained)
         if settlement and not _same_text(settlement, retained) and not _same_text(settlement, thought):
             lines.append(settlement)
+        if not (thought or retained or settlement):
+            lines.extend(_reading_impressions(frozen))
         lines.extend(_daily_material_lines(frozen, timestamp, retained_impression=retained, reading_in_action=reading_in_action))
         purpose = frozen.get('purpose_outcome') or {}
         for key, label in (('obtained', '得到的'), ('remaining', '还想接着')):
@@ -254,10 +273,11 @@ def _brief_projection(summary: str, extra: dict, result: str) -> str:
     # New frozen result facts are stable across reads; legacy events are not
     # retroactively rewritten or enriched by querying mutable runtime state.
     frozen = extra.get('memory_experience') or {}
-    from wander_manager.game_results import result_text
+    from wander_manager.game_results import key_results, result_text
     for material in frozen.get('materials') or []:
         if material.get('kind') == 'game':
-            lines.extend(result_text(fact, titles_only=True) for fact in material.get('results') or [])
+            lines.extend(result_text(fact, titles_only=True)
+                         for fact in key_results(material.get('results')))
     progress = _daily_progress(extra.get("execution_overview"))
     if progress:
         lines.append(progress)
@@ -267,6 +287,8 @@ def _brief_projection(summary: str, extra: dict, result: str) -> str:
         retained = extra.get("retained_experience") if isinstance(extra.get("retained_experience"), dict) else {}
         feeling = str(frozen.get("settlement_reflection") or frozen.get("retained_impression")
                       or retained.get("impression") or "").strip()
+        if not feeling:
+            feeling = next(reversed(_reading_impressions(frozen)), '')
     if feeling:
         first = feeling.split("。", 1)[0].strip()
         if len(first) > 80:
@@ -317,8 +339,9 @@ def format_wander_activity_event(summary: str, tool_calls: Any, message_id: str 
         state = overview.get('state') if isinstance(overview, dict) else ''
         progress = _daily_progress(overview)
         review = ''
+        partial = include_completed_review and state == 'aborted' and first.get('status') == 'partial'
         if ((include_interrupted_review and state == 'interrupted')
-                or (include_completed_review and state in {'completed', 'settled'})):
+                or (include_completed_review and state in {'completed', 'settled'}) or partial):
             frozen = extra.get('memory_experience')
             review = thought or (str(frozen.get('settlement_reflection') or '').strip()
                                  if isinstance(frozen, dict) else '')
@@ -326,11 +349,15 @@ def format_wander_activity_event(summary: str, tool_calls: Any, message_id: str 
                 progress = _daily_progress(overview, include_counts=False)
         if _same_text(review, description) or _same_text(review, result):
             review = ''
-        from wander_manager.game_results import result_text
+        from wander_manager.game_results import key_results, result_text
         frozen = extra.get('memory_experience') or {}
         game_results = [result_text(fact, titles_only=True)
                         for material in frozen.get('materials') or [] if material.get('kind') == 'game'
-                        for fact in material.get('results') or []]
+                        for fact in key_results(material.get('results'))]
+        if partial and review:
+            stop = overview.get('stop_reason') or '活动执行中断了。'
+            return "\n".join(dict.fromkeys(line for line in (
+                result, *game_results, review, *overview.get('memory_lookup_attempts', []), stop) if line))
         return "\n".join(line for line in (result, progress, *game_results, review) if line)
     if level == "brief":
         return _brief_projection(summary, extra, result)
@@ -349,7 +376,7 @@ def format_wander_activity_event(summary: str, tool_calls: Any, message_id: str 
     impression = str(retained.get("impression") or "").strip() if isinstance(retained, dict) else ""
     if level == "experience":
         if impression:
-            return result + f"\nAI 当时选择留下的感受：{impression}"
+            return result + f"\nK 当时选择留下的感受：{impression}"
         # Legacy non-game events had only a settlement thought. Preserve its
         # continuity; old game recaps are often whole chapter transcripts.
         if retained is None and not game and not str(first.get("tool") or "").strip().endswith("自己听歌") and thought:
@@ -376,16 +403,16 @@ def format_wander_activity_event(summary: str, tool_calls: Any, message_id: str 
     if thought:
         result += ("\n" if game else "") + f"当时的结算感受：{thought}"
     if impression:
-        result += f"\nAI 当时选择留下的感受：{impression}"
+        result += f"\nK 当时选择留下的感受：{impression}"
     return result
 
 
 def format_wander_communication(message: dict[str, Any]) -> str:
     """A sent utterance is evidence of communication, separate from execution."""
-    return "历史通信记录（AI 当时发给人类伙伴的原话；行动状态由对应活动回执记录）：\n" + json.dumps({
+    return "历史通信记录（K 当时发给人类伙伴的原话；行动状态由对应活动回执记录）：\n" + json.dumps({
         "message_id": message.get("_message_id") or "",
         "sent_at": message.get("_ts") or "",
-        "speaker": "AI",
+        "speaker": "K",
         "sent_wording": message.get("_spoken_content", message.get("content", "")),
     }, ensure_ascii=False)
 

@@ -73,3 +73,48 @@
   margin-top: 8px;
   color: #a33;
 }
+.app:not(.night-mode) .commerce-action-requests {
+  border-color: rgba(255, 255, 255, 0.92);
+  border-radius: 18px;
+  color: var(--ms-ink, #1d2738);
+  background: var(--ms-glass-panel, linear-gradient(160deg, rgba(255, 255, 255, 0.94), rgba(240, 246, 254, 0.9)));
+  -webkit-backdrop-filter: blur(18px);
+  backdrop-filter: blur(18px);
+  box-shadow: var(--ms-bevel), var(--ms-shadow-lg);
+}
+.app:not(.night-mode) .commerce-request { border-top-color: var(--ms-hair, rgba(70, 110, 160, 0.16)); }
+.app:not(.night-mode) .commerce-recognized-rows {
+  border: 1px solid var(--ms-hair, rgba(70, 110, 160, 0.16));
+  border-radius: 10px;
+  background: rgba(236, 245, 253, 0.72);
+}
+.app:not(.night-mode) .commerce-request input {
+  min-height: 36px;
+  padding: 6px 10px;
+  border: 1px solid var(--ms-hair-2, rgba(70, 110, 160, 0.22));
+  border-radius: 10px;
+  background: rgba(255, 255, 255, 0.94);
+  color: var(--ms-ink, #1d2738);
+}
+.app:not(.night-mode) .commerce-request input:focus {
+  outline: none;
+  border-color: var(--ms-cyan, #12a9c4);
+  box-shadow: 0 0 0 3px rgba(18, 169, 196, 0.14);
+}
+.app:not(.night-mode) .commerce-request-actions button {
+  min-height: 34px;
+  padding: 6px 12px;
+  border: 1px solid var(--ms-hair-2, rgba(70, 110, 160, 0.22));
+  border-radius: 10px;
+  background: rgba(255, 255, 255, 0.9);
+  color: var(--ms-ink-2, #324159);
+  font: inherit;
+  font-size: 12px;
+  font-weight: 600;
+  cursor: pointer;
+}
+.app:not(.night-mode) .commerce-request-actions button:first-child {
+  border: 0;
+  color: #ffffff;
+  background: var(--ms-btn-iris, linear-gradient(135deg, #0ea5c6, #6f4ee6));
+}

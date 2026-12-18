@@ -78,28 +78,32 @@ def review(raw, domain, material):
     # touch the same page or destination title still undergo joint validation.
     groups = []
     owners = {}
-    conflicts = set()
     notes = []
+    rows = list(rows)
+    extensions = digestion_changes.fold_draft_extensions(rows, domain, material)
+    folded = set(extensions.values())
     for index, row in enumerate(rows, 1):
+        if index in folded:
+            continue
+        indices = [index, extensions[index]] if index in extensions else [index]
         skipped = []
         try:
             single = prepare([row], skipped)
         except books.BookError as exc:
-            pending.append({'index': index, 'reason': str(exc)})
+            pending.extend({'index': i, 'reason': str(exc)} for i in indices)
             continue
         notes.extend({**note, 'change': index} for note in skipped)
         if not single:
             continue
-        if material.get('target_mode') == 'named':
-            row = digestion_changes.named_change(row, domain)
-        targets = row.get('targets', [])
+        norm_row = digestion_changes.normalize_change(row, domain, material)
+        targets = norm_row.get('targets', [])
         for target in targets if isinstance(targets, list) else [targets]:
-            previous = owners.setdefault(digestion_changes.target_key(target, domain), index)
-            if previous != index:
-                conflicts.update((previous, index))
+            canon = (digestion_changes.canonical_target_key(target, domain, material['target_map'])
+                     if material.get('target_mode') == 'named'
+                     else digestion_changes.target_key(target, domain))
+            owners.setdefault(canon, []).append(index)
         keys = {('title', books.title_key(p['data']['name'])) for p in single}
         keys.update(('entry', e['entry_id']) for p in single for e in p['before'])
-        indices = [index]
         for prior_keys, prior_indices in list(groups):
             if keys & prior_keys:
                 groups.remove((prior_keys, prior_indices))
@@ -107,20 +111,32 @@ def review(raw, domain, material):
                 indices.extend(prior_indices)
         groups.append((keys, sorted(indices)))
 
+    conflicts = set()
+    for target, indices in owners.items():
+        if len(indices) < 2:
+            continue
+        combined, blocked = digestion_changes.combine_local_edits({i: rows[i - 1] for i in indices}, domain, material, target)
+        conflicts.update(blocked)
+        if combined:
+            kept = [i for i in indices if i not in blocked]
+            rows[kept[0] - 1] = combined
+            folded.update(kept[1:])
+
     plans, accepted = [], 0
     for _, indices in sorted(groups, key=lambda group: group[1][0]):
         pending.extend({'index': i, 'reason': '同一主题被重复改写'} for i in indices if i in conflicts)
         indices = [i for i in indices if i not in conflicts]
-        if not indices:
+        writers = [i for i in indices if i not in folded]
+        if not writers:
             continue
         group_notes = []
         try:
-            group_plans = prepare([rows[i - 1] for i in indices], group_notes)
+            group_plans = prepare([rows[i - 1] for i in writers], group_notes)
         except books.BookError as exc:
             pending.extend({'index': i, 'reason': str(exc)} for i in indices)
         else:
             plans.extend(group_plans)
-            notes.extend({**note, 'change': indices[note['change'] - 1]} for note in group_notes)
+            notes.extend({**note, 'change': writers[note['change'] - 1]} for note in group_notes)
             if group_plans:
                 accepted += len(indices) - len(group_notes)
     return plans, notes, sorted(pending, key=lambda issue: issue.get('index', len(rows) + 1)), accepted

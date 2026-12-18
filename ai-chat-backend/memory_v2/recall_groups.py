@@ -70,6 +70,7 @@ def joined_document(leader, members, matched_event_ids=()):
     if len(threads) > 1:
         identity = 'group:' + min(d.document_id for d in members)
     return replace(leader, document_id=identity,
+        tool_receipts_only=all(d.tool_receipts_only for d in members),
         **{field: union(field) for field in ('event_ids', 'source_message_ids', 'source_anchors',
             'subject_ids', 'participant_ids', 'event_types', 'facets', 'source_kinds',
             'reviewed_event_ids', 'reviewed_source_versions', 'source_scope_ids', 'topics', 'keywords')},

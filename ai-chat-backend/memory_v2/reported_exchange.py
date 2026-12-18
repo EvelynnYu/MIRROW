@@ -3,7 +3,7 @@ from dataclasses import replace
 import re
 from zoneinfo import ZoneInfo
 
-from .material_routing import dated_comparison
+from .material_routing import dated_comparison, question_parts
 from .recall import EventRecallIndex, _character_grams
 from .source_time import instant
 from .source_validation import nodes_and_proofs, validate_sources
@@ -15,17 +15,15 @@ def _owned_message_ids(doc):
     return {p.message_id for p in doc.owned_source_parts}
 
 
-def reported_parts(text, reference_date):
+def reported_parts(text, reference_date, *, parts=None):
     """The last question asks what one of the two people said on that occasion."""
-    text = dated_comparison(text, reference_date)[0].strip()
-    if not text.endswith(('?', '？')):
-        return None
-    parts = re.split('[，,。；;！？!?]', text[:-1])
+    if parts is None:
+        parts = question_parts(dated_comparison(text, reference_date)[0])
     if len(parts) < 2 or min(len(parts[0].strip()), len(parts[-1].strip())) < 4:
         return None
     cue, question = '，'.join(parts[:-1]).strip(), parts[-1].strip()
     statement = re.match(r'(?P<when>(?:后来|还|又|当时|顺口|顺便|也|记得)*)'
-                         r'(?P<speech>我(?:跟你说|和你说|告诉你|说)|'
+                         r'(?P<speech>我(?:怎么|怎样|如何)?(?:跟你说|和你说|告诉你|说|解释|形容|描述)|'
                          r'你(?:当时|那时|曾经|后来)?(?:跟我说|和我说|告诉我|说)|跟你说|告诉你|跟我说)', question)
     if not statement:
         return None

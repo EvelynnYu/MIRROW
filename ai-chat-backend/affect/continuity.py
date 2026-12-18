@@ -21,6 +21,7 @@ def _episode_view(db, folder, item, *, normalize_label, parse_time, effective, c
         return view
     refs = []
     seen = set()
+    report_times = set()
     for _ in range(256):
         if not head or head in seen:
             break
@@ -43,6 +44,7 @@ def _episode_view(db, folder, item, *, normalize_label, parse_time, effective, c
         when = after.get('last_reinforced_at') or after.get('started_at')
         if not when:
             break
+        report_times.add(parse_time(when))
         view['episode_started_at'] = when
         prior = reported_state(db, folder, before, normalize_label=normalize_label, parse_time=parse_time)
         if (not before or row['operation'] == 'add'
@@ -50,6 +52,7 @@ def _episode_view(db, folder, item, *, normalize_label, parse_time, effective, c
                 or before.get('status') not in {'active', 'provisional'}
                 or effective(prior, when) < cutoff):
             view['source_refs'] = refs
+            view['episode_report_count'] = len(report_times)
             return view
         head = row['parent_transition_id']
     # Incomplete lineage is not proof that a feeling has lasted for days.
@@ -58,7 +61,7 @@ def _episode_view(db, folder, item, *, normalize_label, parse_time, effective, c
     return view
 
 
-def continuity_text(origin, current_day, now):
+def continuity_text(origin, current_day, now, *, report_count=1):
     if not origin or not current_day or origin >= current_day:
         return ''
     try:
@@ -68,4 +71,9 @@ def continuity_text(origin, current_day, now):
     except (ValueError, TypeError):
         return ''
     start = '昨天' if days == 1 else '前天' if days == 2 else f'{days}天前'
-    return f'从{start}一直延续到今天' if days > 0 else ''
+    if days <= 0:
+        return ''
+    # Repeated reports establish recurrence, not one continuously lasting cause.
+    if report_count > 1:
+        return f'从{start}起多次出现'
+    return f'从{start}一直延续到今天'

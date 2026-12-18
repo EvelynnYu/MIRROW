@@ -151,6 +151,7 @@ def _save_entries(value: Any, game: str = "") -> list[dict[str, Any]]:
 
 
 def _history(rows: list[dict[str, Any]]) -> list[dict[str, Any]]:
+    from .game_results import completed, human_text, result_fact, result_text
     groups: dict[str, dict[str, Any]] = {}
     for row in rows:
         payload = row.get("source_payload") or {}
@@ -164,9 +165,11 @@ def _history(rows: list[dict[str, Any]]) -> list[dict[str, Any]]:
                                     "completed": False, "last_played_at": "", "summary": "",
                                     "last_action": "", "checkpoint": {}})
         group["steps"] += 1
-        group["completed"] = group["completed"] or payload.get("game_complete") is True
+        group["completed"] = group["completed"] or completed(payload)
+        if fact := result_fact(payload):
+            group['result'] = result_text(fact, titles_only=True)
         group["last_played_at"] = str(row.get("completed_at") or group["last_played_at"] or "")
-        group["last_action"] = str(row.get("source_summary") or "")[:240]
+        group["last_action"] = human_text(str(row.get("source_summary") or ""))[:240]
         if row.get("activity_summary"):
             group["summary"] = str(row["activity_summary"])[:1200]
         checkpoint = payload.get("checkpoint") or {}

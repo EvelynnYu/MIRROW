@@ -1,8 +1,8 @@
-"""One-call orchestration for the isolated Memory V2 shadow recall path."""
+"""Route, select and open evidence for a Memory V2 recall."""
 
 from __future__ import annotations
 
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from datetime import date
 
 from .conversation_source import ConversationSource
@@ -63,6 +63,40 @@ class ShadowRecallExecution:
         }
 
 
+def _occasion_reading(index, source, query, result, second_event, limit):
+    # Grouping can change a box ID into a thread or activity ID.
+    matched = set(query.source_match_box_ids)
+    grounded = tuple(hit for hit in result.hits if hit.document.document_id in matched or
+                     any('event:' + eid in matched for eid in hit.document.event_ids))
+    if not grounded:
+        return result
+    if not second_event or len(grounded) >= limit:
+        return replace(result, hits=grounded)
+
+    from .recall_admission import has_recall_support
+    followup = replace(query, text=second_event, variants=(), entity_terms=(), context_text='',
+                       support_text='', comparison_text='', speaker_comparison_text='', reply_reference=False,
+                       located_box_id='', source_match_box_ids=(), compare_box_passages=True)
+    extra = search_reading(index, followup, limit=limit, source=source)
+    seen = {eid for h in grounded for eid in h.document.event_ids}
+    sources = {mid for h in grounded for mid in h.document.source_message_ids}
+    companion = []
+    # The specific follow-up gets its best reading and one independent account.
+    # Each selected group keeps its established chain and source evidence.
+    room = min(2, limit - len(grounded))
+    for hit in extra.hits:
+        doc = hit.document
+        new_sources = set(doc.source_message_ids) - sources
+        if doc.source_layer != 'event' or not new_sources or seen.intersection(doc.event_ids) or not has_recall_support(hit):
+            continue
+        companion.append(hit)
+        seen.update(doc.event_ids)
+        sources.update(new_sources)
+        if len(companion) == room:
+            break
+    return replace(result, hits=grounded + tuple(companion))
+
+
 def run_shadow_recall(
     index: EventRecallIndex,
     source: ConversationSource,
@@ -73,12 +107,20 @@ def run_shadow_recall(
     evidence_policy: RecallEvidencePolicy | None = None,
     force_source_detail: bool | None = None,
     query_envelope: RecallQueryEnvelope | None = None,
+    routing: RecallRoutingHints | None = None,
+    single_occasion: bool = False,
+    second_event: str = "",
 ) -> ShadowRecallExecution:
     """Route, rank, and optionally open evidence without any model call."""
 
-    routing = route_recall_query(query.text, reference_date=reference_date)
+    routing = routing or route_recall_query(query.text, reference_date=reference_date)
     routed_query = apply_recall_routing_hints(query, routing)
     result = search_reading(index, routed_query, limit=limit, source=source)
+    if routed_query.private_dialogue and routed_query.automatic and not routed_query.date_from:
+        from .recall_ranking import subject_reading
+        result = subject_reading(result, routed_query, source, getattr(index, 'semantic_scorer', None))
+    if single_occasion and routed_query.source_match_box_ids:
+        result = _occasion_reading(index, source, routed_query, result, second_event, limit)
     evidence = expand_recall_evidence(
         source,
         result.hits,

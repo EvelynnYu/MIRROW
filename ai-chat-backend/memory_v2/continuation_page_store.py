@@ -55,7 +55,7 @@ def candidate_graph_current(connection, row, namespace):
     return True
 
 
-def load_page(connection, settlement_id, explicit_retry, *, reserve=None):
+def load_page(connection, settlement_id, explicit_retry, *, reserve=None, returned_reviews=None):
     if not tables_available(connection):
         return None, None, 0, False
     settlement = settlement_row(connection, settlement_id)
@@ -75,7 +75,9 @@ def load_page(connection, settlement_id, explicit_retry, *, reserve=None):
         "WHERE r.settlement_id=? AND o.status='validated' AND c.page_id IS NULL AND b.page_id IS NULL ORDER BY r.created_at,r.id",
         (settlement_id,),
     ).fetchall()
-    saved = next((row for row in saved_rows if set(json.loads(row["candidate_refs_json"])).issubset(active_refs)), None)
+    from .continuation_review import has_returned_review
+    saved = next((row for row in saved_rows if set(json.loads(row["candidate_refs_json"])).issubset(active_refs)
+                  and (returned_reviews is None or has_returned_review(json.loads(row['output_json']), returned_reviews))), None)
     if saved:
         refs = json.loads(saved["candidate_refs_json"])
         by_ref = {row["candidate_ref"]: row for row in connection.execute(
@@ -86,8 +88,8 @@ def load_page(connection, settlement_id, explicit_retry, *, reserve=None):
         if page.input_digest != saved["input_digest"] or saved["prompt_version"] not in COMPATIBLE_PAGE_PROMPT_VERSIONS:
             raise ValueError("continuation_page_input_changed")
         return page, json.loads(saved["output_json"]), len(pending), False
-    if not pending:
-        return None, None, 0, False
+    if not pending or returned_reviews is not None:
+        return None, None, len(pending), False
     blocked = {ref for request in connection.execute(
         "SELECT r.candidate_refs_json FROM continuation_page_requests r JOIN continuation_page_blocks b ON b.page_id=r.id "
         "WHERE r.settlement_id=?", (settlement_id,)) for ref in json.loads(request[0])}
@@ -286,39 +288,60 @@ def block_page(connection, page, error_code, now):
                        (page.page_id, error_code, now))
 
 
-def recovery_dates(connection, source_namespace, before_active_date, *, target_active_dates=None):
+def recovery_dates(connection, source_namespace, before_active_date, *, target_active_dates=None,
+                   include_raw=True, local_only=False):
     """Only already-generated outputs interrupted before their atomic commit."""
     if not tables_available(connection):
         return ()
     from .continuation_raw_checkpoint import returned_dates
     from .repair_batches import current_settlement_clause
-    return tuple(sorted(set(returned_dates(connection, source_namespace, before_active_date, target_active_dates=target_active_dates)) | {row[0] for row in connection.execute(
-        "SELECT DISTINCT s.active_date FROM day_settlements s "
+    from .continuation_replan import current_page_refs
+    from .continuation_review import returned_review_refs, has_returned_review
+    from .continuation_queue import date_scope
+    scope, params = date_scope(target_active_dates)
+    days = set(returned_dates(connection, source_namespace, before_active_date,
+                              target_active_dates=target_active_dates)) if include_raw else set()
+    reviews = None
+    for row in connection.execute(
+        "SELECT s.active_date,s.id,r.candidate_refs_json,o.output_json FROM day_settlements s "
         "JOIN continuation_page_requests r ON r.settlement_id=s.id "
         f"JOIN {output_relation(connection)} o ON o.page_id=r.id "
         "LEFT JOIN continuation_page_commits c ON c.page_id=r.id "
         "LEFT JOIN continuation_page_blocks b ON b.page_id=r.id "
         "WHERE s.source_namespace=? AND s.active_date<? AND o.status='validated' "
-        "AND c.page_id IS NULL AND b.page_id IS NULL AND " + current_settlement_clause(connection) + " ORDER BY s.active_date",
-        (source_namespace, before_active_date)) if target_active_dates is None or row[0] in target_active_dates}))
+        "AND c.page_id IS NULL AND b.page_id IS NULL AND " + current_settlement_clause(connection) + scope + " ORDER BY s.active_date",
+        (source_namespace, before_active_date, *params)):
+        day = row['active_date']
+        if day in days:
+            continue
+        if not current_page_refs(connection, row['id'], json.loads(row['candidate_refs_json'])):
+            continue
+        if local_only:
+            if reviews is None:
+                path = connection.execute('PRAGMA database_list').fetchone()[2]
+                reviews = returned_review_refs(path)
+            if not has_returned_review(json.loads(row['output_json']), reviews):
+                continue
+        days.add(day)
+    return tuple(sorted(days))
 
 
 def pending_dates(connection, source_namespace, before_active_date, explicit_retry=False, *, target_active_dates=None):
     if not tables_available(connection):
         return ()
     from .repair_batches import current_settlement_clause
+    from .continuation_queue import date_scope
+    scope, params = date_scope(target_active_dates)
     rows = connection.execute(
         "SELECT DISTINCT s.active_date,s.id FROM day_settlements s JOIN day_continuation_candidates c ON c.settlement_id=s.id "
         "LEFT JOIN day_thread_judgments d ON d.settlement_id=c.settlement_id AND d.candidate_ref=c.candidate_ref "
         "LEFT JOIN continuation_page_judgments p ON p.settlement_id=c.settlement_id AND p.candidate_ref=c.candidate_ref "
         "WHERE s.source_namespace=? AND s.active_date<? AND d.id IS NULL AND p.candidate_ref IS NULL AND " +
-        current_settlement_clause(connection) + " ORDER BY s.active_date",
-        (source_namespace, before_active_date),
+        current_settlement_clause(connection) + scope + " ORDER BY s.active_date",
+        (source_namespace, before_active_date, *params),
     ).fetchall()
     ready = []
     for row in rows:
-        if target_active_dates is not None and row[0] not in target_active_dates:
-            continue
         try:
             page, _, _, _ = load_page(connection, row[1], explicit_retry)
         except ValueError:

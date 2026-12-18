@@ -19,7 +19,7 @@ WRITING_PROMPT = '''随手写一篇此刻想写的随笔，心得、感想、短
 只输出 JSON，title 写题目，expansion 写完整正文。写完若有想画的一幕，可在 illustration 里用一句话描述画面和入画的人物。
 '''
 REVIEW_INSTRUCTION = ('\n当前材料是你刚写的作品，故事人物和情节属于创作；写作感受另行简记。'
-    '收尾 summary 简记写了哪篇，正文保存在书柜。想把一篇原文卡片分享给对话伙伴时，'
+    '收尾 summary 简记写了哪篇，正文保存在书柜。想把一篇原文卡片分享给人类伙伴时，'
     '在 closeout 填 essay_share_node_id 为该篇 node_id，同时 share=true；不分享则留空。')
 
 
@@ -192,8 +192,13 @@ def entry(node, activity_id=''):
 
 
 def index_text(items):
-    return '\n'.join(f'写下随笔《{item["title"]}》。书柜索引：source=essays，event_id={item["id"]}；关键词：{item["keyword"]}。'
+    return '\n'.join(f'AI 写下随笔《{item["title"]}》。书柜索引：source=essays，event_id={item["id"]}；动笔时想到的词：{item["keyword"]}。'
                      for item in items)
+
+
+def rereading_fact(title, depth):
+    verb = '细读' if depth == 'deep' else '翻看'
+    return f'AI {verb}了自己写的随笔《{title}》'
 
 
 def card_text(card):

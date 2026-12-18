@@ -31,12 +31,14 @@ export type VoiceAttachment = {
   text: string;
   duration: number;
   tone?: string;
+  transcription_id?: string;
+  transcription_status?: 'pending' | 'ready' | 'empty' | 'failed';
 };
 
 export type LongTextCard = { id: string; title: string; body: string; kind?: 'music' | 'xhs'; music_type?: 'song' | 'playlist'; song_id?: string; playlist_id?: string; artist?: string; cover?: string; duration?: string; link?: string; post_key?: string; link_status?: string; source_status?: string; node_id?: string; comment_draft?: string; share_number?: string; share_count?: string; track_count?: string; track_preview?: string; play_mode?: 'list' | 'loop' | 'one'; lyrics_available?: string; lyrics_excerpt?: string; melody_summary?: string; material_status?: string };
 
 export type Message = {
-  modelSource?: {station_id:string;station_name:string;source_id:string;model:string;model_label:string;ordinal:number};
+  modelSource?: {station_id:string;station_name:string;source_id:string;model:string;model_name?:string;model_label:string;ordinal:number};
   id: string;
   role: 'user' | 'assistant' | 'divider' | 'parallel_summary' | 'system' | 'notification' | 'event';
   isWander?: boolean;
@@ -205,6 +207,7 @@ export type TaskItem = {
   tool_name: string;
   execution_prompt: string;
   last_triggered_at: string | null;
+  skip_occurrence?: string;
   created_at: string;
   updated_at: string;
 };

@@ -1,12 +1,30 @@
 import type { Message, ToolCallRecord } from '../types';
 
+/** Live NL and persisted events share the server clock, not device receipt time. */
+export function replyTimestamp(timestamp?: string): Date {
+  const value = timestamp ? new Date(timestamp) : null;
+  return value && Number.isFinite(value.getTime()) ? value : new Date();
+}
+
+/** The reminder and task sockets can deliver the same occurrence in either order. */
+export function mergeReplyMetadata(current: Message, incoming: Message): Message {
+  if (current.id !== incoming.id) return current;
+  const modelSource = current.modelSource || incoming.modelSource;
+  const thinkingChain = current.thinkingChain?.length ? current.thinkingChain : incoming.thinkingChain || current.thinkingChain;
+  return modelSource === current.modelSource && thinkingChain === current.thinkingChain
+    ? current : { ...current, modelSource, thinkingChain };
+}
+
 /** Stream updates own chat rows, not concurrently arriving persisted pushes. */
 export function mergeStreamNotifications(current: Message[], incoming: Message[]): Message[] {
   const notices = new Map(current.filter(m => m.role === 'notification' || m.role === 'event'
     || (m.role === 'assistant' && (m.isReminder || m.isWander || m.isSentinel || m.isMusicCochlea
       || m.id.startsWith('wander_workshop_share_'))))
     .map(m => [m.id, m]));
-  const merged = incoming.map(m => notices.get(m.id) || m);
+  const merged = incoming.map(m => {
+    const notice = notices.get(m.id);
+    return notice ? mergeReplyMetadata(notice, m) : m;
+  });
   const ids = new Set(merged.map(m => m.id));
   for (const notice of notices.values()) if (!ids.has(notice.id)) merged.push(notice);
   return merged.sort((a,b) => a.timestamp.getTime() - b.timestamp.getTime());

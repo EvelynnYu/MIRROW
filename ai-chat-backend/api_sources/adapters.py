@@ -137,7 +137,7 @@ def build_request(source: dict, messages: list, *, temperature: float, max_token
         if response_format:
             payload["response_format"] = response_format
         if thinking != "default":
-            if profile in {"qwen", "siliconflow-qwen", "siliconflow-deepseek"}:
+            if profile in {"qwen", "siliconflow-qwen", "siliconflow-deepseek"} or (profile == 'glm' and station.get('id') == 'siliconflow'):
                 payload["enable_thinking"] = thinking == "on"
             elif profile in {"deepseek", "glm"}:
                 payload["thinking"] = {"type": "enabled" if thinking == "on" else "disabled"}
@@ -155,7 +155,8 @@ def extract_response(body: dict, protocol: str) -> dict:
     usage = body.get("usage") or body.get("usageMetadata") or {}
     if protocol == "gemini-native":
         if body.get("promptFeedback", {}).get("blockReason"):
-            return {"refusal": True, "content": "", "usage": usage}
+            return {"refusal": True, "content": "", "usage": usage,
+                    "finish_reason": body['promptFeedback']['blockReason']}
         candidates = body.get("candidates") or []
         if not candidates:
             raise ValueError("empty_choice")

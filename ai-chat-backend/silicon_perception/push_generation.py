@@ -163,10 +163,12 @@ async def generate_sentinel_push(
 
     from proactive_band_touch import output_instruction
     from proactive_checkup import (
-        current_schedule_context, output_instruction as checkup_instruction, split_output,
+        output_instruction as checkup_instruction, split_output,
     )
-    messages.append({"role": "system", "content": current_schedule_context()})
-    messages.append({"role": "system", "content": output_instruction(additional_action=True) + checkup_instruction()})
+    if built is None:
+        from task_scheduler.schedule_context import current_schedule_context
+        messages.append({"role": "system", "content": current_schedule_context()})
+    messages.append({"role": "system", "content": output_instruction() + checkup_instruction()})
     if expression_tools:
         from proactive_expression import output_instruction as expression_instruction
         messages.append({"role": "system", "content": expression_instruction(expression_tools)})

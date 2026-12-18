@@ -6,6 +6,7 @@ from pathlib import Path
 import sqlite3
 from contextlib import closing
 from .audit import DB_PATH
+from model_provenance import normalize_model_label
 
 logger = logging.getLogger(__name__)
 
@@ -17,6 +18,13 @@ def sanitize(value) -> dict | None:
     result = {key: str(value.get(key) or "")[:200] for key in keys}
     result["ordinal"] = value["ordinal"]
     return result
+
+
+def public_receipt(value) -> dict | None:
+    receipt = sanitize(value)
+    if receipt:
+        receipt["model_name"] = normalize_model_label(receipt["model"])
+    return receipt
 
 
 def save(session_id: str, message_id: str, value, path: Path = DB_PATH) -> None:
@@ -37,6 +45,6 @@ def for_session(session_id: str, path: Path = DB_PATH) -> dict:
         return {}
     try:
         with closing(sqlite3.connect(f"file:{path.as_posix()}?mode=ro", uri=True, timeout=3)) as db:
-            return {key: sanitize(json.loads(value)) for key, value in db.execute("SELECT message_id,source_json FROM message_sources WHERE session_id=?", (session_id,))}
+            return {key: public_receipt(json.loads(value)) for key, value in db.execute("SELECT message_id,source_json FROM message_sources WHERE session_id=?", (session_id,))}
     except (sqlite3.Error, ValueError):
         return {}

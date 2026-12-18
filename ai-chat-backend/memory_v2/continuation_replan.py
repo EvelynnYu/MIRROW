@@ -30,6 +30,15 @@ def active_candidate_filter(connection, settlement_id, alias="c"):
             f"AND rc.candidate_ref={alias}.candidate_ref AND rc.revision_id=?)", (revision["id"],))
 
 
+def current_page_refs(connection, settlement_id, refs):
+    clause, args = active_candidate_filter(connection, settlement_id)
+    count = connection.execute(
+        'SELECT COUNT(*) FROM day_continuation_candidates c WHERE c.settlement_id=? '
+        'AND c.candidate_ref IN (SELECT value FROM json_each(?)) AND ' + clause,
+        (settlement_id, json.dumps(refs), *args)).fetchone()[0]
+    return bool(refs) and count == len(refs)
+
+
 def current_header(connection, settlement):
     header = dict(settlement)
     revision = latest_revision(connection, settlement["id"])
@@ -97,11 +106,13 @@ def replan_dates(connection, namespace, cutoff, *, target_active_dates=None, rou
     if not revision_tables(connection):
         return ()
     from .repair_batches import current_settlement_clause
+    from .continuation_queue import date_scope
+    scope, params = date_scope(target_active_dates)
     rows = connection.execute("SELECT s.* FROM day_settlements s WHERE source_namespace=? AND active_date<? AND "
-                              + current_settlement_clause(connection) + " ORDER BY active_date", (namespace, cutoff)).fetchall()
+                              + current_settlement_clause(connection) + scope + " ORDER BY active_date",
+                              (namespace, cutoff, *params)).fetchall()
     return tuple(row["active_date"] for row in rows
-                 if (target_active_dates is None or row["active_date"] in target_active_dates)
-                 and row["active_date"] >= "2026-10-07"
+                 if row["active_date"] >= "2026-10-07"
                  and row["prompt_version"] == day_settlement_prompt_version(row["active_date"])
                  and needs_replan(connection, row, routine_only=routine_only))
 

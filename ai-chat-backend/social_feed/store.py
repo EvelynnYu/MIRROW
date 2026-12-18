@@ -1,4 +1,4 @@
-"""Authoritative storage for the private AI/A-Ning social feed.
+"""Authoritative storage for the private AI/the user social feed.
 
 The feed is deliberately separate from conversation_messages and Peer' group
 chat "moments".  Opening the feed consumes only feed notifications; it never
@@ -449,7 +449,7 @@ class SocialFeedStore:
     ) -> dict[str, Any]:
         """Commit one daily ``none``/``post`` decision atomically.
 
-        For ``post`` the decision row, AI's moment, and A-Ning's feed
+        For ``post`` the decision row, AI's moment, and the user's feed
         notification are inserted in one ``BEGIN IMMEDIATE`` transaction.  A
         repeated call for the same date returns the original row with
         ``idempotent_replay=True`` and never creates another side effect.
@@ -585,11 +585,11 @@ class SocialFeedStore:
         allow_owner_override: bool = False,
         source_key: str | None = None,
     ) -> dict[str, Any]:
-        """Change visibility under owner/explicit A-Ning override rules.
+        """Change visibility under owner/explicit the user override rules.
 
-        AI can only change AI's own post.  The HTTP A-Ning boundary passes
+        AI can only change AI's own post.  The HTTP the user boundary passes
         ``allow_owner_override=True`` to manage either author's post; the
-        store still requires the actor to be A-Ning, so a model/runtime caller
+        store still requires the actor to be the user, so a model/runtime caller
         cannot self-grant this privilege.
         """
         await self.initialize()

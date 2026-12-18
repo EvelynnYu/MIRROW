@@ -81,7 +81,7 @@ def _sanitize_provider_result(result: Any) -> Any:
     ok = not any(clean.get(key) for key in ('error', 'refusal', 'routing_failed'))
     _AFFECT_PROVIDER_OK.set(ok)
     vision = clean.get('vision_envelope')
-    vision_calls = vision.get('tool_calls') if isinstance(vision, dict) else None
+    vision_calls = (vision.get('action_blocks') or vision.get('tool_calls')) if isinstance(vision, dict) else None
     eligible = ok and not bool(clean.get('tool_call') or clean.get('tool_calls')
                                or vision_calls or clean.get('action_directives'))
     raw = clean.get('content')

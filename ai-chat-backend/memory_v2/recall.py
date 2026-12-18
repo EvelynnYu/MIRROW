@@ -9,9 +9,11 @@ import re
 import sqlite3
 from dataclasses import dataclass
 from datetime import date
+from functools import lru_cache
 from pathlib import Path
 from typing import Any, Callable, Iterable, Literal, Mapping, Sequence
 
+from .continuation_content import content_terms
 from .day_settlement_lineage import (
     effective_event_thread_status_sql,
     has_event_thread_status_log,
@@ -79,6 +81,13 @@ def _term_matches(term: str, text: str) -> bool:
     return bool(re.search(pattern, text, re.I))
 
 
+def _field_match(term, fields, normalized_fields):
+    if re.search(r'[a-z0-9]', term, re.I):
+        return any(_term_matches(term, field) for field in fields)
+    key = _normalized(term)
+    return bool(key) and key in normalized_fields
+
+
 def _query_terms(value: str) -> tuple[str, ...]:
     terms: list[str] = []
     seen: set[str] = set()
@@ -99,6 +108,39 @@ def _query_terms(value: str) -> tuple[str, ...]:
             for index in range(len(run) - 1):
                 add(run[index : index + 2])
     return tuple(terms[:32])
+
+
+@lru_cache(maxsize=512)
+def _word_query_terms(value: str) -> tuple[str, ...]:
+    """Extract Latin tokens and meaningful segmented Han words instead of rolling pairs."""
+    words = list(_LATIN_RE.findall(value.casefold()))
+    for run in _HAN_RUN_RE.findall(value):
+        meaningful = sorted(content_terms(run), key=lambda w: run.find(w))
+        words.extend(meaningful)
+    return tuple(dict.fromkeys(w for w in words if w not in _STOP_TERMS))[:32]
+
+
+@lru_cache(maxsize=1024)
+def _cached_grams(text: str) -> frozenset[str]:
+    return frozenset(_character_grams(text.casefold()))
+
+
+def _word_coverage(variant: str, matched: Sequence[str], fields: Sequence[str]) -> float:
+    """Partition query grams into strong matched-word coverage and single-counted weak overlap."""
+    total = _cached_grams(variant)
+    strong = total & frozenset().union(*(_cached_grams(t) for t in matched))
+    weak = set().union(*(_character_grams(f.casefold()) for f in fields)) & (total - strong)
+    return (len(strong) + 0.42 * len(weak)) / max(1, len(total))
+
+
+def _word_overlap(
+    variant: str,
+    fields: Sequence[str],
+    normalized: str,
+    terms: Sequence[str],
+) -> tuple[tuple[str, ...], float]:
+    matched = tuple(term for term in terms if _field_match(term, fields, normalized))
+    return matched, _word_coverage(variant, matched, fields)
 
 
 def _rarity_terms(value: str) -> tuple[str, ...]:
@@ -165,10 +207,13 @@ class RecallQuery:
     proximity_date: str = ""
     private_dialogue: bool = False
     requested_hours: tuple[int, ...] = ()
+    required_report_hours: tuple[int, ...] = ()
     use_event_dates: bool = False
     compare_box_passages: bool = False
     located_box_id: str = ""
     located_box_reason: str = ""
+    source_match_box_ids: tuple[str, ...] = ()
+    exact_source_match: bool = False
 
     def __post_init__(self) -> None:
         if not self.text.strip():
@@ -264,26 +309,21 @@ class RecallDocument:
     # Formal boxes can own disjoint slices of a shared message. Legacy events
     # use their original source anchors; an empty formal ownership is distinct.
     owned_source_parts: tuple[RecallSourceAnchor, ...] | None = None
+    tool_receipts_only: bool = False
 
     @property
     def semantic_text(self) -> str:
         return "\n".join(self.summaries)
 
     @property
+    def search_fields(self) -> tuple[str, ...]:
+        return (*self.summaries, *self.topics, *self.keywords, *self.subject_ids,
+                *self.participant_ids, *self.event_types, *self.facets,
+                *self.source_scope_ids, *self.search_addenda)
+
+    @property
     def search_text(self) -> str:
-        return "\n".join(
-            (
-                *self.summaries,
-                *self.topics,
-                *self.keywords,
-                *self.subject_ids,
-                *self.participant_ids,
-                *self.event_types,
-                *self.facets,
-                *self.source_scope_ids,
-                *self.search_addenda,
-            )
-        )
+        return "\n".join(self.search_fields)
 
 
 @dataclass(frozen=True)
@@ -589,6 +629,8 @@ class EventRecallIndex:
                         )
                     ),
                     active_date_from=active_dates[0] if active_dates else "",
+                    tool_receipts_only=bool(document_sources) and all(
+                        s['source_role'] == 'event' and s['source_event_type'] == 'tool_event' for s in document_sources),
                     active_date_to=active_dates[-1] if active_dates else "",
                     date_from=dates[0] if dates else "",
                     date_to=dates[-1] if dates else "",
@@ -699,6 +741,13 @@ class EventRecallIndex:
             return False
         if query.date_to and document_from and document_from > query.date_to:
             return False
+        if query.date_from and query.required_report_hours:
+            from zoneinfo import ZoneInfo
+            from .source_time import instant
+            if not any(node.reported_at and
+                       instant(node.reported_at).astimezone(ZoneInfo('Asia/Shanghai')).hour in query.required_report_hours
+                       for node in document.event_nodes):
+                return False
         return True
 
     def search(self, query: RecallQuery, *, limit: int = 5, _return_ranked_pool: bool = False) -> RecallResult:
@@ -713,6 +762,7 @@ class EventRecallIndex:
         context_scores: list[float | None] = [None] * len(documents)
         topic_scores: list[float | None] = [None] * len(documents)
         semantic_available = False
+        dated_summary_scores = {}
         semantic_status = "disabled"
         if documents and self.semantic_scorer is not None:
             try:
@@ -725,6 +775,9 @@ class EventRecallIndex:
                 if len(values) != len(documents):
                     raise ValueError("semantic scorer returned the wrong vector length")
                 semantic_scores = [max(-1.0, min(1.0, float(value))) for value in values]
+                if (query.automatic and query.private_dialogue and query.compare_box_passages
+                        and query.date_from and query.date_from == query.date_to and not query.located_box_id):
+                    dated_summary_scores = {doc.document_id: score for doc, score in zip(documents, semantic_scores)}
                 if (query.automatic and query.date_from and query.date_from == query.date_to
                         and query.comparison_text and query.comparison_text != query.text):
                     # The day already restricts the pool. Preserve the speaker's
@@ -780,10 +833,13 @@ class EventRecallIndex:
         numbered = any(occurrence_terms(text) for text in query_variants)
         if numbered:
             query_variants = tuple(dict.fromkeys(normalize_occurrences(v) for v in query_variants))
-        search_texts = [normalize_occurrences(d.search_text) if numbered else d.search_text for d in documents]
+        field_sets = [tuple(normalize_occurrences(f) for f in d.search_fields) if numbered
+                      else d.search_fields for d in documents]
+        # A separator survives normalization between independently authored fields.
+        normalized_sets = ["\n".join(map(_normalized, fields)) for fields in field_sets]
         variant_terms = {
-            variant: tuple(dict.fromkeys((*occurrence_terms(variant), *_query_terms(variant))))
-            if numbered else _query_terms(variant) for variant in query_variants
+            variant: tuple(dict.fromkeys((*occurrence_terms(variant), *_word_query_terms(variant))))
+            if numbered else _word_query_terms(variant) for variant in query_variants
         }
         variant_rarity_terms = {
             variant: _rarity_terms(variant) for variant in query_variants
@@ -804,7 +860,7 @@ class EventRecallIndex:
             | dict.fromkeys(entity_rarity_terms)
         )
         document_frequency = {
-            term: sum(_term_matches(term, text) for text in search_texts)
+            term: sum(_field_match(term, fs, ns) for fs, ns in zip(field_sets, normalized_sets))
             for term in all_terms
         }
         total_documents = max(1, len(documents))
@@ -825,7 +881,8 @@ class EventRecallIndex:
 
         hits: list[RecallHit] = []
         for index, document in enumerate(documents):
-            text = search_texts[index]
+            fields, normalized = field_sets[index], normalized_sets[index]
+            text = "\n".join(fields)
             best_lexical = 0.0
             best_fuzzy = 0.0
             best_rarity = 0.0
@@ -835,22 +892,13 @@ class EventRecallIndex:
             for variant_index, variant in enumerate(query_variants):
                 normalized_query = _normalized(variant)
                 terms = variant_terms[variant]
-                matched = tuple(term for term in terms if _term_matches(term, text))
-                coverage = len(matched) / max(len(terms), 1)
-                query_grams = _character_grams(variant)
-                text_grams = _character_grams(text)
-                gram_coverage = (
-                    len(query_grams.intersection(text_grams)) / len(query_grams)
-                    if query_grams
-                    else 0.0
-                )
-                lexical = 0.58 * coverage + 0.42 * gram_coverage
+                matched, lexical = _word_overlap(variant, fields, normalized, terms)
                 fuzzy = _fuzzy_ratio(variant, text)
                 matched_rarity = max(
                     (
                         rarity(term)
                         for term in variant_rarity_terms[variant]
-                        if _term_matches(term, text)
+                        if _field_match(term, fields, normalized)
                     ),
                     default=0.0,
                 )
@@ -859,7 +907,7 @@ class EventRecallIndex:
                     best_rarity = matched_rarity
                     best_terms = matched
                 best_fuzzy = max(best_fuzzy, fuzzy)
-                matched_exact = bool(normalized_query and _term_matches(variant, text))
+                matched_exact = bool(normalized_query and _field_match(variant, fields, normalized))
                 exact = exact or matched_exact
                 if variant_index == 0:
                     direct_match = matched_exact
@@ -870,7 +918,7 @@ class EventRecallIndex:
                 if term
             )
             entity_coverage = (
-                sum(_term_matches(term, text) for term in entity_terms)
+                sum(_field_match(term, fields, normalized) for term in entity_terms)
                 / len(entity_terms)
                 if entity_terms
                 else 0.0
@@ -879,7 +927,7 @@ class EventRecallIndex:
                 (
                     rarity(term)
                     for term in entity_rarity_terms
-                    if _term_matches(term, text)
+                    if _field_match(term, fields, normalized)
                 ),
                 default=0.0,
             )
@@ -931,6 +979,9 @@ class EventRecallIndex:
             if query.compare_box_passages:
                 from .recall_ranking import check_box_passages
                 check_box_passages(hits, query, self.semantic_scorer)
+                if dated_summary_scores:
+                    from .recall_ranking import check_dated_box
+                    check_dated_box(hits, query.comparison_text or query.text, dated_summary_scores)
         if query.sort_mode == "latest":
             hits.sort(
                 key=lambda hit: (

@@ -4,6 +4,7 @@ from __future__ import annotations
 from datetime import datetime, timedelta, timezone
 import hashlib
 import json
+import os
 import threading
 import time
 from urllib.parse import urlsplit
@@ -25,15 +26,24 @@ def _identity(source: dict) -> str:
 
 def readiness(source: dict, *, terminal: bool = False, now: float | None = None) -> dict:
     station, model = source.get('station', {}), source.get('model', {})
+    from .google_official import LIMIT_REASON, credit_blocked, vertex_credential_state
     reason = ''
     if not station.get('enabled', True) or not model.get('enabled', True):
         reason = 'source_disabled'
+    elif station.get('protocol') == 'google-vertex':
+        url = urlsplit(station.get('base_url') or '')
+        if not vertex_credential_state(os.environ)['ready']:
+            reason = 'api_key_not_configured'
+        elif url.scheme != 'https' or not url.hostname or not str(model.get('model') or '').strip():
+            reason = 'source_incomplete'
     elif not str(source.get('api_key') or '').strip():
         reason = 'api_key_not_configured'
     else:
         url = urlsplit(station.get('base_url') or '')
         if not url.hostname or url.scheme not in {'https', 'http'} or not str(model.get('model') or '').strip():
             reason = 'source_incomplete'
+    if not reason and credit_blocked(station.get('id', '')):
+        reason = LIMIT_REASON
     if reason:
         return {'eligible': False, 'reason': reason, 'retry_at': None}
     if terminal or not source.get('availability_managed'):

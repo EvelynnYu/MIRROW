@@ -3,6 +3,7 @@
 import uuid
 import asyncio
 import logging
+from functools import partial
 from typing import List, Optional
 from fastapi import APIRouter, HTTPException, Request, Response
 from pydantic import BaseModel
@@ -198,11 +199,11 @@ async def delete_important_event(event_id: str):
 
 @router.post("/suggest", response_model=EventSuggestionResponse)
 async def suggest_important_event(request: EventSuggestionRequest):
-    """评估用户消息是否值得记录为重要事件（两阶段：关键词粗筛 + Flash LLM 评分）"""
+    """通过关键词初筛后，调用事件卡候选评分线路。"""
     from event_suggestion import evaluate_event_suggestion
     result = await evaluate_event_suggestion(
         user_text=request.user_text,
-        flash_llm_func=call_llm_flash_for_text,
+        flash_llm_func=partial(call_llm_flash_for_text, usage_tag='event_suggestion_score', json_mode=True),
         session_id=request.session_id
     )
     return EventSuggestionResponse(
@@ -255,9 +256,9 @@ async def get_latest_diary_entry():
 
 @router.get("/memory-boxes/{date}", response_model=MemoryBoxesResponse)
 async def get_memory_boxes_by_date(date: str, request: Request, response: Response):
-    """Read-only Memory V2 day compact with bounded authoritative sources."""
+    """Current boxes for the day, with bounded authoritative sources."""
     from event_chronicle import get_global_chronicle
-    from memory_v2.day_projection import load_day_compact_projection
+    from memory_v2.day_boxes import load_day_boxes
     from context_inspection import require_private_inspection
     require_private_inspection(request)
     response.headers["Cache-Control"] = "no-store"
@@ -269,14 +270,16 @@ async def get_memory_boxes_by_date(date: str, request: Request, response: Respon
         material = await load_current(date)
         return MemoryBoxesResponse(date=date, created_at="", boxes=timeline_boxes(material))
 
-    projection = load_day_compact_projection(date)
+    chronicle = get_global_chronicle()
+    from memory_v2.conversation_source import ConversationSource
+    projection = load_day_boxes(date,
+        authority_source=ConversationSource(chronicle.db_path, canonical_sessions_only=True))
     if not projection:
         return MemoryBoxesResponse(date=str(date)[:10], created_at="", boxes=[])
-    chronicle = get_global_chronicle()
     boxes: List[MemoryBoxResponse] = []
     role_names = {
         "user": "人类伙伴",
-        "assistant": "AI",
+        "assistant": "K",
         "system": "系统",
         "notification": "系统通知",
     }
@@ -286,9 +289,9 @@ async def get_memory_boxes_by_date(date: str, request: Request, response: Respon
             message = chronicle.get_message_by_msg_id(str(message_id))
             if not message or not str(message.get("content") or "").strip():
                 continue
-            role = role_names.get(str(message.get("role") or ""), "AI")
+            role = role_names.get(str(message.get("role") or ""), "K")
             if message.get("is_wander"):
-                role = "AI·漫想"
+                role = "K·漫想"
             elif message.get("is_sentinel"):
                 role = "哨兵"
             elif message.get("is_reminder"):

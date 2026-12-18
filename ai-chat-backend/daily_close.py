@@ -5,6 +5,8 @@ from pathlib import Path
 from datetime import timedelta
 
 _locks = weakref.WeakKeyDictionary()
+EVENING_HOUR = 18
+OVERNIGHT_END_HOUR = 6
 
 
 def resolve_target(trigger, topic_date, now, message_count, has_active_topics):
@@ -12,13 +14,22 @@ def resolve_target(trigger, topic_date, now, message_count, has_active_topics):
         return None
     today = now.strftime('%Y-%m-%d')
     yesterday = (now - timedelta(days=1)).strftime('%Y-%m-%d')
-    if topic_date == today and now.hour >= 18:
+    if topic_date == today and now.hour >= EVENING_HOUR:
         return topic_date
     # An overnight close belongs to yesterday; arbitrary historical topics do
     # not turn into an automatic backlog of social posts.
-    if topic_date == yesterday and now.hour < 6:
+    if topic_date == yesterday and now.hour < OVERNIGHT_END_HOUR:
         return topic_date
     return None
+
+
+def overnight_already_closed(session_id, now):
+    """Only an actual topic divider closes an evening for the automatic goodnight word."""
+    if now.hour >= OVERNIGHT_END_HOUR:
+        return False
+    from event_chronicle import get_global_chronicle
+    evening = (now - timedelta(days=1)).replace(hour=EVENING_HOUR, minute=0, second=0, microsecond=0)
+    return get_global_chronicle().has_night_divider(session_id, evening, now)
 
 
 def diary_lock(chronicle, date):

@@ -363,7 +363,8 @@ async def ingest_completed_days(
         if configuration.max_continuation_pages_per_run:
             if startup_recovery:
                 continuation_dates.update(await asyncio.to_thread(store.list_continuation_recovery_dates,
-                    source_namespace=planner.config.source_namespace, before_active_date=cutoff, **continuation_scope))
+                    source_namespace=planner.config.source_namespace, before_active_date=cutoff,
+                    include_raw=False, local_only=True, **continuation_scope))
             else:
                 continuation_dates.update(await asyncio.to_thread(store.list_pending_continuation_dates,
                     source_namespace=planner.config.source_namespace, before_active_date=cutoff, explicit_retry=explicit_retry, **continuation_scope))
@@ -373,8 +374,9 @@ async def ingest_completed_days(
         if targets is not None:
             continuation_dates.intersection_update(targets)
         from .continuation_queue import ordered_dates
-        continuation_order = await asyncio.to_thread(ordered_dates, configuration.memory_db_path, continuation_dates,
-                                           source_namespace=planner.config.source_namespace)
+        continuation_order = (sorted(continuation_dates) if startup_recovery else
+            await asyncio.to_thread(ordered_dates, configuration.memory_db_path, continuation_dates,
+                                    source_namespace=planner.config.source_namespace))
         continuation_candidates = tuple(day for day in continuation_order
                                         if day not in repair_set and day not in ingest_candidates)
         candidates = tuple(
@@ -435,26 +437,32 @@ async def ingest_completed_days(
                         continue  # Recovered failure; remaining queue is deliberately paused.
                     failed_day(active_date, 'continuation', 'deferred', 'operator_retry_required')
                     continue
-                if work_kind == 'continuation' and active_date in raw_recovery_dates:
+                if work_kind == 'continuation' and (active_date in raw_recovery_dates or startup_recovery):
                     previous = retries._read().get(active_date, {})
                     if previous.get('operator_hold'):
                         failed_day(active_date, 'continuation', 'deferred', 'operator_retry_required')
                         continue
                     from .continuation_ingest import run_continuation_day
-                    recovered = await run_continuation_day(store, active_date=active_date,
+                    recovered = await run_continuation_day(store, active_date=active_date, local_only=True,
                         source=source,
                         source_namespace=planner.config.source_namespace, max_model_calls=0,
                         completed_before_active_date=cutoff)
                     continuation_attempts += 1
-                    committed_memory |= bool(recovered.get('temporary_commit_valid'))
+                    pages = recovered.get('continuation_report') or {}
+                    wrote = bool(pages.get('committed_page_count'))
+                    committed_memory |= wrote
                     if recovered.get('status') == 'ok':
-                        processed.append(active_date)
+                        if wrote:
+                            processed.append(active_date)
+                            if on_work_started is not None:
+                                on_work_started(active_date)
                         # Only a fully finished known continuation failure is retired here.
                         if ((recovered.get('continuation_report') or {}).get('status') == 'complete'
                                 and str(previous.get('error_code', '')).startswith('continuation_')):
                             retries.succeeded(active_date)
                     else:
-                        failed_day(active_date, 'continuation', 'failed', 'saved_output_unresolved')
+                        failed_day(active_date, 'continuation', 'failed',
+                                   pages.get('error_code') or recovered.get('status') or 'saved_output_unresolved')
                     continue  # A returned body never grants a new call in this window.
                 target_day = planner.plan_active_date(active_date)
                 from .continuation_pages import PAGE_PROMPT_VERSION
@@ -537,10 +545,10 @@ async def ingest_completed_days(
                     report = await run_continuation_day(store, active_date=active_date,
                         source=source,
                         source_namespace=planner.config.source_namespace,
-                        max_model_calls=0 if startup_recovery else continuation_budget,
+                        max_model_calls=continuation_budget,
                         explicit_retry=explicit_retry, completed_before_active_date=cutoff)
                     success = report.get("status") == "ok"
-                    committed_memory |= bool(report.get("temporary_commit_valid"))
+                    committed_memory |= bool((report.get('continuation_report') or {}).get('committed_page_count'))
                 else:
                     report = await day_runner(
                         source,
@@ -603,7 +611,8 @@ async def ingest_completed_days(
                     # A new settlement may just have atomically saved its seed.
                     # Re-read the remaining lane without restarting its budget.
                     fresh = set(await asyncio.to_thread(store.list_continuation_recovery_dates,
-                        source_namespace=planner.config.source_namespace, before_active_date=cutoff, **continuation_scope))
+                        source_namespace=planner.config.source_namespace, before_active_date=cutoff,
+                        local_only=startup_recovery, **continuation_scope))
                     if not startup_recovery:
                         fresh.update(await asyncio.to_thread(store.list_pending_continuation_dates,
                             source_namespace=planner.config.source_namespace,
@@ -614,12 +623,12 @@ async def ingest_completed_days(
                     fresh.update(day for day, kind in rest if kind == "continuation")
                     excluded = {day for day, kind in rest if kind != "continuation"}
                     excluded.update(day for day in repair_set if day not in processed)
-                    ordered = ordered_dates(configuration.memory_db_path, fresh - excluded,
-                                            source_namespace=planner.config.source_namespace)
+                    ordered = (sorted(fresh - excluded) if startup_recovery else ordered_dates(
+                        configuration.memory_db_path, fresh - excluded, source_namespace=planner.config.source_namespace))
                     selected[work_index + 1:] = ([item for item in rest if item[1] != "continuation"] +
                                                 [(day, "continuation") for day in ordered])
         finally:
-            if processed or committed_memory:
+            if committed_memory:
                 refresh_status = _refresh_committed_memory(configuration, refresher)
 
         if failures:
@@ -628,7 +637,7 @@ async def ingest_completed_days(
             raise OnlineIngestError(prefix + ';'.join(failures[:4]), failures=failure_details)
 
         return OnlineIngestResult(
-            status="processed",
+            status="processed" if processed or request_count else "up_to_date",
             trigger=safe_trigger,
             completed_before_active_date=cutoff,
             candidate_count=len(candidates),
@@ -650,6 +659,7 @@ async def ingest_completed_days_from_environment(
     *,
     completed_before_active_date: str,
     trigger: str,
+    explicit_retry: bool = False,
     target_active_dates: Sequence[str] | None = None,
     on_work_started: Callable[[str], None] | None = None,
     on_continuation_started: Callable[[str], None] | None = None,
@@ -665,6 +675,7 @@ async def ingest_completed_days_from_environment(
         configuration,
         completed_before_active_date=completed_before_active_date,
         trigger=trigger,
+        explicit_retry=explicit_retry,
         target_active_dates=target_active_dates,
         on_work_started=on_work_started,
         on_continuation_started=on_continuation_started,

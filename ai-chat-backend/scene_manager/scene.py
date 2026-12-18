@@ -321,6 +321,42 @@ def _overlap_seconds(a: Dict[str, Any], b: Dict[str, Any]) -> float:
         return 0.0
 
 
+def repair_session_scenes(conn, session_id, cutoff, active_dates, *, gap_minutes=DEFAULT_GAP_MINUTES):
+    """Rebuild scene skeletons for the affected session within the message transaction.
+
+    An empty cutoff includes the full session on the affected dates. Callers handle
+    digestion notifications after commit.
+    """
+    for day in active_dates:
+        old = [dict(row) for row in conn.execute(
+            'SELECT * FROM conversation_scenes WHERE session_id=? AND active_date=? ORDER BY start_ts,id',
+            (session_id, day))]
+        # Include the previous scene so the new tail can join it under the
+        # existing gap/divider rules. Reading here is skeleton metadata only.
+        preceding = [row for row in old if row['end_ts'] < cutoff]
+        start = preceding[-1]['start_ts'] if preceding else ''
+        affected = [row for row in old if not start or row['start_ts'] >= start]
+        rows = [dict(row) for row in conn.execute(
+            'SELECT message_id,session_id,active_date,timestamp,role,is_wander,is_sentinel,is_reminder,tool_calls,tool_summary '
+            'FROM conversation_messages WHERE session_id=? AND active_date=? AND timestamp>=? ORDER BY timestamp,id',
+            (session_id, day, start))]
+        scenes = segment_messages(rows, gap_minutes=gap_minutes)
+        conn.executemany('DELETE FROM conversation_scenes WHERE id=?', [(row['id'],) for row in affected])
+        by_id = {row['id']: row for row in affected}
+        used = set()
+        for scene in scenes:
+            previous = by_id.get(scene['id'])
+            if previous is None:
+                previous = max((row for row in affected if row['id'] not in used and _overlap_seconds(row, scene) > 0),
+                               key=lambda row: _overlap_seconds(row, scene), default=None)
+            if previous:
+                used.add(previous['id'])
+                scene['created_at'] = previous['created_at']
+            previous = previous or {}
+            _insert_scene(conn, scene, previous.get('recollection_count', 0),
+                          previous.get('retrieve_count', 0), previous.get('last_retrieved_at'))
+
+
 def rebuild_day(active_date: str, gap_minutes: Optional[int] = None, chronicle=None) -> List[dict]:
     """Recompute all scenes for one active date in one SQLite transaction.
 
@@ -850,6 +886,7 @@ def get_iceberg_scenes(
     chronicle=None,
     memory_buckets: Optional[Iterable[dict]] = None,
     now: Any = None,
+    exclude_scene_ids: Optional[Iterable[str]] = None,
 ) -> List[dict]:
     """Return old scenes that currently have no lazy anchor.
 
@@ -898,9 +935,12 @@ def get_iceberg_scenes(
     if anchor_types_for is None:
         return []
 
+    excluded = set(exclude_scene_ids or ())
     candidates: List[dict] = []
     for row in rows:
         scene = _public_scene(row)
+        if str(scene.get('id') or '') in excluded:
+            continue
         if _scene_age_days(scene, now=now) < min_age:
             continue
         try:
@@ -953,10 +993,8 @@ def pick_iceberg_scene(
         chronicle=chronicle,
         memory_buckets=memory_buckets,
         now=now,
+        exclude_scene_ids=exclude_scene_ids,
     )
-    excluded = {str(scene_id) for scene_id in (exclude_scene_ids or []) if scene_id}
-    if excluded:
-        candidates = [scene for scene in candidates if str(scene.get("id") or "") not in excluded]
     if not candidates:
         return None
     weights = [

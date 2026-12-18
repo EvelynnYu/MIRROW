@@ -106,6 +106,7 @@ class ConversationMessage:
     personal_account_ranges: tuple[tuple[int, int], ...] = ()
     raw_digest: str = ''
     committed_schedule: str = ''
+    archived_reading_ranges: tuple[tuple[int, int], ...] = ()
 
     @property
     def source_kind(self) -> str:
@@ -245,7 +246,7 @@ class ConversationSource:
         from .source_scope import source_scope_ids
         from workshop.context import is_technical_status
         from .workshop_resource_source import resource_subject
-        from .source_sections import personal_account_start, personal_account_ranges
+        from .source_sections import archived_reading_ranges, personal_account_start, personal_account_ranges
         return ConversationMessage(
             row_id=int(row["id"]),
             active_date=str(row["active_date"] or ""),
@@ -268,6 +269,7 @@ class ConversationSource:
                               if str(row["active_date"] or "") >= SOURCE_SCOPE_START_ACTIVE_DATE else ()),
             personal_account_start=personal_account_start(values, projected or ''),
             personal_account_ranges=personal_account_ranges(values, projected or ''),
+            archived_reading_ranges=archived_reading_ranges(values, projected or ''),
         )
 
     def _accept_message(self, message: ConversationMessage) -> bool:
@@ -406,6 +408,12 @@ class ConversationSource:
                              (session_id, before_day)).fetchone()
         return row[0] or ""
 
+    def active_dates_on_calendar_day(self, session_id: str, calendar_day: str) -> tuple[str, ...]:
+        with self._connect() as db:
+            return tuple(row[0] for row in db.execute(
+                "SELECT DISTINCT active_date FROM conversation_messages WHERE session_id=? AND calendar_date=? "
+                "AND active_date<>'' ORDER BY active_date", (session_id, calendar_day)))
+
     def list_active_dates(
         self,
         *,
@@ -437,14 +445,11 @@ class ConversationSource:
         base_query = (
             "SELECT DISTINCT active_date, session_id, role, event_type "
             "FROM conversation_messages "
-            f"WHERE {' AND '.join(where)} AND role NOT IN ('notification', 'event') "
-            "AND role!='system' "
+            f"WHERE {' AND '.join(where)} AND role NOT IN ('notification', 'event', 'system') "
             "ORDER BY active_date, session_id"
         )
         with self._connect() as connection:
-            base_rows = connection.execute(
-                base_query, params
-            ).fetchall()
+            base_rows = connection.execute(base_query, tuple(params)).fetchall()
             notice_rows = []
             if "notification" in clean_roles:
                 notice_where = ["role='notification'", "active_date>=?", self._nonempty_condition]
@@ -487,6 +492,7 @@ class ConversationSource:
         self,
         *,
         roles: Sequence[str] = DEFAULT_MEMORY_ROLES,
+        candidates: Sequence[str] | None = None,
     ) -> tuple[str, ...]:
         """List live source identities without returning private message bodies."""
 
@@ -498,10 +504,21 @@ class ConversationSource:
             "AND trim(message_id)<>'' ORDER BY id"
         )
         with self._connect() as connection:
-            rows = connection.execute(query, clean_roles).fetchall()
-        return tuple(dict.fromkeys(message.message_id.strip()
-                                   for message in self._accepted_rows(rows)
-                                   if message.message_id.strip()))
+            if candidates is None:
+                rows = connection.execute(query, clean_roles).fetchall()
+                return tuple(dict.fromkeys(message.message_id.strip() for message in self._accepted_rows(rows)
+                                           if message.message_id.strip()))
+            accepted = {}
+            for offset in range(0, len(candidates), 500):
+                part = candidates[offset:offset + 500]
+                slots = ','.join('?' for _ in part)
+                rows = connection.execute(
+                    f"SELECT {self._fields} FROM conversation_messages WHERE message_id IN ({slots}) "
+                    f"AND role IN ({placeholders}) AND {self._nonempty_condition} ORDER BY id",
+                    (*part, *clean_roles),
+                ).fetchall()
+                accepted.update(dict.fromkeys(message.message_id.strip() for message in self._accepted_rows(rows)))
+        return tuple(accepted)
 
     def read_batch(
         self,

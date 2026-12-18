@@ -18,6 +18,7 @@ import asyncio
 import base64
 import hashlib
 import inspect
+import io
 import logging
 import os
 import random
@@ -290,7 +291,48 @@ def parse_ui_dump(raw_xml: str) -> UiSnapshot:
     )
 
 
-def visible_cards(snapshot: UiSnapshot) -> list[UiCard]:
+_VIDEO_DESC_PREFIX_RE = re.compile(r"^(?:置顶[\s,，]+)?(?:视频|直播)(?:[\s,，]|$)")
+_VIDEO_DURATION_RE = re.compile(r"(?:0?\d|[1-5]\d):[0-5]\d")
+_VIDEO_BADGE_DESCS = frozenset({"视频", "视频播放", "播放", "直播", "直播中"})
+_VIDEO_RESOURCE_TOKENS = (
+    "video", "play_icon", "playicon", "live_icon", "liveicon",
+    "live_tag", "livetag", "live_badge",
+)
+
+
+def is_video_card(element: ET.Element) -> bool:
+    """Return True only for native structural XHS video/live card markers.
+
+    Checks leading card type tags (``视频,...`` / ``直播,...``) and child
+    badge/icon/duration nodes while leaving graphic posts whose titles merely
+    mention the word ``视频`` untouched.
+    """
+
+    desc = (element.attrib.get("content-desc") or "").strip()
+    if desc and _VIDEO_DESC_PREFIX_RE.match(desc):
+        return True
+    for child in element.iter():
+        if child is element:
+            continue
+        child_desc = (child.attrib.get("content-desc") or "").strip()
+        child_text = (child.attrib.get("text") or "").strip()
+        if child_desc in _VIDEO_BADGE_DESCS or child_text in {"直播中"}:
+            return True
+        res_tail = (child.attrib.get("resource-id") or "").strip().lower().rsplit("/", 1)[-1]
+        if res_tail and any(token in res_tail for token in _VIDEO_RESOURCE_TOKENS):
+            return True
+        if (
+            (child.attrib.get("class") or "").strip() == "android.widget.TextView"
+            and child.attrib.get("clickable", "false").lower() != "true"
+            and len(child) == 0
+            and child_text
+            and _VIDEO_DURATION_RE.fullmatch(child_text)
+        ):
+            return True
+    return False
+
+
+def visible_cards(snapshot: UiSnapshot, *, skip_videos: bool = True) -> list[UiCard]:
     """Return conservative, visible, clickable feed candidates.
 
     XHS resource IDs are frequently obfuscated and vary by release.  Bounds,
@@ -367,6 +409,8 @@ def visible_cards(snapshot: UiSnapshot) -> list[UiCard]:
             continue
         if any(marker in text for marker in ("验证码", "安全验证", "账号异常", "风控")):
             continue
+        if skip_videos and is_video_card(element):
+            continue
         if bounds in seen_bounds:
             continue
         seen_bounds.add(bounds)
@@ -376,6 +420,43 @@ def visible_cards(snapshot: UiSnapshot) -> list[UiCard]:
             resource_id=element.attrib.get("resource-id", ""),
         ))
     return cards
+
+
+def _scaled_swipe(
+    width: int, height: int, x1: int, y1: int, x2: int, y2: int, duration: int
+) -> tuple[str, str, str, str, str, str, str]:
+    """Scale 1080x2290 swipe coordinates proportionally to the live display bounds."""
+    w = max(1, int(width or 1080))
+    h = max(1, int(height or 2290))
+    if (w, h) == (1080, 2290):
+        return ("shell", "input", "swipe", str(x1), str(y1), str(x2), str(y2), str(duration))
+    sx1 = max(0, min(2160, round(x1 * w / 1080)))
+    sy1 = max(0, min(4320, round(y1 * h / 2290)))
+    sx2 = max(0, min(2160, round(x2 * w / 1080)))
+    sy2 = max(0, min(4320, round(y2 * h / 2290)))
+    if x1 == x2:
+        sx2 = sx1
+    if y1 == y2:
+        sy2 = sy1
+    return ("shell", "input", "swipe", str(sx1), str(sy1), str(sx2), str(sy2), str(duration))
+
+
+def _screen_dedupe_digest(raw: bytes) -> str:
+    """Hash stable content region on PNG screenshots (ignoring status/nav bars)."""
+    if not raw:
+        return ""
+    if raw.startswith(b"\x89PNG"):
+        try:
+            from PIL import Image
+
+            with Image.open(io.BytesIO(raw)) as img:
+                w, h = img.size
+                if w >= 20 and h >= 50:
+                    crop = img.crop((0, int(h * 0.08), w, int(h * 0.92))).convert("RGB")
+                    return hashlib.sha256(crop.tobytes()).hexdigest()
+        except Exception:
+            pass
+    return hashlib.sha256(raw).hexdigest()
 
 
 class AdbXiaohongshuSource:
@@ -517,6 +598,8 @@ class AdbXiaohongshuSource:
             ).to_dict()
 
         vision_attempted = False
+        from behavior_scheduler.execution_context import emit_tool_progress
+        await emit_tool_progress('正在打开小红书列表…')
         if not cleaned_query:
             from .xhs_feed_navigation import enter_recommend
             try:
@@ -531,6 +614,34 @@ class AdbXiaohongshuSource:
                 except ValueError:
                     return AdbSourceResult(status=str(exc),error=str(exc)).to_dict()
         cards = visible_cards(feed_snapshot)
+        # If the live feed screen shows cards that were all filtered out as
+        # videos/livestreams, scroll down once for graphic posts instead of
+        # mistaking the list for a stray detail page or empty feed.
+        raw_cards = [] if cards else visible_cards(feed_snapshot, skip_videos=False)
+        if not cards and raw_cards:
+            scrolled = await self._run_device(
+                serial, *_scaled_swipe(feed_snapshot.width, feed_snapshot.height, 540, 1900, 540, 700, 280)
+            )
+            if scrolled is not None and scrolled.returncode == 0:
+                await self._sleeper(self.post_wait_seconds)
+                feed_snapshot = await self._dump_ui(serial)
+                guard = self._guard_snapshot(feed_snapshot)
+                if guard:
+                    return AdbSourceResult(
+                        status=guard, query=cleaned_query, source_url=launch_uri,
+                        battery=battery.to_dict(), ui_text=feed_snapshot.text,
+                        error=guard,
+                    ).to_dict()
+                cards = visible_cards(feed_snapshot)
+            if not cards:
+                skipped_count = len({c.fingerprint for c in raw_cards} | {c.fingerprint for c in visible_cards(feed_snapshot, skip_videos=False)})
+                return AdbSourceResult(
+                    status="no_readable_image_posts", query=cleaned_query, source_url=launch_uri,
+                    battery=battery.to_dict(), ui_text=feed_snapshot.text,
+                    error="no_readable_image_posts",
+                    details={"skipped_video_count": skipped_count},
+                ).to_dict()
+
         # A dedicated phone can retain the last opened post when the process
         # is resumed. Treat that detail screen as a navigation state, not as
         # an absent feed: one fixed Back returns to the list underneath it.
@@ -563,6 +674,14 @@ class AdbXiaohongshuSource:
                 except ValueError:
                     cards = []
         if not cards:
+            fallback_raw = visible_cards(feed_snapshot, skip_videos=False)
+            if fallback_raw:
+                return AdbSourceResult(
+                    status="no_readable_image_posts", query=cleaned_query, source_url=launch_uri,
+                    battery=battery.to_dict(), ui_text=feed_snapshot.text,
+                    error="no_readable_image_posts",
+                    details={"skipped_video_count": len(fallback_raw)},
+                ).to_dict()
             return AdbSourceResult(
                 status="no_feed_cards", query=cleaned_query, source_url=launch_uri,
                 battery=battery.to_dict(), ui_text=feed_snapshot.text,
@@ -574,19 +693,19 @@ class AdbXiaohongshuSource:
             ).to_dict()
 
         from .xhs_readable_post import open_readable_post, readable_note
-        card, detail_snapshot, skipped_videos, opening_error = await open_readable_post(
-            self, serial, feed_snapshot, set(exclude_ids or set()))
+        card, detail_snapshot, skipped, opening_error = await open_readable_post(
+            self, serial, feed_snapshot, set(exclude_ids or set()), retry_recommend=not cleaned_query)
         if opening_error:
             return AdbSourceResult(status=opening_error, error=opening_error,
                 query=cleaned_query, source_url=launch_uri, battery=battery.to_dict(),
-                details={'skipped_video_count': skipped_videos}).to_dict()
+                details=skipped).to_dict()
         guard = self._guard_snapshot(detail_snapshot)
         if guard:
             await self._return_to_feed(serial, detail_snapshot, force=True)
             return AdbSourceResult(
                 status=guard, query=cleaned_query, source_url=launch_uri,
                 title=card.text[:200], battery=battery.to_dict(),
-                ui_text=detail_snapshot.text, error=guard,
+                ui_text=detail_snapshot.text, error=guard, details=skipped,
             ).to_dict()
 
         note = readable_note(detail_snapshot)
@@ -594,7 +713,7 @@ class AdbXiaohongshuSource:
             return AdbSourceResult(
                 status='post_open_unconfirmed', query=cleaned_query,
                 battery=battery.to_dict(), error='post_detail_not_verified',
-                details={'failure_stage': 'post_verification',
+                details={**skipped, 'failure_stage': 'post_verification',
                          'ui_available': detail_snapshot.available,
                          'ui_changed_after_tap': detail_snapshot.raw_xml != feed_snapshot.raw_xml,
                          'visible_card_count': len(visible_cards(detail_snapshot)),
@@ -609,6 +728,8 @@ class AdbXiaohongshuSource:
 
         def gallery_matches(current: UiSnapshot) -> bool:
             """Reject overlays and visible evidence for a different note."""
+            from .xhs_profile_navigation import normalized
+
             nonlocal gallery_stop
             guard = self._guard_snapshot(current)
             if guard:
@@ -616,18 +737,38 @@ class AdbXiaohongshuSource:
                 return False
             observed = readable_note(current)
             if observed is not None:
-                if any(observed.get(key) != note.get(key) for key in
-                       ('note_title', 'note_body', 'note_author')):
+                if (any(observed.get(key) != note.get(key) for key in ('note_title', 'note_body'))
+                        or normalized(observed.get('note_author', '')) != normalized(note.get('note_author', ''))):
                     gallery_stop = 'gallery_note_changed'
                     return False
                 return True
             # Tall images can hide the title/body.  The already-confirmed post
             # still has to retain the native header author and consecutive
             # page/total evidence before we take another screenshot.
-            author = note['note_author']
-            names = [node.get('text', '') for node in current.root.iter('node')
-                     if node.get('text') == author and (bounds := _parse_bounds(node.get('bounds', '')))
-                     and 100 <= bounds[1] < 250 and 200 <= bounds[0] < 650]
+            author = normalized(note['note_author'])
+            if not author:
+                gallery_stop = 'gallery_post_unconfirmed'
+                return False
+            w = max(1080, current.width)
+            h = max(2290, current.height)
+            names = [
+                node.get('text', '')
+                for node in current.root.iter('node')
+                if node.get('resource-id') == 'com.xingin.xhs:id/nickNameTV'
+                and normalized(node.get('text', '')) == author
+                and (bounds := _parse_bounds(node.get('bounds', '')))
+                and bounds[2] > bounds[0]
+                and bounds[3] > bounds[1]
+            ]
+            if not names:
+                names = [
+                    node.get('text', '')
+                    for node in current.root.iter('node')
+                    if normalized(node.get('text', '')) == author
+                    and (bounds := _parse_bounds(node.get('bounds', '')))
+                    and h * 0.03 <= bounds[1] < h * 0.14
+                    and w * 0.14 <= bounds[0] < w * 0.70
+                ]
             if len(names) != 1:
                 gallery_stop = 'gallery_post_unconfirmed'
                 return False
@@ -637,20 +778,25 @@ class AdbXiaohongshuSource:
             nonlocal gallery_stop
             if not gallery_matches(current):
                 return False
+            from behavior_scheduler.execution_context import emit_tool_progress
+            preview_pos = position(current.root)
+            if preview_pos:
+                await emit_tool_progress(f'正在截取小红书图文第 {preview_pos[0]}/{preview_pos[1]} 张…')
             image = await self._screenshot(serial)
             if image is None:
                 gallery_stop = 'gallery_screenshot_failed'
                 return False
             raw = _decode_base64_bytes(image)
             digest = hashlib.sha256(raw).hexdigest() if raw else ''
-            if not raw or digest in seen_screens:
+            content_digest = _screen_dedupe_digest(raw)
+            if not raw or content_digest in seen_screens:
                 gallery_stop = 'gallery_duplicate_or_empty_screen'
                 return False
             current_position = position(current.root)
             if not current_position:
                 gallery_stop = 'gallery_position_unavailable'
                 return False
-            seen_screens.add(digest)
+            seen_screens.add(content_digest)
             frames.append({'label': label, 'page': current_position[0], 'total': current_position[1],
                            'screenshot_base64': image, 'screenshot_sha256': digest,
                            'screenshot_bytes': len(raw), 'ui_text': current.text[:20000]})
@@ -660,22 +806,28 @@ class AdbXiaohongshuSource:
             return await self._dump_ui(serial)
 
         async def advance_gallery():
-            result = await self._run_device(serial, 'shell', 'input', 'swipe',
-                                            '900', '900', '180', '900', '280')
+            swipe_args = _scaled_swipe(detail_snapshot.width, detail_snapshot.height, 900, 900, 180, 900, 280)
+            result = await self._run_device(serial, *swipe_args)
             if result is None or result.returncode:
                 raise ValueError('gallery_swipe_failed')
             await self._sleeper(self.post_wait_seconds)
 
         async def retreat_gallery():
-            result = await self._run_device(serial, 'shell', 'input', 'swipe',
-                                            '180', '900', '900', '900', '280')
+            swipe_args = _scaled_swipe(detail_snapshot.width, detail_snapshot.height, 180, 900, 900, 900, 280)
+            result = await self._run_device(serial, *swipe_args)
             if result is None or result.returncode:
                 raise ValueError('gallery_rewind_failed')
             await self._sleeper(self.post_wait_seconds)
 
+        from xhs_interactions.post_navigation import capture_locator
         gallery_complete = False
         initial_detail = detail_snapshot
         on_verified_detail = True
+        comment_locator = None
+        if gallery_initial and (note['note_title'] or note['note_body'].strip()):
+            from behavior_scheduler.execution_context import emit_tool_progress
+            await emit_tool_progress('正在核对原帖作者主页信息…')
+            comment_locator = await capture_locator(self, serial, detail_snapshot)
         if gallery_initial:
             try:
                 detail_snapshot, gallery_complete = await collect(
@@ -710,9 +862,8 @@ class AdbXiaohongshuSource:
         # hierarchy is sparse.  We do not swipe indefinitely or retry a failed
         # gesture.  Every swipe is a fixed, non-semantic ADB input action.
         if on_verified_detail and self.max_swipes and len(detail_snapshot.text) < self.min_detail_text:
-            swipe = await self._run_device(
-                serial, "shell", "input", "swipe", "540", "1900", "540", "700", "280"
-            )
+            read_swipe = _scaled_swipe(detail_snapshot.width, detail_snapshot.height, 540, 1900, 540, 700, 280)
+            swipe = await self._run_device(serial, *read_swipe)
             if swipe is not None and swipe.returncode == 0:
                 swipe_count = 1
                 await self._sleeper(self.post_wait_seconds)
@@ -741,8 +892,10 @@ class AdbXiaohongshuSource:
         note = readable_note(detail_snapshot) or note
         title = note['note_title'] or '未显示独立标题的图文'
         source_id = card.fingerprint
-        from xhs_interactions.post_navigation import capture_locator
-        comment_locator = await capture_locator(self, serial, detail_snapshot) if on_verified_detail and note['note_title'] else None
+        if comment_locator is None and on_verified_detail and (note['note_title'] or note['note_body'].strip()):
+            from behavior_scheduler.execution_context import emit_tool_progress
+            await emit_tool_progress('正在核对原帖作者主页信息…')
+            comment_locator = await capture_locator(self, serial, detail_snapshot)
         # Leave the dedicated phone on the list/search page so the next
         # independent node can choose another visible card. This is one fixed
         # navigation action, never a semantic or social interaction.
@@ -760,7 +913,7 @@ class AdbXiaohongshuSource:
             swipe_count=swipe_count,
             battery=battery.to_dict(),
             details={
-                "skipped_video_count": skipped_videos,
+                **skipped,
                 "selected_bounds": card.bounds,
                 "selected_card_text": card.text[:500],
                 "screen_size": [detail_snapshot.width, detail_snapshot.height],
@@ -835,7 +988,11 @@ class AdbXiaohongshuSource:
     async def _run_device(self, serial: str, *args: str) -> AdbCommandResult | None:
         # All callers pass literals from the allow-list.  No public method
         # accepts a shell string or arbitrary command supplied by the model.
-        return await self._invoke(("adb", "-s", serial, *args))
+        result = await self._invoke(("adb", "-s", serial, *args))
+        if args[:3] == ('shell', 'am', 'start') and result and result.returncode == 0:
+            from xhs_actions.visit import opened
+            opened(self, serial)
+        return result
 
     @classmethod
     def _allowed_argv(cls, argv: Sequence[str]) -> bool:
@@ -864,9 +1021,22 @@ class AdbXiaohongshuSource:
             ("shell", "input", "keyevent", "KEYCODE_BACK"),
             ("shell", "input", "swipe", "540", "1900", "540", "700", "280"),
             ("shell", "input", "swipe", "900", "900", "180", "900", "280"),
+            ("shell", "input", "swipe", "180", "900", "900", "900", "280"),
             ("shell", "input", "swipe", "540", "1800", "540", "1200", "700"),
         }:
             return True
+        if len(parts) in (7, 8) and parts[:3] == ("shell", "input", "swipe"):
+            try:
+                x1, y1, x2, y2 = (int(v) for v in parts[3:7])
+                duration = int(parts[7]) if len(parts) == 8 else 300
+            except (TypeError, ValueError):
+                return False
+            return (
+                0 <= x1 <= 2160 and 0 <= x2 <= 2160
+                and 0 <= y1 <= 4320 and 0 <= y2 <= 4320
+                and (abs(x1 - x2) <= 40 or abs(y1 - y2) <= 40)
+                and 50 <= duration <= 2000
+            )
         if len(parts) == 5 and parts[:3] == ("shell", "input", "tap"):
             try:
                 x, y = int(parts[3]), int(parts[4])
@@ -921,20 +1091,22 @@ class AdbXiaohongshuSource:
             # replaced by another phone.
             return None, "device_disconnected"
 
-        ready = [serial for serial, state in entries if state == "device"]
+        from android_device_gateway.discovery import dedupe_ready_serials, device_rows, reconnect_wireless, remember_wireless_endpoint
+        ready = dedupe_ready_serials(entries)
         if len(ready) == 1:
+            remember_wireless_endpoint(ready[0])
             return ready[0], "ok"
         if len(ready) > 1:
             return None, "ambiguous_devices"
         if any(state == "unauthorized" for _, state in entries):
             return None, "adb_unauthorized"
         if self._runner is _default_runner:
-            from android_device_gateway.discovery import reconnect_wireless
             if await reconnect_wireless():
                 result = await self._invoke(("adb", "devices"))
-                ready = [p[0] for p in (line.split() for line in _text(result.stdout if result else '').splitlines())
-                         if len(p) >= 2 and p[1] == 'device']
+                rows = device_rows(_text(result.stdout if result else ''))
+                ready = dedupe_ready_serials(rows)
                 if len(ready) == 1:
+                    remember_wireless_endpoint(ready[0])
                     return ready[0], 'ok'
         return None, "device_disconnected"
 
@@ -1006,7 +1178,8 @@ class AdbXiaohongshuSource:
         """
         if self._guard_snapshot(snapshot) or not snapshot.available:
             return None
-        from xhs_actions.navigation_vision import select_read_navigation
+        from xhs_actions.navigation_vision import candidates, is_blocked, select_read_navigation
+        allowed = ('首页', '发现', '推荐', '搜索', '用户', '返回', '关闭', '取消', '以后再说', '知道了', '我知道了')
         rows = []
         for node in snapshot.root.iter('node'):
             bounds = _parse_bounds(node.get('bounds', ''))
@@ -1019,14 +1192,24 @@ class AdbXiaohongshuSource:
             pixels = base64.b64decode(image, validate=True)
         except (ValueError, TypeError):
             return None
-        candidate = await select_read_navigation(
-            rows, pixels,
-            allowed={'首页', '发现', '推荐', '搜索', '用户', '返回', '关闭', '取消', '以后再说', '知道了', '我知道了'},
-        )
+        candidate = await select_read_navigation(rows, pixels, allowed=allowed)
         if candidate is None:
             return None
         current = await self._dump_ui(serial)
-        if self._guard_snapshot(current) or not current.available or ET.tostring(current.root)!=ET.tostring(snapshot.root):
+        if self._guard_snapshot(current) or not current.available:
+            return None
+        current_rows = []
+        for node in current.root.iter('node'):
+            bounds = _parse_bounds(node.get('bounds', ''))
+            if bounds:
+                current_rows.append({**node.attrib, 'box': bounds})
+        if is_blocked(current_rows):
+            return None
+        target_sig = (candidate['label'], candidate['bounds'], candidate['resource_id'])
+        if not any(
+            (item['label'], item['bounds'], item['resource_id']) == target_sig
+            for item in candidates(current_rows, allowed=allowed)
+        ):
             return None
         left, top, right, bottom = candidate['bounds']
         result = await self._run_device(
@@ -1095,7 +1278,7 @@ def _verified_note(snapshot: UiSnapshot):
         return None
     from xhs_interactions.native import as_row
     from xhs_interactions.post_navigation import note_material
-    return note_material(snapshot.root, [as_row(n) for n in snapshot.root.iter('node')])
+    return note_material(snapshot.root, [as_row(n) for n in snapshot.root.iter('node')], allow_titleless=False)
 
 
 def _has_detail_evidence(text: str) -> bool:

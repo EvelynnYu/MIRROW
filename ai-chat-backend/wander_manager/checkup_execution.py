@@ -9,6 +9,8 @@ import json
 
 from behavior_scheduler.sensory_execution import CHECKUP_TOOLS, execute_tool_with_receipt
 from behavior_scheduler.tool_standardizer import ToolCallStandardizer
+from behavior_scheduler.action_compiler import compile_action_batch
+from tool_action_protocol import read_action_blocks
 from checkup_orchestrator import (
     CHECKUP_TOOL_GUIDANCE, sensory_tool_items, scheduled_conclusion, grounded_tracking_fact,
 )
@@ -52,8 +54,9 @@ def coalesce_sensory_calls(calls, standardizer):
 
 async def registered_sensory_tools():
     from behavior_scheduler import get_global_scheduler
+    from behavior_scheduler.checkup_sources import build_checkup_tools
     scheduler = await get_global_scheduler()
-    return {name: tool for name, tool in scheduler.tools.items() if name in CHECKUP_TOOLS}
+    return build_checkup_tools(scheduler.tools)
 
 
 class WanderCheckupExecutor(_DecisionAdapterBase):
@@ -72,23 +75,20 @@ class WanderCheckupExecutor(_DecisionAdapterBase):
                 tools = await tools
         except RuntimeError:
             tools = {}
+        from behavior_scheduler.tool_guidance import tool_usage_guide
         tools = {name: tool for name, tool in tools.items()
                  if name in CHECKUP_TOOLS and getattr(tool, 'visible_to_pro', True)}
         runtime = _runtime_block(context, activity, self.store.list_nodes(activity['activity_id']),
                                  phase='sensory_selection', run=run, current_node=node)
         runtime += '\n' + self.passive_context_provider(now=self.clock())
         runtime += '\n[本次可用感官]\n' + json.dumps([
-            {'tool': name, 'description': tool.description, 'parameters': tool.parameters_schema}
+            {'tool': name, 'description': tool_usage_guide(tool)}
             for name, tool in tools.items()
         ], ensure_ascii=False)
         instruction = (
-            '根据本次活动起意和新鲜状态，决定这次需要取得哪些实时信息。' + CHECKUP_TOOL_GUIDANCE
-            + '只输出 JSON：{"reason":"本次信息缺口", "actions":[{"tool":"可用感官名", "parameters":{}}]}。'
-              'actions 是本次要执行的一组感官；同工具同参数的重复请求会合并为一次。'
-              '同时查询心率、步数、睡眠或血氧时可用 band 的 all_health 一次取得；'
-              '连续心率和每日趋势保留各自的查询参数。无需采集时可为空并说明原因。'
-              '是否截图取决于是否需要屏幕内容，是否使用摄像头取决于是否需要本人或周围环境的画面。'
-              '这里选择尚未执行的动作；真实材料将在节点复核中交回给你。'
+            '结合这次起意和最新状态，看看需要从哪些感官拿实时信息。' + CHECKUP_TOOL_GUIDANCE
+            + '只输出 JSON 对象：reason 直接写你此刻想了解什么，actions 按顺序填「@工具名 完整自然语言动作@」。'
+              '可以一次查多项手环数据，也可以连续观察心率；手头信息已经够了时，actions 填 []。'
         )
         messages = await self._messages(context, run, runtime, instruction, activity)
         from . import node_retry
@@ -103,6 +103,13 @@ class WanderCheckupExecutor(_DecisionAdapterBase):
                 errors.append('invalid_sensory_decision')
             else:
                 standardizer = ToolCallStandardizer(tools)
+                if any(isinstance(item, str) for item in actions):
+                    try:
+                        directives = read_action_blocks(actions, tools)
+                        actions = await compile_action_batch(directives, tools)
+                    except ValueError:
+                        errors.append('unavailable_sensory_tool')
+                        actions = []
                 for action in actions:
                     if not isinstance(action, dict) or not isinstance(action.get('tool'), str) or action['tool'] not in tools:
                         errors.append('unavailable_sensory_tool')

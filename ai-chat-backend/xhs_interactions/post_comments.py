@@ -22,8 +22,12 @@ def source_locator(node_id, session_id, *, path=None):
     if not locator and payload.get('profile_id') and (payload.get('task_spec') or {}).get('operation')=='profile':
         locator={'version':1,'profile_id':payload['profile_id'],'note_title':payload.get('title'),
                  'note_body':payload.get('article_text'),'note_author':payload['task_spec'].get('query')}
-    if not isinstance(locator,dict) or any(not isinstance(locator.get(k),str) or not locator[k].strip()
-            for k in ('profile_id','note_title','note_body','note_author')):
+    if (
+        not isinstance(locator, dict)
+        or not isinstance(locator.get('note_title'), str)
+        or any(not isinstance(locator.get(k), str) or not locator[k].strip()
+               for k in ('profile_id', 'note_body', 'note_author'))
+    ):
         raise ValueError('post_reopen_identity_unavailable')
     return locator
 
@@ -31,10 +35,10 @@ def source_locator(node_id, session_id, *, path=None):
 async def bind_post(*,node_id,session_id,store,adapter,source_key='',path=None):
     locator=source_locator(node_id,session_id,path=path)
     account=account_config()
-    from .post_identity import source_ref,author_name
+    from .post_identity import source_ref,author_name,display_title
     ref=source_ref(locator)
     incoming={'kind':'post','source_ref':ref,'actor_name':author_name(locator['note_author']),
-              'notification_text':locator['note_title'],'observed_at':now(),
+              'notification_text':display_title(locator),'observed_at':now(),
               'post_locator':locator,'source_node_id':node_id}
     item=store.ingest(session_id,account,incoming)
     previous=store.reply(digest([session_id,item['id'],source_key]),session_id) if source_key else None
@@ -60,6 +64,7 @@ async def apply_review(runtime_store,node_id,review,activity):
     run=runtime_store.get_run(activity['run_id'])
     source_key='wander-comment:'+node_id
     runtime_store.merge_node_side_effect_refs(node_id,{'xhs_comment_source_key':source_key})
+    from .blocked import reason as blocked_reason
     from .service import request
     from .context import capture
     try:
@@ -68,5 +73,6 @@ async def apply_review(runtime_store,node_id,review,activity):
         value={'status':value['status'],'xhs_reply':value.get('xhs_reply'),
                'context':capture(value)}
     except Exception as exc:
-        value={'status':'blocked','error':str(exc) if isinstance(exc,ValueError) else 'comment_unavailable'}
+        code = str(exc) if isinstance(exc, ValueError) else 'comment_unavailable'
+        value={'status':'blocked','error':code,'failure_reason':blocked_reason(code)}
     runtime_store.merge_node_side_effect_refs(node_id,{'xhs_comment_result':value})

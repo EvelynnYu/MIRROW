@@ -2,20 +2,22 @@
 记账本 - FastAPI 路由
 前缀: /api/ledger
 """
-from fastapi import APIRouter, HTTPException
+from fastapi import APIRouter, HTTPException, Query
+from typing import Literal
 from .manager import get_global_ledger_manager
-from .models import LedgerCreateRequest, LedgerUpdateCommentRequest, LedgerEntryWithContext, LedgerDetailResponse
+from .models import LedgerCreateRequest, LedgerUpdateCommentRequest, LedgerEntryWithContext, LedgerDetailResponse, LedgerSettleRequest
 
 router = APIRouter(prefix="/api/ledger", tags=["ledger"])
 
 
 @router.get("/entries")
-async def list_entries(debt_type: str = None, limit: int = 20, offset: int = 0):
+async def list_entries(debt_type: str = None, limit: int = Query(20, ge=1, le=100),
+                       offset: int = Query(0, ge=0), view: Literal["active", "history", "all"] = "active"):
     """列出记账条目（分页）"""
     mgr = get_global_ledger_manager()
-    entries = mgr.list_entries(debt_type=debt_type, limit=limit, offset=offset)
-    total = mgr.count_entries(debt_type=debt_type)
-    return {"entries": [e.model_dump() for e in entries], "total": total}
+    entries = mgr.list_entries(debt_type=debt_type, limit=limit, offset=offset, view=view)
+    total = mgr.count_entries(debt_type=debt_type, view=view)
+    return {"entries": [e.model_dump() for e in entries], "total": total, "types": mgr.get_distinct_types(view=view)}
 
 
 @router.post("/entries")
@@ -89,10 +91,10 @@ async def delete_entry(entry_id: str):
 
 
 @router.post("/entries/{entry_id}/settle")
-async def settle_entry(entry_id: str):
-    """结算条目（归档）。不可逆——归档后不能复活。"""
+async def settle_entry(entry_id: str, req: LedgerSettleRequest | None = None):
+    """明确销账，可留一句收尾；省略请求体兼容旧客户端。"""
     mgr = get_global_ledger_manager()
-    ok = mgr.settle(entry_id)
+    ok = mgr.settle(entry_id, settlement_note=req.settlement_note if req else "")
     if ok:
         return {"status": "settled", "id": entry_id}
-    raise HTTPException(status_code=404, detail="条目不存在或已归档")
+    raise HTTPException(status_code=404, detail="条目不存在或已不在未销账中")

@@ -8,6 +8,10 @@ def _item(name, state):
         'name': name, 'label': state.get('label', ''), 'purpose': state.get('purpose', ''),
         'status': state.get('status', 'pending'), 'progress': state.get('progress', 0),
         'message': state.get('message', ''), 'stalled': state.get('stalled', False),
+        'failed_dates': list(state.get('failed_dates', [])),
+        'failures': [{key: failure[key] for key in ('source_date', 'stage', 'status', 'code')
+                      if key in failure} for failure in state.get('failures', [])
+                     if isinstance(failure, dict)],
         'details': [{key: stage[key] for key in
                      ('name', 'label', 'status', 'reused', 'started_at', 'completed_at') if key in stage}
                     for stage in state.get('details', []) if isinstance(stage, dict)],

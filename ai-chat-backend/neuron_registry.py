@@ -234,25 +234,9 @@ def _declare_all():
          name="纪念日消息", category="cognitive", subsystem="calendar_manager",
          is_llm=True, llm_model="deepseek-v4-flash",
          trigger_desc="每日日历扫描（midnight cron）→ Flash",
-         description="生成纪念日/生理期个性化提醒消息",
+         description="生成纪念日/日程个性化提醒消息",
          source_file="calendar_manager/manager.py",
          emoji="📅")
-
-    _reg("group_chat_summarizer",
-         name="群聊摘要", category="cognitive", subsystem="group_chat",
-         consumer="AI群聊", recipe="GROUP_CHAT_K", is_llm=True, llm_model="deepseek-v4-flash",
-         trigger_desc="群聊消息数达标 → Flash",
-         description="为 AI 总结群聊上下文（临时摘要+正式摘要）",
-         source_file="group_chat/gc_summary.py",
-         emoji="👥")
-
-    _reg("peer_moment_capture",
-         name="Peer情感快照", category="cognitive", subsystem="group_chat",
-         consumer="Peer群聊", recipe="PEER_GROUP", is_llm=True, llm_model="deepseek-v4-flash",
-         trigger_desc="每 20+ 条群聊消息 → Flash",
-         description="从群聊中捕获 1-3 个 Peer 情感瞬间",
-         source_file="group_chat/moments.py",
-         emoji="💫")
 
     _reg("music_taste_analyzer",
          name="音乐品味分析", category="cognitive", subsystem="music_router",

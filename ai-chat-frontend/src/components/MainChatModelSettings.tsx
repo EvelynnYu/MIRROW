@@ -5,7 +5,7 @@ import type { MainChatModelProfile } from '../hooks/useMainChatModel';
 import MainChatSourceDialog, { mainChatSourceLabel } from './MainChatSourceDialog';
 
 export default function MainChatModelSettings() {
-  const { state, switching, switchProfile } = useMainChatModel();
+  const { state, switching, switchProfile, loadError, retry } = useMainChatModel();
   const [openGroup, setOpenGroup] = useState<string | null>(null);
   const groups = new Map<string, { label: string; profiles: MainChatModelProfile[] }>();
   state?.profiles.forEach(profile => {
@@ -32,48 +32,36 @@ export default function MainChatModelSettings() {
     }
   };
 
+  const families = new Map<string, typeof groups>(['Gemini', 'OpenAI', 'DeepSeek', 'GLM', '其他'].map(name => [name, new Map()]));
+  for (const [id, group] of groups) {
+    const family = id.includes('gemini') ? 'Gemini' : id.includes('gpt') ? 'OpenAI'
+      : id.includes('deepseek') ? 'DeepSeek' : id.includes('glm') ? 'GLM' : '其他';
+    families.get(family)!.set(id, group);
+  }
+
   return (
-    <div className="settings-section main-model-settings-section">
-      <h4>主聊天大脑 · 手动切换</h4>
-      {!state ? (
-        <p className="help-text">正在读取后端模型配置…</p>
-      ) : (
-        <div className="main-model-settings-grid" role="radiogroup" aria-label="主聊天模型">
-          {Array.from(groups, ([id, group]) => {
-            const selected = group.profiles.some(profile => profile.id === state.active_profile_id);
-            const available = group.profiles.some(profile => profile.available);
-            const profile = group.profiles[0];
-            return (
-              <button
-                key={id}
-                type="button"
-                role="radio"
-                aria-checked={selected}
-                className={`main-model-settings-card${selected ? ' active' : ''}`}
-                disabled={!available || switching}
+    <div className="main-model-picker">
+      <h4>主聊天大脑</h4>
+      {!state && <p role="status">{loadError || '正在读取模型…'} {loadError && <button onClick={() => void retry()}>重试</button>}</p>}
+      {Array.from(families, ([family, models]) => models.size > 0 && (
+        <section key={family} className="main-family">
+          <h5>{family}</h5>
+          <div className="main-family-grid">
+            {Array.from(models, ([id, group]) => {
+              const selected = active && group.profiles.some(p => p.id === active.id);
+              const sources = [...new Set(group.profiles.map(p => (p.source_label || p.label).split(' · ')[0]))];
+              const profile = group.profiles[0];
+              return <button key={id} type="button" className="main-family-model"
+                aria-pressed={!!selected} disabled={switching || !group.profiles.some(p => p.available)}
                 aria-haspopup={group.profiles.length > 1 ? 'dialog' : undefined}
-                onClick={() => group.profiles.length > 1 ? setOpenGroup(id) : void choose(profile.id, profile.label)}
-              >
-                <span className="main-model-settings-title">
-                  <span className="main-model-radio" aria-hidden="true">{selected ? '●' : '○'}</span>
-                  {group.label}
-                </span>
-                <span className="main-model-settings-capability">
-                  {!available
-                    ? `未配置：${profile.missing_env.join('、')}`
-                    : group.profiles.length > 1
-                      ? selected && active ? `当前：${mainChatSourceLabel(active)} · 点击更换线路` : `${group.profiles.length} 条供应商线路 · 点击选择`
-                      : profile.supports_vision
-                      ? '文字与图片均由此模型处理'
-                      : '纯文字；图片交给 Flash Vision'}
-                </span>
-              </button>
-            );
-          })}
-        </div>
-      )}
-      {active && <div className="main-model-current-source" role="status">当前主聊天：<strong>{active.group_label || active.label}</strong> · {mainChatSourceLabel(active)}</div>}
-      <p className="help-text">选择其他模型后，主聊天优先使用手动选项，失败只提示，不自动切站或换模型；选回 DS Pro 时恢复下方主大脑策略。切换立即保存，从下一次聊天生效，不改变后台任务模型。</p>
+                onClick={() => group.profiles.length > 1 ? setOpenGroup(id) : void choose(profile.id, group.label)}>
+                <strong>{group.label}</strong>
+                <small>{selected ? mainChatSourceLabel(active) : sources.join(' / ')}</small>
+              </button>;
+            })}
+          </div>
+        </section>
+      ))}
       {opened && state && <MainChatSourceDialog label={opened.label} profiles={opened.profiles}
         activeId={state.active_profile_id} switching={switching} onConfirm={confirmSource} onClose={() => setOpenGroup(null)} />}
     </div>

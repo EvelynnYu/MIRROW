@@ -113,7 +113,6 @@ class MemoryV2Store:
         return connection
 
     def initialise(self) -> None:
-        Path(self.db_path).parent.mkdir(parents=True, exist_ok=True)
         now = _now_iso()
         connection = self._connect()
         try:
@@ -378,6 +377,7 @@ class MemoryV2Store:
         reason_code: str,
         source_revision: str,
         surviving_message_ids: Sequence[str] = (),
+        resolve_surviving_ids: Callable[[Sequence[str]], Sequence[str]] | None = None,
     ) -> dict[str, object]:
         """Invalidate every currently-active event citing mutated messages.
 
@@ -456,7 +456,7 @@ class MemoryV2Store:
             preserved_event_ids: set[str] = set()
             if (
                 affected_rows
-                and surviving_ids
+                and (surviving_ids or resolve_surviving_ids)
                 and reason_code
                 in {
                     "source_message_deleted",
@@ -496,6 +496,11 @@ class MemoryV2Store:
 
                 mutated_set = set(normalized_ids)
                 surviving_set = set(surviving_ids)
+                if resolve_surviving_ids:
+                    candidates = tuple(dict.fromkeys(str(row["message_id"]) for row in source_rows
+                                                     if str(row["message_id"]) not in mutated_set))
+                    if candidates:
+                        surviving_set.update(resolve_surviving_ids(candidates))
 
                 def source_fingerprint(row: sqlite3.Row) -> tuple[object, ...]:
                     return (
@@ -2171,11 +2176,11 @@ class MemoryV2Store:
         finally:
             connection.close()
 
-    def load_continuation_page(self, settlement_id: str, *, explicit_retry=False):
+    def load_continuation_page(self, settlement_id: str, *, explicit_retry=False, returned_reviews=None):
         from .continuation_page_store import load_page
         connection = self._connect()
         try:
-            return load_page(connection, settlement_id, explicit_retry)
+            return load_page(connection, settlement_id, explicit_retry, returned_reviews=returned_reviews)
         finally:
             connection.close()
 
@@ -2241,11 +2246,13 @@ class MemoryV2Store:
         finally:
             connection.close()
 
-    def list_continuation_recovery_dates(self, *, source_namespace, before_active_date, target_active_dates=None):
+    def list_continuation_recovery_dates(self, *, source_namespace, before_active_date, target_active_dates=None,
+                                         include_raw=True, local_only=False):
         from .continuation_page_store import recovery_dates
         connection = self._connect()
         try:
-            return recovery_dates(connection, source_namespace, before_active_date, target_active_dates=target_active_dates)
+            return recovery_dates(connection, source_namespace, before_active_date, target_active_dates=target_active_dates,
+                                  include_raw=include_raw, local_only=local_only)
         finally:
             connection.close()
 

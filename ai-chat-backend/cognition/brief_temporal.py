@@ -1,7 +1,9 @@
 """Time qualifiers in a derived brief; no independent habit or state authority."""
 from datetime import date
+import re
 
 PERIODS = ('longstanding', 'recent', 'unspecified')
+_CHINESE_DATE = re.compile(r'(?<![0-9])([0-9]{4})年([0-9]{1,2})月([0-9]{1,2})日')
 
 
 def validate(point, sources):
@@ -10,6 +12,8 @@ def validate(point, sources):
     if not isinstance(value, dict) or value.get('period') not in PERIODS:
         raise BookError('认知简版时间层无效')
     period = value['period']
+    bodies = [_CHINESE_DATE.sub(lambda m: f'{m[1]}-{m[2].zfill(2)}-{m[3].zfill(2)}', s['body'])
+              for s in sources]
     dates = {}
     for key in ('as_of', 'review_after'):
         raw = value.get(key, '')
@@ -23,7 +27,7 @@ def validate(point, sources):
                 raise BookError('认知简版时间限定无效') from None
             # Book edit times are not observation/behavior dates. Only the
             # current source body can supply a date for a derived claim.
-            if not any(raw in source['body'] for source in sources):
+            if not any(raw in body for body in bodies):
                 raise BookError('认知简版时间缺少书页正文来源')
         dates[key] = raw
     if period == 'recent' and not dates['as_of']:
@@ -32,8 +36,8 @@ def validate(point, sources):
         from .other_facets import split
         from .other_temporal import time_receipt, temporal_blocks
         sections = []
-        for source in sources:
-            overview, facets = split(source['body'])
+        for body in bodies:
+            overview, facets = split(body)
             sections.extend(block for text in [overview, *(text for _, text in facets)]
                             for block in temporal_blocks(text))
         receipts = [receipt for text in sections if (receipt := time_receipt(text))

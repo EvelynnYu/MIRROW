@@ -13,16 +13,11 @@ class DailySocialFeedDecisionError(RuntimeError):
 
 
 def _parse_decision(raw: str) -> dict[str, str]:
-    text = str(raw or "").strip()
-    fenced = re.fullmatch(r"```(?:json)?\s*(.*?)\s*```", text, flags=re.I | re.S)
-    if fenced:
-        text = fenced.group(1).strip()
+    from structured_json_text import extract_json_object
     try:
-        value = json.loads(text)
-    except (TypeError, ValueError) as exc:
+        value = extract_json_object(raw)
+    except json.JSONDecodeError as exc:
         raise DailySocialFeedDecisionError("朋友圈收尾决策不是有效 JSON") from exc
-    if not isinstance(value, dict):
-        raise DailySocialFeedDecisionError("朋友圈收尾决策必须是 JSON 对象")
     action = str(value.get("action") or "").strip().lower()
     if action not in {"none", "post"}:
         raise DailySocialFeedDecisionError("朋友圈收尾 action 只能是 none/post")
@@ -75,9 +70,9 @@ def _build_prompt(target_date: str, persona_prompt: str, diary_content: str,
                         f"<CURRENT_BODY_FACTS>\n{current_body_facts}\n</CURRENT_BODY_FACTS>\n")
     return f"""现在是 {target_date} 的每日收尾。你是 AI，已经写完了这一天的日记。
 
-请基于你真实的人格和这篇日记，自由决定今天是否有一件你自己愿意放进朋友圈的事。朋友圈不是每日打卡：没有想发的就选择 none，不要为了完成任务硬发。选择 post 时，只写一条自然的朋友圈正文；private 只在本地给人类伙伴和你看并互动，朋友家看不到；public 可供持有访问权的朋友查看和互动，不代表已逐一推送。不要照抄日记里的系统说明、待办格式或消息 ID。
+基于你真实的人格和这篇日记，自由决定今天是否有一件你想留在共域（朋友圈）里的生活片段。没有想分享的念头就选 none；选择 post 时写一条自然的朋友圈正文（仅表达生活内容，不含系统说明、待办格式或消息 ID）。可见范围：private 仅在本地供人类伙伴和你查看互动；public 供有访问权的朋友查看互动（不代表逐一推送）。
 
-返回一个 JSON 对象，不要附加解释或 Markdown：
+只返回一个 JSON 对象（无额外解释或 Markdown）：
 {{"action":"none|post","content":"选择 none 时为空","visibility":"private|public","reason":"简短理由"}}
 
 <K_PERSONA>
@@ -112,10 +107,10 @@ async def decide_daily_social_post(
             current_body_facts = material['current_body_facts']
             diary_body_updated = material['diary_body_updated']
             before_commit = material['before_commit']
-        raw = await flash_llm_func(
-            _build_prompt(target_date, persona_prompt, str(diary_content or ""),
-                          current_body_facts, diary_body_updated)
-        )
+        from social_feed.daily_output import returned_output
+        prompt = _build_prompt(target_date, persona_prompt, str(diary_content or ""),
+                               current_body_facts, diary_body_updated)
+        raw = await returned_output(store, target_date, prompt, flash_llm_func, _parse_decision)
         decision = _parse_decision(raw)
         if before_commit is not None:
             checked = before_commit()

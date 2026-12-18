@@ -4,7 +4,9 @@ import type { MainChatModelProfile } from '../hooks/useMainChatModel';
 import './MainChatSourceDialog.css';
 
 export function mainChatSourceLabel(profile: MainChatModelProfile) {
-  return [profile.source_label, profile.billing_label].filter(Boolean).join(' · ') || profile.label;
+  const parts = profile.billing_label?.split(' · ') || [];
+  const variant = parts.find(p => ['high-ci', 'thinking'].includes(p));
+  return [profile.source_label || profile.label, parts[0], variant].filter(Boolean).join(' · ');
 }
 
 interface Props {
@@ -48,22 +50,20 @@ export default function MainChatSourceDialog({ label, profiles, activeId, switch
           <h3 id={titleId}>{label} · 选择线路</h3>
           <button type="button" aria-label="关闭线路选择" disabled={switching} onClick={onClose}>×</button>
         </header>
-        <p>选择供应商与计费方式，确认后从下一次聊天生效。</p>
         <fieldset disabled={switching}>
           <legend>供应商线路</legend>
-          {profiles.map(profile => (
+          {profiles.map(profile => {
+            return (
             <label key={profile.id} className={`main-source-option${candidate === profile.id ? ' selected' : ''}`}>
               <input type="radio" name={radioName} value={profile.id} checked={candidate === profile.id}
                 disabled={!profile.available} onChange={() => setCandidate(profile.id)} />
               <span>
                 <strong>{mainChatSourceLabel(profile)}{profile.id === activeId && <small>当前使用</small>}</strong>
-                <span className="main-source-model">{profile.model}</span>
-                {!profile.available && <span>未配置：{profile.missing_env.join('、')}</span>}
+                {!profile.available && <span>{profile.retired ? '已下架' : '未配置'}</span>}
               </span>
             </label>
-          ))}
+          );})}
         </fieldset>
-        <p className="main-source-note">55 按量和按次均复用已有 55 Key。按次以 API 请求计数，工具续轮也会单独计费；不同线路的思考过程以实际返回为准。</p>
         {error && <p className="main-source-error" role="alert">{error}</p>}
         <footer>
           <button type="button" disabled={switching} onClick={onClose}>取消</button>

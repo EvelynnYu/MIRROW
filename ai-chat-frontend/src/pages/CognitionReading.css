@@ -65,7 +65,7 @@
 .entity-names-editor form { gap: 1rem; }
 .entity-names-editor textarea, .entity-names-editor select { width: 100%; min-width: 0; box-sizing: border-box; font: inherit; padding: .7rem; border-radius: .7rem; }
 .entity-names-editor p, .entity-names-editor small { line-height: 1.65; overflow-wrap: anywhere; }
-.entry-identity { margin: 1rem 0; padding: .8rem; border: 1px solid color-mix(in srgb, currentColor 15%, transparent); border-radius: .8rem; overflow-wrap: anywhere; }
+.entry-identity { margin: 1rem 0; padding: .8rem; border: 1px solid var(--ms-hair-2, rgba(70, 110, 160, 0.22)); border-radius: .8rem; overflow-wrap: anywhere; }
 .entry-identity p { margin: .3rem 0; line-height: 1.6; }
 .cognition-unread-dot { display: inline-block; color: #d47991; font-size: 8px; margin-left: 6px; vertical-align: middle; line-height: 1; }
 .review-card-rail{display:flex;gap:12px;overflow-x:auto;padding:4px 2px 16px;scroll-snap-type:x proximity}
@@ -92,3 +92,157 @@
 .reading-page .review-detail-card button:focus-visible,.reading-page .review-summary-card:focus-visible{outline:2px solid var(--accent);outline-offset:3px}
 .review-lanes{font-size:.8rem;line-height:1.9;color:var(--text-secondary)}
 @media(max-width:700px){.review-detail-card{padding:18px 16px;border-radius:16px}.cognition-review .review-detail-card .review-body{font-size:17px;line-height:1.95}.reading-page .cognition-panel .review-summary-card{flex-basis:210px}.reading-page .review-detail-card .review-actions button{padding:8px 12px;min-height:44px}.review-card-heading h3{font-size:1.2rem}}
+
+/* 琉璃镜日间认知阅读馆（保留 .app.night-mode 原夜色纸感） */
+.app:not(.night-mode) .reading-page.cognition-page {
+  color: var(--ms-ink, #1d2738);
+  background-color: var(--ms-base, #f5f8fc);
+  background-image:
+    radial-gradient(50% 34% at 10% 4%, rgba(127, 225, 238, 0.2), transparent 72%),
+    radial-gradient(46% 32% at 92% 10%, rgba(198, 176, 255, 0.2), transparent 72%),
+    linear-gradient(180deg, #f8fbfe, #eef3fa 70%, #f4f7fc);
+}
+@media (min-width: 1024px) {
+  .app:not(.night-mode)[data-platform="pc"] .reading-page.cognition-page {
+    background-color: var(--ms-base, #f5f8fc);
+    background-image:
+      radial-gradient(50% 34% at 10% 4%, rgba(127, 225, 238, 0.2), transparent 72%),
+      radial-gradient(46% 32% at 92% 10%, rgba(198, 176, 255, 0.2), transparent 72%),
+      linear-gradient(180deg, #f8fbfe, #eef3fa 70%, #f4f7fc);
+  }
+}
+.app:not(.night-mode) .reading-page .reading-header {
+  padding: 14px 20px;
+  border-radius: 18px;
+}
+.app:not(.night-mode) .reading-page .cognition-panel button {
+  border: 1px solid var(--ms-hair-2, rgba(70, 110, 160, 0.22));
+  border-radius: 10px;
+  background: rgba(255, 255, 255, 0.88);
+  color: var(--ms-ink-2, #2e3a4e);
+  box-shadow: var(--ms-bevel, inset 0 1px 0 rgba(255, 255, 255, 0.95));
+}
+.app:not(.night-mode) .reading-page .cognition-panel button:hover:not(:disabled) {
+  border-color: rgba(18, 169, 196, 0.45);
+  color: var(--ms-cyan-deep, #0e8ba3);
+  background: rgba(236, 251, 253, 0.92);
+}
+.app:not(.night-mode) .reading-page .cognition-panel button.btn-primary,
+.app:not(.night-mode) .reading-page .interest-strip button[aria-pressed=true] {
+  border: 0;
+  background: var(--ms-btn-iris, linear-gradient(120deg, #0e9eb8, #4d7fe6 52%, #754ee0));
+  color: #ffffff;
+  box-shadow: 0 8px 20px -10px var(--ms-violet-glow, rgba(125, 88, 224, 0.28));
+}
+.app:not(.night-mode) .reading-page nav[aria-label="认知书籍"] {
+  border-bottom: 1px solid var(--ms-hair, rgba(70, 110, 160, 0.13));
+}
+.app:not(.night-mode) .reading-page nav[aria-label="认知书籍"] button {
+  border: 0;
+  border-bottom: 2px solid transparent;
+  border-radius: 0;
+  background: transparent;
+  box-shadow: none;
+  color: var(--ms-ink-soft, #66768e);
+}
+.app:not(.night-mode) .reading-page nav[aria-label="认知书籍"] button[aria-pressed=true] {
+  border-bottom-color: var(--ms-cyan, #12a9c4);
+  color: var(--ms-cyan-deep, #0e8ba3);
+  background: transparent;
+}
+.app:not(.night-mode) .reading-page .reading-toolbar button {
+  border: 0;
+  background: transparent;
+  box-shadow: none;
+  color: var(--ms-ink-soft, #66768e);
+}
+.app:not(.night-mode) .reading-page .reading-toolbar button[aria-pressed=true] {
+  color: var(--ms-cyan-deep, #0e8ba3);
+  background: rgba(18, 169, 196, 0.1);
+}
+.app:not(.night-mode) .reading-index,
+.app:not(.night-mode) .reading-detail,
+.app:not(.night-mode) .review-detail-card,
+.app:not(.night-mode) .editor-options {
+  border: 1px solid rgba(255, 255, 255, 0.92);
+  border-radius: 18px;
+  background: var(--ms-glass, linear-gradient(160deg, rgba(255, 255, 255, 0.92), rgba(255, 255, 255, 0.66)));
+  box-shadow: var(--ms-bevel, inset 0 1px 0 rgba(255, 255, 255, 0.95)), var(--ms-shadow-sm, 0 6px 18px -10px rgba(60, 90, 140, 0.32));
+}
+.app:not(.night-mode) .reading-page .reading-index .wb-entry-item {
+  border: 1px solid transparent;
+  background: transparent;
+  box-shadow: none;
+}
+.app:not(.night-mode) .reading-page .reading-index .wb-entry-item.active {
+  border-color: rgba(18, 169, 196, 0.36);
+  background: linear-gradient(160deg, rgba(255, 255, 255, 0.98), rgba(235, 250, 253, 0.88));
+  box-shadow: inset 2.5px 0 0 var(--ms-cyan, #12a9c4);
+  color: var(--ms-ink, #1d2738);
+}
+.app:not(.night-mode) .reading-page .reading-search {
+  border: 1px solid var(--ms-hair-2, rgba(70, 110, 160, 0.22));
+  border-radius: 11px;
+  background: rgba(255, 255, 255, 0.92);
+  padding: 2px 6px;
+}
+.app:not(.night-mode) .reading-page .reading-search input,
+.app:not(.night-mode) .reading-page .reading-search button {
+  background: transparent;
+  border: 0;
+  box-shadow: none;
+}
+.app:not(.night-mode) .reading-tags span,
+.app:not(.night-mode) .retrieval-word,
+.app:not(.night-mode) .review-status-pill {
+  background: rgba(236, 248, 252, 0.88);
+  border: 1px solid rgba(18, 169, 196, 0.2);
+  color: var(--ms-cyan-deep, #0e8ba3);
+}
+.app:not(.night-mode) .reading-menu > div {
+  border: 1px solid rgba(255, 255, 255, 0.92);
+  background: rgba(252, 254, 255, 0.98);
+  box-shadow: var(--ms-bevel), var(--ms-shadow-md, 0 14px 36px -16px rgba(60, 90, 140, 0.38));
+}
+.app:not(.night-mode) .reading-page .cognition-panel .review-summary-card {
+  border: 1px solid rgba(255, 255, 255, 0.92);
+  background: var(--ms-glass);
+  box-shadow: var(--ms-bevel), var(--ms-shadow-sm);
+}
+.app:not(.night-mode) .reading-page .cognition-panel .review-summary-card[aria-pressed=true] {
+  border-color: var(--ms-cyan, #12a9c4);
+  box-shadow: inset 0 3px var(--ms-cyan, #12a9c4), var(--ms-shadow-sm);
+}
+.app:not(.night-mode) .cognition-review .review-detail-card .review-actions,
+.app:not(.night-mode) .reading-provenance,
+.app:not(.night-mode) .entry-retrieval {
+  background: transparent;
+  border-top-color: var(--ms-hair, rgba(70, 110, 160, 0.13));
+}
+.app:not(.night-mode) .reading-page .cognition-message {
+  background: var(--ms-glass);
+  border: 1px solid var(--ms-hair);
+  border-radius: 12px;
+}
+.app:not(.night-mode) .cognition-unread-dot {
+  color: var(--ms-violet, #7d58e0);
+}
+@media (max-width: 700px) {
+  .app:not(.night-mode) .reading-page .reading-header {
+    padding: 12px 14px;
+    border-radius: 14px;
+  }
+  .app:not(.night-mode) .reading-page .reading-index {
+    background: transparent;
+    border: 0;
+    box-shadow: none;
+  }
+  .app:not(.night-mode) .reading-page .reading-index .wb-entry-item {
+    background: var(--ms-glass);
+    border: 1px solid rgba(255, 255, 255, 0.92);
+    box-shadow: var(--ms-bevel);
+  }
+  .app:not(.night-mode) .reading-actions {
+    background: rgba(244, 248, 253, 0.94);
+  }
+}

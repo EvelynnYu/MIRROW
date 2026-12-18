@@ -8,13 +8,13 @@ logger = logging.getLogger(__name__)
 def should_skip_startup_backup(*args, **kwargs):
     return True
 
-def create_full_backup(prefix='shutdown'):
+def create_full_backup(prefix='shutdown', *, databases=None):
     if prefix in {'startup', 'shutdown'}:
         logger.info('Legacy lifespan backup retired; scheduled backup owns the lifecycle')
         return None
     repo = Path(__file__).resolve().parents[1]
     result = create_backup(repo, DEFAULT_ROOT, Path.home()/'.claude/projects/c--MIRROW',
-                           kind='prechange', operation=prefix)
+                           kind='prechange', operation=prefix, databases=databases)
     return result['path']
 
 def create_session_backup(prefix='hourly'):

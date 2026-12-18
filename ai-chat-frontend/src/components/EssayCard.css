@@ -1,4 +1,4 @@
-.essay-share-card { border: 1px solid color-mix(in srgb, currentColor 18%, transparent); border-radius: 12px; margin: 10px 0; overflow: hidden; }
+.essay-share-card { border: 1px solid rgba(110, 130, 160, 0.22); border-radius: 14px; margin: 10px 0; overflow: hidden; }
 .essay-share-card summary { cursor: pointer; display: flex; align-items: center; gap: 12px; padding: 14px; list-style: none; }
 .essay-share-card summary>span:nth-child(2) { flex: 1; min-width: 0; }
 .essay-share-card strong { display: block; font-size: 15px; overflow-wrap: anywhere; }
@@ -13,3 +13,12 @@
 .reading-picture { margin: 1em 0; }
 .reading-picture figcaption { font-size: .88em; }
 .reading-picture blockquote { margin: .6em 0; padding-inline-start: .8em; border-inline-start: 2px solid currentColor; }
+
+.app:not(.night-mode) .essay-share-card {
+  border-color: rgba(255, 255, 255, 0.92);
+  background: var(--ms-glass, linear-gradient(160deg, rgba(255, 255, 255, 0.92), rgba(255, 255, 255, 0.66)));
+  box-shadow: var(--ms-bevel, inset 0 1px 0 rgba(255, 255, 255, 0.95)), var(--ms-shadow-sm, 0 6px 18px -10px rgba(60, 90, 140, 0.32));
+}
+.app:not(.night-mode) .reading-picture blockquote {
+  border-inline-start-color: var(--ms-cyan, #12a9c4);
+}

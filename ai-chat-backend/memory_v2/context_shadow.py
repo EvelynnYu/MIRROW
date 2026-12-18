@@ -59,6 +59,7 @@ class ContextShadowObservation:
     truncated: bool = False
     error_type: str = ""
     trace_id: str = ""
+    event_rerank: dict | None = None
 
     def safe_observation(self) -> dict[str, object]:
         return {
@@ -76,6 +77,7 @@ class ContextShadowObservation:
             "truncated": self.truncated,
             "error_type": self.error_type,
             "trace_id": self.trace_id,
+            **({"event_rerank": self.event_rerank} if self.event_rerank else {}),
         }
 
 
@@ -1188,6 +1190,22 @@ def recall_context_from_environment(
                 context_policy=RecallContextPolicy(inline_original_images=True, private_dialogue=True)
                 if chat_images is not None and session_id else None,
             )
+        if (chat_images is not None and session_id and current_message_id and execution and projection
+                and projection.rendered_hit_count > 2):
+            # External I/O stays outside the lock used by source edits and index warmup.
+            from .event_rerank import refine_events
+            started = perf_counter()
+            refined, info = refine_events(execution, projection)
+            if info:
+                with _service_lock:
+                    if (_service_states.get(configured) is not state or
+                            _source_quarantine_message_ids.intersection(projection.rendered_source_message_ids)):
+                        return {"status": "recalled", "injected": False, "rendered_hit_count": 0,
+                                "event_rerank": {**info, "status": "source_changed"}}, ""
+                projection = refined
+                observation = replace(observation, event_rerank=info, rendered_chars=len(projection.text),
+                                      rendered_hit_count=projection.rendered_hit_count,
+                                      duration_ms=observation.duration_ms + (perf_counter() - started) * 1000)
         echo_observation = {}
         if projection is not None:
             count = sum(layer == "affect" for layer in projection.rendered_layers)

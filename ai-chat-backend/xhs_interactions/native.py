@@ -8,7 +8,7 @@ import re
 import xml.etree.ElementTree as ET
 from zoneinfo import ZoneInfo
 
-from xhs_publish.publisher import NativePublisher, nodes, labels, PublicationBlocked
+from xhs_publish.publisher import NativePublisher, nodes, labels, display_text, PublicationBlocked
 from xhs_publish.store import ROOT, account_config, now
 from .service import InteractionBlocked
 from .store import digest
@@ -17,6 +17,99 @@ CONFIG_PATH=ROOT/'events'/'xhs_interactions_config.json'
 UI_CONTRACT='xhs-native-interactions-v1'
 ZONE=ZoneInfo('Asia/Shanghai')
 ACTIONS={'评论了你的笔记':'comment','在评论中@了你':'mention','回复了你的评论':'comment'}
+
+def dm_editor_state(items, *, verified_chat=False):
+    """Classify a native chat composer separately from buttons on message cards."""
+    edits = [n for n in items if n.get('class') == 'android.widget.EditText']
+    if len(edits) != 1 or edits[0].get('package') != 'com.xingin.xhs':
+        return 'unknown'
+    editor = edits[0]
+    left, top, right, bottom = box(editor)
+    if not verified_chat and (top <= 600 or not any(n.get('class') == 'androidx.recyclerview.widget.RecyclerView'
+                             and 0 < box(n)[1] < 500 < box(n)[3] <= top for n in items)):
+        return 'unknown'
+    text = editor.get('text', '')
+    if not text or editor.get('showing-hint') == 'true':
+        return 'empty'
+    if text.strip() in ('发消息…', '发消息...', '发消息') or text == editor.get('hint'):
+        for n in items:
+            if '发送' in (n.get('text'), n.get('content-desc')) and n.get('enabled') != 'false':
+                x1, y1, _, y2 = box(n)
+                if x1 >= right and y1 < bottom and y2 > top:
+                    return 'draft'
+        return 'empty'
+    return 'draft'
+
+
+_CREATION_MARKERS = frozenset({
+    '预览', '下一步', '发笔记', '存草稿', '保存草稿',
+    '放弃编辑', '放弃修改', '继续编辑', '正在发布', '发送中',
+})
+_SEARCH_TABS = frozenset({'全部', '用户', '商品', '图片', '视频', '地点', '综合', '店铺'})
+_COMMENT_PLACEHOLDERS = frozenset({
+    '说点什么...', '说点什么…', '说点什么吧...', '说点什么吧…', '发条评论...', '发条评论…',
+})
+
+
+def is_safe_back_editor(rows) -> bool:
+    """Return True only when every EditText is a safe-to-dismiss search or empty comment bar."""
+    if any(row.get(key) in _CREATION_MARKERS for row in rows for key in ('text', 'content-desc')):
+        return False
+    edits = [row for row in rows if row.get('class') == 'android.widget.EditText']
+    if not edits:
+        return True
+    dm_state = dm_editor_state(rows)
+    if dm_state == 'draft':
+        return False
+    if dm_state == 'empty':
+        return True
+    if len(edits) != 1:
+        return False
+    editor = edits[0]
+    if editor.get('package') not in {'', 'com.xingin.xhs'}:
+        return False
+    ebox = editor.get('box') or box(editor)
+    if not ebox or ebox[2] <= ebox[0] or ebox[3] <= ebox[1]:
+        return False
+    screen_height = max([1920, *[((r.get('box') or box(r))[3]) for r in rows]])
+    all_labels = {
+        row.get(k, '').strip()
+        for row in rows
+        for k in ('text', 'content-desc')
+        if row.get(k, '').strip()
+    }
+    if ebox[1] < screen_height * 0.16 and ebox[3] < screen_height * 0.22:
+        has_search_affordance = (
+            bool(all_labels & _SEARCH_TABS)
+            or any(lbl in {'搜索', '取消', '全部结果'} or '搜索' in lbl or '清除' in lbl for lbl in all_labels)
+        )
+        if has_search_affordance:
+            return True
+    etext = (editor.get('text') or '').strip()
+    ehint = (editor.get('hint') or '').strip()
+    is_empty_comment = (
+        not etext
+        or editor.get('showing-hint') == 'true'
+        or etext == ehint
+        or etext in _COMMENT_PLACEHOLDERS
+        or bool(re.fullmatch(r'回复\s*@.+?[：:]', etext))
+    )
+    if is_empty_comment:
+        send_btns = [r for r in rows if r is not editor and (r.get('text') or '').strip() == '发送']
+        if not send_btns or all(b.get('enabled') == 'false' for b in send_btns):
+            return True
+    return False
+
+
+def _fallback_day_compatible(expected_day: str, candidate_day: str) -> bool:
+    if candidate_day == 'unresolved_date' or not expected_day or expected_day == 'unresolved_date':
+        return True
+    try:
+        from datetime import date
+        return abs((date.fromisoformat(candidate_day) - date.fromisoformat(expected_day)).days) <= 1
+    except ValueError:
+        return False
+
 
 def config():
     try:
@@ -49,9 +142,16 @@ def source_day(label,observed):
     elif m:=re.fullmatch(r'(\d+)(分钟|小时|秒)前',label):
         step={'分钟':timedelta(minutes=1),'小时':timedelta(hours=1),'秒':timedelta(seconds=1)}[m[2]]
         lower,upper=observed-step*(int(m[1])+1),observed-step*int(m[1])
-    elif m:=re.fullmatch(r'(今天|昨天|前天)\s*(\d{1,2}):(\d{2})',label):
+    elif m:=re.fullmatch(r'(今天|昨天|前天)(?:\s*(\d{1,2}):(\d{2}))?',label):
         day=observed.date()-timedelta(days={'今天':0,'昨天':1,'前天':2}[m[1]])
-        lower=upper=datetime.combine(day,day_time(int(m[2]),int(m[3])),ZONE)
+        lower=datetime.combine(day,day_time(int(m[2] or 0),int(m[3] or 0)),ZONE)
+        upper=lower if m[2] else datetime.combine(day,day_time.max,ZONE)
+    elif m:=re.fullmatch(r'(\d+)天前',label):
+        days=int(m[1])
+        if days<=0: return None
+        day=observed.date()-timedelta(days=days)
+        lower=datetime.combine(day,day_time.min,ZONE)
+        upper=datetime.combine(day,day_time.max,ZONE)
     elif m:=re.fullmatch(r'(\d{1,2}):(\d{2})',label):
         lower=upper=datetime.combine(observed.date(),day_time(int(m[1]),int(m[2])),ZONE)
     elif m:=re.fullmatch(r'(\d{2})-(\d{2})(?:\s+(\d{1,2}):(\d{2}))?',label):
@@ -117,6 +217,10 @@ def matches_notification_comment(body, incoming, account_name):
     expected = incoming['notification_text'].strip()
     if actual == expected:
         return True
+    if incoming.get('kind') == 'comment' and account_name:
+        prefix = re.match(rf'^回复\s*@?{re.escape(account_name)}\s*[：:]\s*', actual)
+        if prefix and actual[prefix.end():] == expected:
+            return True
     # The notification renders a single space after the tagged account. Its
     # expanded comment TextView also inserts a space at the end of the tag span.
     # Preserve the rest of the authored text and the exact tagged identity.
@@ -125,22 +229,31 @@ def matches_notification_comment(body, incoming, account_name):
                 and actual == tag + ' ' + expected[len(tag):])
 
 
-def reply_text_matches(actual, expected):
+def reply_text_matches(actual, expected, *, reply_to=''):
     # Observed native comment TextViews append one presentation separator and
     # may insert extra whitespace between rendered spans (for example an
     # entity/topic-looking phrase).  Compare the authored characters with
     # whitespace ignored entirely; non-whitespace characters must still match
     # in order and in full.
-    if actual == expected or actual == expected + ' ':
+    def core_matches(candidate):
+        if candidate == expected or candidate == expected + ' ':
+            return True
+        if candidate.endswith(' '):
+            candidate = candidate[:-1]
+        if not candidate or not expected or candidate[-1].isspace() != expected[-1].isspace():
+            return False
+        # Preserve authored line breaks. Native styled spans may add horizontal
+        # spacing inside a line, but two presentation suffixes are ambiguous.
+        return [line.replace(' ', '') for line in candidate.split('\n')] == [
+            line.replace(' ', '') for line in expected.split('\n')]
+
+    if core_matches(actual):
         return True
-    if actual.endswith(' '):
-        actual = actual[:-1]
-    if not actual or not expected or actual[-1].isspace() != expected[-1].isspace():
-        return False
-    # Preserve authored line breaks. Native styled spans may add horizontal
-    # spacing inside a line, but two presentation suffixes are ambiguous.
-    return [line.replace(' ', '') for line in actual.split('\n')] == [
-        line.replace(' ', '') for line in expected.split('\n')]
+    if reply_to:
+        prefix = re.match(rf'^回复\s*@?{re.escape(reply_to)}\s*[：:][ \t]*', actual)
+        if prefix:
+            return core_matches(actual[prefix.end():])
+    return False
 
 
 def in_reply_thread(root, parent, child):
@@ -157,11 +270,15 @@ def in_reply_thread(root, parent, child):
     if end<=start:return False
     known={r['row']:r for r in comment_rows(root)}
     original=box(parent['row']);body=box(parent['node']);previous=original[3]
+    parent_indented = original[0] > box(container)[0] + 16
     for row in siblings[start+1:end+1]:
         candidate=known.get(row)
         if candidate is None:return False
         bounds=box(row)
-        if (bounds[0]<=original[0] or bounds[2]!=original[2] or bounds[1]<previous
+        if parent_indented:
+            if (bounds[0]<original[0] or bounds[2]!=original[2] or bounds[1]<previous
+                    or box(candidate['node'])[0]<body[0]):return False
+        elif (bounds[0]<=original[0] or bounds[2]!=original[2] or bounds[1]<previous
                 or box(candidate['node'])[0]<=body[0]):return False
         previous=bounds[3]
     return True
@@ -193,7 +310,8 @@ class NativeInbox(NativePublisher):
         battery=await self.device.battery()
         if battery.get('level') is None or (battery['level']<20 and not battery.get('charging')):
             raise InteractionBlocked('battery_unavailable_or_low')
-        await self.device.wake()
+        if not await self.device.wake():
+            raise InteractionBlocked('device_unlock_failed')
         await self.device.launch('com.xingin.xhs',component='.index.v2.IndexActivityV2')
         # The app restores its last screen.  Leave a settle window, then return
         # to the main tabs; a back press without waiting dumps the old screen
@@ -202,15 +320,16 @@ class NativeInbox(NativePublisher):
         await self.observe()
         for _ in range(8):
             edits=[a for a in self.rows if a.get('class')=='android.widget.EditText']
-            if (len(edits)==1 and edits[0].get('text') in ('发消息…','发消息...') and
-                    edits[0]['box'][1]>600 and
-                    any(a.get('class')=='androidx.recyclerview.widget.RecyclerView' and a['box'][1]<500 for a in self.rows)):
+            editor_state = dm_editor_state(self.rows) if edits else 'unknown'
+            if editor_state == 'draft':
+                raise InteractionBlocked('dm_existing_editor_requires_attention')
+            if edits:
+                if not is_safe_back_editor(self.rows):
+                    raise InteractionBlocked('existing_editor_requires_attention')
                 await self.device.back()
                 await asyncio.sleep(.45)
                 await self.observe()
                 continue
-            if edits:
-                raise InteractionBlocked('existing_editor_requires_attention')
             if any(a.get('content-desc')=='我' and a['box'][1] > max(r['box'][3] for r in self.rows)*.8 for a in self.rows):
                 break
             if any(x in labels(self.rows) for x in ('预览','下一步','发笔记','存草稿')):
@@ -285,6 +404,9 @@ class NativeInbox(NativePublisher):
         history_opened = False
         need_anchor = False
         cutoff = datetime.fromisoformat(self.since_override or config()['since'])
+        any_uncertain = False
+        hit_clean_boundary = False
+        parsed = []
         # On the next visit, cross already recorded pages to reach new material.
         for page in range(1, window['pages'] + 7):
             parsed, ambiguous = inbox_rows(self.root, datetime.now(ZONE))
@@ -323,6 +445,9 @@ class NativeInbox(NativePublisher):
             collected.extend(found)
             at_end = any(label in labels(self.rows) for label in
                          ('查看历史消息', '没有更多了', '没有更多消息了', '- 到底了 -'))
+            any_uncertain = any_uncertain or uncertain
+            if not uncertain and (boundary or at_end):
+                hit_clean_boundary = True
             if (not uncertain and len(saved) >= window['expected'] and
                     (not window['lower_bound'] or boundary or at_end)):
                 self.window.finish()
@@ -336,6 +461,9 @@ class NativeInbox(NativePublisher):
                 break
             await self.device.swipe(540,1800,540,650)
             await self.observe()
+        if not any_uncertain and not collected and (hit_clean_boundary or not parsed):
+            if self.window.record_empty_boundary(window):
+                return 'new_notifications', collected
         return 'unread_gap', collected
     async def scan(self,account,*,known_sources=(),scope='new'):
         value=self.since_override or config().get('since')
@@ -390,35 +518,167 @@ class NativeInbox(NativePublisher):
     async def locate(self,item):
         await self.inbox(item['account'],history=True)
         visited = set()
-        while True:
+        history_clicked = False
+        incoming = item.get('incoming') or {}
+        actor_name = str(incoming.get('actor_name') or '').strip()
+        expected_body = str(incoming.get('notification_text') or '').strip()
+        expected_action = str(incoming.get('native_action') or '').strip()
+        expected_day = str(incoming.get('source_day') or '').strip()
+        fallback_refs = set()
+        fallback_ambiguous = False
+        for _ in range(12):
             parsed,ambiguous=inbox_rows(self.root,datetime.now(ZONE))
             found=[x for x in parsed if x['source_ref']==item['source_ref']]
             if item['source_ref'] in ambiguous:raise InteractionBlocked('notification_identity_ambiguous')
             if len(found)==1:
                 await self.tap(as_row(found[0]['_body']))
                 return
+            if actor_name and expected_body:
+                screen_fb = [
+                    x for x in parsed
+                    if x['actor_name'] == actor_name
+                    and x['notification_text'] == expected_body
+                    and (not expected_action or x['native_action'] == expected_action)
+                    and _fallback_day_compatible(expected_day, x['source_day'])
+                ]
+                if len(screen_fb) > 1:
+                    fallback_ambiguous = True
+                elif len(screen_fb) == 1:
+                    fallback_refs.add((screen_fb[0]['source_ref'], screen_fb[0]['native_time_label']))
+            if '查看历史消息' in labels(self.rows) and not history_clicked:
+                await self.click('查看历史消息')
+                history_clicked = True
+                continue
             current = tuple(row['source_ref'] for row in parsed)
             if not current or current in visited or any(label in labels(self.rows) for label in ('- 到底了 -','没有更多了','没有更多消息了')):
                 break
             visited.add(current)
             await self.device.swipe(540,1800,540,650);await self.observe()
+        if not fallback_ambiguous and len(fallback_refs) == 1:
+            target_ref, _ = next(iter(fallback_refs))
+            parsed_now, _ = inbox_rows(self.root, datetime.now(ZONE))
+            on_screen = [x for x in parsed_now if x['source_ref'] == target_ref]
+            if len(on_screen) == 1:
+                await self.tap(as_row(on_screen[0]['_body']))
+                return
+            await self.inbox(item['account'], history=True)
+            visited2 = set()
+            history_clicked2 = False
+            for _ in range(12):
+                parsed2, _ = inbox_rows(self.root, datetime.now(ZONE))
+                on_screen2 = [x for x in parsed2 if x['source_ref'] == target_ref]
+                if len(on_screen2) == 1:
+                    await self.tap(as_row(on_screen2[0]['_body']))
+                    return
+                if '查看历史消息' in labels(self.rows) and not history_clicked2:
+                    await self.click('查看历史消息')
+                    history_clicked2 = True
+                    continue
+                current2 = tuple(row['source_ref'] for row in parsed2)
+                if not current2 or current2 in visited2 or any(label in labels(self.rows) for label in ('- 到底了 -','没有更多了','没有更多消息了')):
+                    break
+                visited2.add(current2)
+                await self.device.swipe(540,1800,540,650);await self.observe()
         raise InteractionBlocked('notification_source_not_visible')
     def note_material(self):
         from .post_navigation import note_material
         return note_material(self.root,self.rows)
+    async def _find_comment_matches(self, match_fn, *, allow_comment_tab=False):
+        """Locate one unique visible comment via bounded expand/scroll steps."""
+        snapshot_comments = comment_rows(self.root)
+        found = match_fn(snapshot_comments)
+        if len(found) > 1:
+            raise InteractionBlocked('original_comment_not_unique')
+        if len(found) == 1:
+            return snapshot_comments, found[0]
+        from .post_navigation import _screen_dims
+        w, h = _screen_dims(self.rows)
+        expand_pattern = re.compile(r'展开\s*(?:\d+\s*条|更多|全部)?\s*回复')
+        end_labels = {'- 到底了 -', '没有更多评论', '没有更多了'}
+        seen_expands = set()
+        seen_screens = set()
+        comment_tab_tapped = False
+        for _ in range(4):
+            if allow_comment_tab and not comment_tab_tapped:
+                tabs = [a for a in self.rows if re.fullmatch(r'评论 \d+', a.get('content-desc', ''))]
+                if len(tabs) == 1:
+                    comment_tab_tapped = True
+                    await self.tap(tabs[0])
+                    snapshot_comments = comment_rows(self.root)
+                    found = match_fn(snapshot_comments)
+                    if len(found) > 1:
+                        raise InteractionBlocked('original_comment_not_unique')
+                    if len(found) == 1:
+                        return snapshot_comments, found[0]
+                    continue
+            parents = {c: p for p in self.root.iter() for c in p}
+            expand_targets = []
+            seen_targets = set()
+            for node in self.root.iter('node'):
+                label = (node.get('text') or node.get('content-desc') or '').strip()
+                if not expand_pattern.fullmatch(label):
+                    continue
+                target = node
+                while target in parents and target.get('clickable') != 'true':
+                    target = parents[target]
+                if target.get('clickable') != 'true':
+                    continue
+                coords = tuple(box(target))
+                if coords[2] <= coords[0] or coords[3] <= coords[1]:
+                    continue
+                key = (label, coords)
+                if key in seen_expands or key in seen_targets:
+                    continue
+                seen_targets.add(key)
+                expand_targets.append((key, target))
+            if len(expand_targets) == 1:
+                key, target = expand_targets[0]
+                seen_expands.add(key)
+                await self.tap(as_row(target))
+            else:
+                screen_sig = (
+                    tuple((r['actor_name'], r['text'], tuple(box(r['row']))) for r in snapshot_comments),
+                    tuple(sorted(set(labels(self.rows)))),
+                )
+                if screen_sig in seen_screens or any(label in labels(self.rows) for label in end_labels):
+                    break
+                seen_screens.add(screen_sig)
+                await self.device.swipe(round(w * 0.5), round(h * 0.78), round(w * 0.5), round(h * 0.30))
+                await self.observe()
+            snapshot_comments = comment_rows(self.root)
+            found = match_fn(snapshot_comments)
+            if len(found) > 1:
+                raise InteractionBlocked('original_comment_not_unique')
+            if len(found) == 1:
+                return snapshot_comments, found[0]
+        raise InteractionBlocked('original_comment_not_visible')
+
     async def open(self,item):
         if item['incoming'].get('kind')=='post':
             from .post_navigation import open_post
             return await open_post(self,item)
         await self.locate(item)
+        frozen = item.get('frozen_comment')
+        def match_comments(rows):
+            return [x for x in rows if x['actor_name']==item['incoming']['actor_name']
+                    and (display_text(x['text']) == display_text(frozen) if frozen is not None else
+                         matches_notification_comment(x['text'], item['incoming'], item['account']['account_name']))]
         snapshot_comments=comment_rows(self.root)
-        found=[x for x in snapshot_comments if x['actor_name']==item['incoming']['actor_name']
-               and matches_notification_comment(x['text'], item['incoming'], item['account']['account_name'])]
-        if len(found)!=1:raise InteractionBlocked('original_comment_not_unique')
-        comment=found[0]['text'];thread=[{'actor_name':r['actor_name'],'text':r['text']} for r in snapshot_comments]
-        author_nodes=[n for n in found[0]['row'].iter('node') if n.get('class')=='android.widget.TextView'
+        found=match_comments(snapshot_comments)
+        for _ in range(2):
+            if found:
+                break
+            await asyncio.sleep(0.5)
+            await self.observe()
+            snapshot_comments=comment_rows(self.root)
+            found=match_comments(snapshot_comments)
+        snapshot_comments, matched = await self._find_comment_matches(match_comments)
+        comment=frozen if frozen is not None else matched['text']
+        from .thread_reader import collect_comment_thread, is_indented_comment
+        matched_is_reply = is_indented_comment(self.root, matched)
+        author_nodes=[n for n in matched['row'].iter('node') if n.get('class')=='android.widget.TextView'
                       and n.get('clickable')=='true' and text(n).strip()==item['incoming']['actor_name']
-                      and box(n)[1]<box(found[0]['node'])[1]]
+                      and box(n)[1]<box(matched['node'])[1]]
         if len(author_nodes)!=1:raise InteractionBlocked('comment_author_control_ambiguous')
         await self.tap(as_row(author_nodes[0]))
         ids=[m[1] for value in labels(self.rows) if (m:=re.fullmatch(r'小红书号[：:]\s*([A-Za-z0-9_-]+)',value))]
@@ -426,13 +686,19 @@ class NativeInbox(NativePublisher):
             raise InteractionBlocked('comment_author_account_unverified')
         actor_account_id=ids[0]
         await self.device.back();await self.observe()
+        if frozen is None:
+            thread, comment_scope = await collect_comment_thread(
+                self, item['incoming']['actor_name'], comment, matched_is_reply=matched_is_reply)
+        else:
+            thread = [{'actor_name': r['actor_name'], 'text': r['text']} for r in snapshot_comments]
+            comment_scope = 'native_visible_comments_only'
         from .post_navigation import seek_note_material
         note=await seek_note_material(self)
         target={**note,'source_ref':item['source_ref'],'source_verified':True,
                 'identity_basis':'visible_note_and_exact_comment','actor_name':item['incoming']['actor_name'],
-                'comment_text':comment,'thread':thread,'comment_scope':'native_visible_comments_only',
+                'comment_text':comment,'thread':thread,'comment_scope':comment_scope,
                 'actor_account_id':actor_account_id,'actor_identity_basis':'native_profile_account_id',
-                'actor_relationship':'human_verified' if config().get('owner_account_id')==actor_account_id else 'external_account'}
+                'actor_relationship':'human_verified' if config().get('human_account_id')==actor_account_id else 'external_account'}
         target['identity']=digest(['xhs-native-comment-v1',item['account']['account_id'],item['source_ref'],
                                    note['note_author'],note['note_title'],actor_account_id,target['actor_name'],comment])
         self.last_target=target
@@ -441,20 +707,22 @@ class NativeInbox(NativePublisher):
     async def capture_images(self, target):
         """Called only by an explicit material read, never reply preparation."""
         from wander_manager.xhs_gallery import collect, position
+        from .post_navigation import _screen_dims
         frames=[]
+        w, h = _screen_dims(self.rows)
         # Returning from a comment can leave the image partly scrolled away.
         # A fixed downward scroll brings the original gallery back into view.
         for _ in range(3):
             galleries=[n for n in self.root.iter('node') if re.search(
                 r'图片,第\d+张,共\d+张', n.get('content-desc',''))]
-            if len(galleries)==1 and box(galleries[0])[1]>=250:break
-            await self.device.swipe(540,700,540,1800);await self.observe()
+            if len(galleries)==1 and box(galleries[0])[1]>=round(h*0.11):break
+            await self.device.swipe(round(w*.5),round(h*0.305),round(w*.5),round(h*0.786));await self.observe()
         pos=position(self.root)
         if not pos or pos[1]!=target.get('image_count'):
             return {'status':'gallery_unavailable','frames':[], 'capture_complete':False}
         # XHS can remember the last viewed page when reopening the same note.
         for _ in range(min(pos[0]-1,12)):
-            if not await self.device.swipe(180,900,900,900):break
+            if not await self.device.swipe(round(w*0.166),round(h*0.393),round(w*0.833),round(h*0.393)):break
             await asyncio.sleep(.35);await self.observe()
             previous=position(self.root)
             if previous!=(pos[0]-1,pos[1]):break
@@ -465,16 +733,17 @@ class NativeInbox(NativePublisher):
             return self.root
 
         async def advance():
-            if not await self.device.swipe(900,900,180,900):
+            if not await self.device.swipe(round(w*0.833),round(h*0.393),round(w*0.166),round(h*0.393)):
                 raise InteractionBlocked('gallery_swipe_failed')
             await asyncio.sleep(.35)
 
         async def capture(root,label):
             current=position(root)
             if not current:return
+            cur_w, cur_h = _screen_dims(self.rows)
             # Header author stays visible even when a tall image hides the title.
             names=[a.get('text') for a in self.rows if a.get('class')=='android.widget.TextView'
-                   and 100<=a['box'][1]<250 and 200<=a['box'][0]<650 and a.get('text')]
+                   and cur_h*0.04<=a['box'][1]<cur_h*0.12 and cur_w*0.18<=a['box'][0]<cur_w*0.62 and a.get('text')]
             if names!=[target['note_author']]:
                 raise InteractionBlocked('gallery_author_changed')
             visible_note=self.note_material()
@@ -491,8 +760,10 @@ class NativeInbox(NativePublisher):
             from PIL import Image
             try:
                 source=Image.open(BytesIO(pixels))
-                crop=(max(0,bounds[0]),max(250,bounds[1]),
-                      min(source.width,bounds[2]),min(source.height-130,bounds[3]))
+                top_bar = 250 if source.height <= 2300 else round(source.height * 0.11)
+                bot_bar = 130 if source.height <= 2300 else round(source.height * 0.057)
+                crop=(max(0,bounds[0]),max(top_bar,bounds[1]),
+                      min(source.width,bounds[2]),min(source.height-bot_bar,bounds[3]))
                 if crop[2]<=crop[0] or crop[3]<=crop[1]:raise ValueError()
                 buffer=BytesIO();source.crop(crop).save(buffer,format='PNG')
                 pixels=buffer.getvalue()
@@ -508,48 +779,75 @@ class NativeInbox(NativePublisher):
 
     async def target_comment(self,item):
         target=await self.open({'account':item['account'],'source_ref':item['target']['source_ref'],
+                               'frozen_comment':item['target']['comment_text'],
                                'incoming':{'actor_name':item['target']['actor_name'],
                                            'notification_text':item['target']['comment_text']}})
         from .service import same_target
         if not same_target(target,item['target']):raise InteractionBlocked('reply_target_changed')
-        for _ in range(4):
-            matches=[r for r in comment_rows(self.root) if r['actor_name']==target['actor_name']
-                     and r['text']==target['comment_text']]
-            if len(matches)==1:return target,matches[0]
-            if len(matches)>1:raise InteractionBlocked('original_comment_not_unique')
-            buttons=[a for a in self.rows if re.fullmatch(r'评论 \d+',a.get('content-desc',''))]
-            if len(buttons)==1:await self.tap(buttons[0])
-            else:await self.device.swipe(540,1800,540,650);await self.observe()
-        raise InteractionBlocked('original_comment_not_visible')
+        def match_target(rows):
+            return [r for r in rows if r['actor_name']==target['actor_name']
+                    and display_text(r['text'])==display_text(target['comment_text'])]
+        _, matched = await self._find_comment_matches(match_target, allow_comment_tab=True)
+        return target, matched
     async def prepare_reply(self,item):
         if item['target'].get('target_kind')=='post':
             from .post_navigation import prepare_post
             return await prepare_post(self,item)
         target,comment=await self.target_comment(item)
-        if any(r['actor_name']==item['account']['account_name'] and reply_text_matches(r['text'],item['text'])
+        if any(r['actor_name']==item['account']['account_name']
+               and reply_text_matches(r['text'],item['text'],reply_to=item['target']['actor_name'])
                for r in comment_rows(self.root)):
             raise InteractionBlocked('matching_reply_already_visible')
         await self.tap(as_row(comment['node']))
-        edits=[a for a in self.rows if a.get('class')=='android.widget.EditText']
-        expected='回复 @'+target['actor_name']+'：'
-        if len(edits)!=1 or edits[0].get('text')!=expected:raise InteractionBlocked('reply_recipient_unverified')
-        await self.enter(edits[0],item['text'])
-        if len([a for a in self.rows if a.get('text')=='发送' and a.get('clickable')=='true'])!=1:
-            raise InteractionBlocked('reply_submit_control_ambiguous')
-        return {'target':target,'account':item['account'],'text_verified':True,
+        from .post_navigation import comment_controls
+        editor = None
+        for attempt in range(4):
+            try:
+                editor, _ = comment_controls(self.rows, ready=False, allow_hidden_send=True)
+                break
+            except InteractionBlocked as exc:
+                if str(exc) != 'post_comment_editor_unavailable' or attempt == 3:
+                    raise
+                await asyncio.sleep(0.35)
+                await self.observe()
+        recipient = re.fullmatch(r'回复\s*@(.+?)\s*[：:]\s*', editor.get('text','') or editor.get('hint',''))
+        if not recipient or recipient[1].strip() != target['actor_name']:
+            raise InteractionBlocked('reply_recipient_unverified')
+        for attempt in range(3):
+            if await self.device.compose_message(editor['box'],item['text']):
+                break
+            if attempt == 2:
+                raise InteractionBlocked('reply_input_unconfirmed')
+            await asyncio.sleep(.45)
+            await self.observe()
+            editor, _ = comment_controls(self.rows, ready=False, allow_hidden_send=True)
+            recipient = re.fullmatch(r'回复\s*@(.+?)\s*[：:]\s*', editor.get('text','') or editor.get('hint',''))
+            if not recipient or recipient[1].strip() != target['actor_name']:
+                raise InteractionBlocked('reply_recipient_unverified')
+        await self.observe()
+        for attempt in range(3):
+            try:
+                comment_controls(self.rows, ready=True)
+                break
+            except InteractionBlocked as exc:
+                if str(exc) != 'post_comment_send_not_ready' or attempt == 2:
+                    raise
+                await asyncio.sleep(0.35)
+                await self.observe()
+        return {'target':target,'account':item['account'],'send_ready':True,
                 'text_sha256':hashlib.sha256(item['text'].encode()).hexdigest(),'existing_reply':False}
     async def leave_reply_preview(self,item):
-        edits=[a for a in self.rows if a.get('class')=='android.widget.EditText']
-        if len(edits)!=1 or edits[0].get('text')!=item['text']:raise InteractionBlocked('reply_preview_identity_changed')
-        if not await self.device.clear_text(edits[0]['box']):raise InteractionBlocked('reply_preview_clear_failed')
+        from .post_navigation import comment_controls
+        editor, _ = comment_controls(self.rows, ready=True)
+        if not await self.device.clear_text(editor['box']):raise InteractionBlocked('reply_preview_clear_failed')
         for _ in range(3):
             await self.device.back();await self.observe()
             if not any(a.get('class')=='android.widget.EditText' for a in self.rows):return
         raise InteractionBlocked('reply_preview_cleanup_incomplete')
     async def submit_reply(self,item):
-        edits=[a for a in self.rows if a.get('class')=='android.widget.EditText']
-        if len(edits)!=1 or edits[0].get('text')!=item['text']:raise InteractionBlocked('reply_submit_text_changed')
-        await self.click('发送')
+        from .post_navigation import comment_controls
+        _, send = comment_controls(self.rows, ready=True)
+        await self.tap(send)
     async def verify_reply(self,item):
         if item['target'].get('target_kind')=='post':
             from .post_navigation import verify_post
@@ -557,14 +855,98 @@ class NativeInbox(NativePublisher):
         await self.observe()
         if any(a.get('class')=='android.widget.EditText' for a in self.rows):return None
         _,parent=await self.target_comment(item)
-        rows=comment_rows(self.root)
-        matches=[r for r in rows if r['actor_name']==item['account']['account_name']
-                 and reply_text_matches(r['text'],item['text'])]
-        if len(matches)!=1:return None
-        if not in_reply_thread(self.root,parent,matches[0]):return None
-        author_nodes=[n for n in matches[0]['row'].iter('node') if n.get('class')=='android.widget.TextView'
-                      and n.get('clickable')=='true' and text(n).strip()==item['account']['account_name']
-                      and box(n)[1]<box(matches[0]['node'])[1]]
+        from .post_navigation import _screen_dims
+        from .thread_reader import _floor_expand_targets, _ordered_screen_rows, is_indented_comment
+        parent_box = tuple(box(parent['row']))
+        parent_node_box = tuple(box(parent['node']))
+        parent_indented = is_indented_comment(self.root, parent)
+        target_actor = item['target']['actor_name']
+        target_text = display_text(item['target']['comment_text'])
+        account_name = item['account']['account_name']
+        seen_expands = set()
+        seen_screens = set()
+        matched_row = None
+        for _ in range(8):
+            rows = comment_rows(self.root)
+            ord_rows = _ordered_screen_rows(self.root)
+            fresh_parents = [
+                r for r in rows
+                if r['actor_name'] == target_actor and display_text(r['text']) == target_text
+            ]
+            if len(fresh_parents) > 1:
+                return None
+            if len(fresh_parents) == 1:
+                cur_parent = fresh_parents[0]
+                min_y = box(cur_parent['row'])[1]
+                next_root_y = min(
+                    (r['bounds'][1] for r in ord_rows if not r['is_reply'] and r['bounds'][1] > min_y),
+                    default=None,
+                )
+                matches = [
+                    r for r in rows
+                    if r['actor_name'] == account_name
+                    and reply_text_matches(r['text'], item['text'], reply_to=target_actor)
+                    and in_reply_thread(self.root, cur_parent, r)
+                ]
+            else:
+                if ord_rows and not ord_rows[0]['is_reply']:
+                    return None
+                next_root_y = None
+                leading_indented = []
+                for r in ord_rows:
+                    if not r['is_reply']:
+                        next_root_y = r['bounds'][1]
+                        break
+                    leading_indented.append(r['raw'])
+                min_y = 0
+                matches = []
+                for cand in leading_indented:
+                    if cand['actor_name'] != account_name:
+                        continue
+                    if not reply_text_matches(cand['text'], item['text'], reply_to=target_actor):
+                        continue
+                    cbox = tuple(box(cand['row']))
+                    cnbox = tuple(box(cand['node']))
+                    if cbox[2] != parent_box[2]:
+                        continue
+                    if parent_indented:
+                        if cbox[0] < parent_box[0] or cnbox[0] < parent_node_box[0]:
+                            continue
+                    elif cbox[0] <= parent_box[0] or cnbox[0] <= parent_node_box[0]:
+                        continue
+                    matches.append(cand)
+            if len(matches) == 1:
+                matched_row = matches[0]
+                break
+            if len(matches) > 1:
+                return None
+            expand_targets = _floor_expand_targets(
+                self.root, min_y=min_y, max_y=next_root_y, seen_expands=seen_expands
+            )
+            if expand_targets:
+                seen_expands.add(expand_targets[0][0])
+                await self.tap(as_row(expand_targets[0][1]))
+                continue
+            if next_root_y is not None or any(
+                label in labels(self.rows) for label in ('- 到底了 -', '没有更多评论', '没有更多了')
+            ):
+                return None
+            screen_sig = (
+                tuple((r['actor_name'], r['text'], r['bounds']) for r in ord_rows),
+                tuple(sorted(set(labels(self.rows)))),
+            )
+            if screen_sig in seen_screens:
+                return None
+            seen_screens.add(screen_sig)
+            w, h = _screen_dims(self.rows)
+            if not await self.device.swipe(round(w * 0.5), round(h * 0.72), round(w * 0.5), round(h * 0.42)):
+                return None
+            await self.observe()
+        if matched_row is None:
+            return None
+        author_nodes=[n for n in matched_row['row'].iter('node') if n.get('class')=='android.widget.TextView'
+                      and n.get('clickable')=='true' and text(n).strip()==account_name
+                      and box(n)[1]<box(matched_row['node'])[1]]
         if len(author_nodes)!=1:return None
         await self.tap(as_row(author_nodes[0]))
         expected_id='小红书号：'+item['account']['account_id']

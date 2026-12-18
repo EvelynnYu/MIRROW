@@ -7,6 +7,17 @@ from android_device_gateway.gateway import AdbDeviceGateway, _as_text
 HELPER = 'com.mirrow.xhstexthelper/com.mirrow.xhstexthelper.TextInstrumentation'
 
 class PublishDevice(AdbDeviceGateway):
+    async def _invoke(self, argv):
+        result = await super()._invoke(argv)
+        if (tuple(argv[1:2]) == ('-s',) and tuple(argv[3:6]) == ('shell', 'am', 'start')
+                and argv[-1].split('/')[0] == 'com.xingin.xhs' and result and result.returncode == 0):
+            from wander_manager.xiaohongshu_adb import AdbXiaohongshuSource
+            from xhs_actions.visit import opened
+            source = AdbXiaohongshuSource(lease_manager=self.lease_manager,
+                command_runner=None if self._runner is self._default_runner else self._runner)
+            opened(source, argv[2])
+        return result
+
     @classmethod
     def _allowed_argv(cls, argv):
         p = tuple(argv)
@@ -21,7 +32,7 @@ class PublishDevice(AdbDeviceGateway):
             and a[20]==HELPER):
             return True
         # Exact helper protocol, with no arbitrary runner/package arguments.
-        if (len(a)==24 and a[:7]==('shell','am','instrument','-w','-r','-e','op') and a[7] in {'set','set_empty','search_favorites'}
+        if (len(a)==24 and a[:7]==('shell','am','instrument','-w','-r','-e','op') and a[7] in {'set','set_empty','search_favorites','compose_message','fill_note_field'}
             and all(a[i:i+2]==('-e',k) and re.fullmatch(r'\d{1,5}',a[i+2])
                     for i,k in ((8,'left'),(11,'top'),(14,'right'),(17,'bottom')))
             and a[20:22]==('-e','text_b64') and re.fullmatch(r'[A-Za-z0-9+/]*={0,2}',a[22])
@@ -41,6 +52,12 @@ class PublishDevice(AdbDeviceGateway):
 
     async def set_text(self, bounds, text, *, require_empty=False):
         return await self._editor_action(bounds, text, 'set_empty' if require_empty else 'set')
+
+    async def compose_message(self, bounds, text):
+        return await self._editor_action(bounds, text, 'compose_message')
+
+    async def fill_note_field(self, bounds, text):
+        return await self._editor_action(bounds, text, 'fill_note_field')
 
     async def search_favorites(self, bounds, query):
         if not isinstance(query, str) or not query.strip() or len(query)>200:

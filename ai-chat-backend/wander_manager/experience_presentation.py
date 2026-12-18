@@ -66,7 +66,7 @@ def compact_checkup(value, *, retained_impression=''):
 
 
 def frozen_text(value):
-    """AI-facing transport only. The frozen receipt and day-end stay unchanged."""
+    """K-facing transport only. The frozen receipt and day-end stay unchanged."""
     from memory_v2.experience_contract import project, impression_text
     shell = dict(value, materials=[], retained_impression='', settlement_reflection='')
     shell.pop('purpose_outcome', None)
@@ -80,10 +80,10 @@ def frozen_text(value):
         else:
             parts.append(project(dict(shell, materials=[item], phone_task=None)) or '')
     if retained:
-        parts.append('AI 当时留下的感受（原话）：' + retained)
+        parts.append('K 当时留下的感受（原话）：' + retained)
     settlement = value.get('settlement_reflection')
     if settlement and settlement != retained:
-        parts.append('AI 当时的回顾（原话）：' + _text(settlement))
+        parts.append('K 当时的回顾（原话）：' + _text(settlement))
     from .activity_purpose import outcome_text
     parts.append(outcome_text(value.get('purpose_outcome')))
     return '\n'.join(part for part in parts if part)
@@ -98,10 +98,14 @@ def runtime_text(value):
     if overview.get('stop_reason'):
         parts.append(_text(overview['stop_reason']))
     parts.extend(_text(item) for item in overview.get('memory_lookup_attempts') or [])
+    parts.extend(_text(item) for item in overview.get('immediate_retries') or [])
     status = overview.get('execution_status_counts') or {}
-    if status:
+    reading = overview.get('xhs_reading') or {}
+    if reading:
+        parts.extend(_text(post) for post in reading['posts'])
+    if status and not reading:
         parts.append('当时执行：' + '、'.join(f'{state_text(k)} {v} 次' for k,v in status.items()) + '。')
-    if overview.get('completion_signals'):
+    if overview.get('completion_signals') and not reading:
         parts.append('完成回执：' + '、'.join(f'{k} {v}次' for k,v in overview['completion_signals'].items()) + '。')
     for row in overview.get('music_materials') or []:
         receipt = row.get('music_execution') or {}
@@ -155,8 +159,8 @@ def runtime_text(value):
     # Preserve future/unknown objective fields rather than silently losing
     # new domain facts when a producer adds a field to the overview.
     extra = {k:v for k,v in overview.items() if k not in {
-        'activity_id','run_id','state','execution_status_counts','completion_signals','stop_reason','memory_lookup_attempts',
-        'music_materials','checkup_observations','game_progress','phone_task'}}
+        'activity_id','run_id','state','execution_status_counts','completion_signals','stop_reason','memory_lookup_attempts','immediate_retries',
+        'music_materials','checkup_observations','game_progress','phone_task','xhs_reading'}}
     if extra:
         parts.append('其他执行事实：' + json.dumps(extra, ensure_ascii=False, separators=(',', ':')))
     return '\n'.join(parts) or ('当时活动状态：' + _text(activity.get('state') or overview.get('state') or '未知'))

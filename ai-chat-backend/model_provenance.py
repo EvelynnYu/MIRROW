@@ -12,13 +12,18 @@ PROVENANCE_GUIDE = (
 def normalize_model_label(model, display_name=''):
     """Extract a model name/version from a relay alias, without station/pricing."""
     value = str(model or '').strip()
+    model_id = re.sub(r'^(?:[正逆]?\[[^\]]+\]|「[^」]+」)\s*', '', value)
     match = re.search(
-        r'(?:deepseek|gemini|qwen|claude|gpt|o[134](?=[-\s]|$)|glm|kimi|llama|mistral|minimax|grok)'
+        r'(?:deepseek|gemini|qwen|claude|gpt|(?<![a-z0-9])o[134](?=[-\s]|$)|glm|kimi|llama|mistral|minimax|grok)'
         r'(?:[- ]?(?:sonnet|opus|haiku))?'
         r'(?:[- ]?v?\d+(?:[.\-]\d+)*)?'
-        r'(?:[- ]?(?:flash|pro|lite|high|low|mini|nano|chat|reasoner|instruct|thinking|turbo|preview|exp|vision))*', value, re.I)
+        r'(?:[- ]?(?:argon|hydrogen|neon|carbon|oxygen|helium|flash|pro|lite|high(?:-ci)?|low|mini|nano|sol|chat|reasoner|instruct|thinking|turbo|preview|exp|vision))*', model_id, re.I)
     if match:
-        return match.group(0).strip()[:120]
+        name = match.group(0).strip()
+        codename = re.fullmatch(r'gemini(?:[- ]4)?[- ](argon|carbon|hydrogen|neon|oxygen|helium)(?:[- ](?:high(?:-ci)?|low|thinking))*', name, re.I)
+        if codename:
+            return 'Gemini ' + codename[1].title()
+        return re.sub(r'(?:[- ](?:high(?:-ci)?|low|thinking))+$', '', name, flags=re.I)[:120]
     # A deployment may use its own neutral model ID; never expose URLs or secrets.
     if re.fullmatch(r'[A-Za-z][A-Za-z0-9._-]{0,119}', value) and not value.lower().startswith(('sk-', 'key-', 'token-')) and not re.search(r'official|relay|provider|station|倍率', value, re.I):
         return value

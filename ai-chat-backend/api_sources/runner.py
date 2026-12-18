@@ -10,6 +10,7 @@ import uuid
 import httpx
 
 from . import audit
+from .message_sources import public_receipt
 from .adapters import build_request, extract_response
 from .catalog import group_for
 from .config import ConfigError, resolve_chain
@@ -31,7 +32,7 @@ def envelope_error(route: str, value: dict) -> str | None:
         action = str(value.get("action") or "").strip().lower()
         if action not in {"schedule", "cancel", "decline", "keep"}:
             return "invalid_power_schedule_envelope"
-        if action == "schedule" and not (isinstance(value.get("sleep_at"), str) and value["sleep_at"].strip()):
+        if action == "schedule" and not str(value.get("sleep_at") or "").strip():
             return "invalid_power_schedule_envelope"
     elif route == "wander_settlement":
         if not isinstance(value.get("summary"), str) or not value["summary"].strip():
@@ -58,9 +59,6 @@ def envelope_error(route: str, value: dict) -> str | None:
     elif route == "wander_game_move":
         if not isinstance(value.get("reason"), str) or not value["reason"].strip():
             return "invalid_move_reason"
-    elif route == "habit_radar_shadow":
-        if not isinstance(value.get("signals"), list) or len(value["signals"]) > 80:
-            return "invalid_signals_envelope"
     elif route == "behavior_tool_compiler":
         if "tool_calls" not in value:
             return "invalid_tool_calls"
@@ -79,10 +77,12 @@ async def run_structured_once(messages: list, *, temperature: float, max_tokens:
                          enable_thinking: bool | None, request_timeout=None, result_validator=None,
                          sources: list | None = None, timeout_seconds: int | None = None,
                          audit_path=None, json_mode: bool = True, task_id: str | None = None,
-                         response_format: dict | None = None, request_projector=None, inspect_provider=False,
-                         stop_on_output_error=False, image_batch=None):
+                         response_format: dict | None = None, request_projector=None, inspect_provider=False, image_batch=None,
+                         stop_on_output_error=False, retry_on_refusal: bool = False):
     from wander_manager.flash_structured import FlashJsonResult, parse_json_object
     from llm_client import http_client, llm_semaphore, LLM_LIMITS
+    from .internal_policy import INTERNAL_NODES
+    retry_on_refusal = retry_on_refusal or route in INTERNAL_NODES
 
     task_id = task_id or uuid.uuid4().hex
     started = time.perf_counter()
@@ -132,7 +132,7 @@ async def run_structured_once(messages: list, *, temperature: float, max_tokens:
                 status, error, http_status, trace, usage = "configuration_error", "api_key_not_configured", 0, "", {}
                 error_code = ''
                 try:
-                    if not source["api_key"]:
+                    if not source["api_key"] and station["protocol"] != "google-vertex":
                         result.status, result.error = status, error
                         # Missing/disabled credentials are visible in settings;
                         # no request was made, so no API call is counted.
@@ -152,7 +152,9 @@ async def run_structured_once(messages: list, *, temperature: float, max_tokens:
                         wire_messages,projection=wire_messages
                     url, payload, headers = build_request(source, wire_messages, temperature=temperature, max_tokens=max_tokens,
                                                           json_mode=json_mode, enable_thinking=enable_thinking, response_format=response_format)
-                    if projection and str(projection.get('variant', '')).startswith('channel_'):
+                    if False:
+                        pass
+                    elif projection and str(projection.get('variant', '')).startswith('channel_'):
                         from context_builder.channel_projection import prepare_wire
                         from .observability import wire_messages as actual_wire
                         proven, projection = prepare_wire(call_messages, {
@@ -160,26 +162,36 @@ async def run_structured_once(messages: list, *, temperature: float, max_tokens:
                             'system_role': model['system_role'], 'json_mode': json_mode})
                         if proven != actual_wire(payload, []):
                             raise ValueError('channel_wire_projection_mismatch')
+                    # Pixel data belongs only to the request sent to this source.
+                    # The audit, debugging projection and returned request_messages stay text-only.
                     from .image_batch import attach
-                    dispatch_payload = attach(payload, station["protocol"], image_batch) if image_batch else payload
+                    dispatch_payload = attach(payload, station['protocol'], image_batch) if image_batch else payload
                     headers["X-Trace-Id"] = uuid.uuid4().hex
                     handle = await asyncio.to_thread(audit.begin, task_id, "test" if route == "connection_test" else group_for(route), route, metadata, source["ordinal"], **({"path": audit_path} if audit_path else {}))
                     if inspect_provider:
                         from . import observability
                         inspection_handle=observability.begin(payload,call_messages,model=model["model"],route=route,request_id=handle["id"],projection=projection)
                     request_dispatched = True
-                    response = await client.post(url, json=dispatch_payload, headers=headers, timeout=timeout, follow_redirects=False)
+                    from .source_transport import post
+                    response = await post(client, source, url, dispatch_payload, headers, timeout)
                     http_status = response.status_code
                     trace = response.headers.get("x-siliconcloud-trace-id") or response.headers.get("x-request-id") or headers["X-Trace-Id"]
                     if response.status_code >= 400:
                         try:
-                            body_error = response.json().get("error") or {}
+                            error_body = response.json()
+                            usage = error_body.get("usage") if isinstance(error_body.get("usage"), dict) else {}
+                            result.usage = usage
+                            body_error = error_body.get("error") or {}
                             error_code = body_error.get("code") if isinstance(body_error, dict) else ""
                         except Exception:
                             error_code = ""
                         if error_code in {"content_filter", "content_policy_violation", "safety_violation"}:
-                            status, error = "refusal", "provider_refusal"
+                            status, error = "refusal", "provider_" + error_code
                             result.status, result.error = status, error
+                            # Opt-in nodes (scene compilation) may continue to the
+                            # next configured source instead of ending here.
+                            if retry_on_refusal:
+                                continue
                             return result
                     response.raise_for_status()
                     extracted = extract_response(response.json(), station["protocol"])
@@ -188,8 +200,8 @@ async def run_structured_once(messages: list, *, temperature: float, max_tokens:
                     result.raw_content = extracted.get("content") or ""
                     result.reasoning = extracted.get("reasoning") or ""
                     result.finish_reason = extracted.get("finish_reason") or ""
-                    result.model_source = {"station_id": station["id"], "station_name": station["name"], "source_id": model["id"],
-                                           "model": model["model"], "model_label": model["label"], "ordinal": source["ordinal"]}
+                    result.model_source = public_receipt({"station_id": station["id"], "station_name": station["name"], "source_id": model["id"],
+                                                          "model": model["model"], "model_label": model["label"], "ordinal": source["ordinal"]})
                     if extracted.get("refusal"):
                         status, error = "refusal", "model_refusal"
                     elif not result.raw_content.strip():
@@ -198,6 +210,14 @@ async def run_structured_once(messages: list, *, temperature: float, max_tokens:
                         status, error = "validation_error", "output_incomplete"
                     else:
                         result.parsed = parse_json_object(result.raw_content) if json_mode else None
+                        if route == 'wander_settlement' and isinstance(result.parsed, dict):
+                            # Some providers wrap the account while keeping timing and share at the top level.
+                            outer = result.parsed
+                            account = outer.get('closeout')
+                            if isinstance(account, dict) and 'summary' not in outer and all(
+                                key not in outer or outer[key] == val for key, val in account.items()
+                            ):
+                                result.parsed = {**account, **{k: v for k, v in outer.items() if k != 'closeout'}}
                         if json_mode and result.parsed is None:
                             status, error = "json_parse_error", "content_is_not_json_object"
                         else:
@@ -214,9 +234,10 @@ async def run_structured_once(messages: list, *, temperature: float, max_tokens:
                             if error:
                                 status = "validation_error"
                     result.status, result.error = status, error
-                    if status in {"ok", "refusal"}:
+                    if status == "ok" or (status == "refusal" and not retry_on_refusal):
                         return result
-                    if stop_on_output_error and status in {'json_parse_error', 'validation_error', 'empty_content'}:
+                    if (stop_on_output_error and status in {'json_parse_error', 'validation_error', 'empty_content'}
+):
                         return result
                 except asyncio.CancelledError:
                     status, error = ("timeout", "chain_timeout") if overall_timeout.expired() else ("cancelled", "request_cancelled")
@@ -226,6 +247,13 @@ async def run_structured_once(messages: list, *, temperature: float, max_tokens:
                 except httpx.HTTPStatusError as exc:
                     code = exc.response.status_code
                     status, error = "http_error", "model_not_found" if error_code in {'model_not_found', 'invalid_model', 'model_not_available'} else "rate_limited" if code == 429 else "authentication_failed" if code in {401, 403} else "request_format_error" if code in {400, 422} else "model_not_found" if code == 404 else "upstream_http_error"
+                    if image_batch and code in {400, 415, 422} and error_code in (
+                            'image_input_not_supported', 'unsupported_image_input'):
+                        error = 'image_input_not_supported'
+                    if code in {400, 413, 422} and error_code in {
+                            'context_length_exceeded', 'max_tokens_exceeded',
+                            'input_too_long', 'request_too_large'}:
+                        error = error_code
                 except httpx.RequestError:
                     status, error = "connection_error", "connection_failed"
                 except ValueError as exc:
@@ -233,6 +261,7 @@ async def run_structured_once(messages: list, *, temperature: float, max_tokens:
                 except Exception:
                     status, error = "error", "unexpected_response"
                 finally:
+                    from .source_transport import billing_provider
                     from .availability import record_outcome
                     record_outcome(source, status, http_status=404 if error == 'model_not_found' else http_status)
                     result.status, result.error, result.http_status = status, error, http_status
@@ -246,13 +275,13 @@ async def run_structured_once(messages: list, *, temperature: float, max_tokens:
                         observability.finish(inspection_handle,status)
                         if status == "ok" and handle and payload:
                             observability.usage(payload,messages,usage,model=model["model"],route=route,
-                                billing_provider="siliconflow" if station["id"] == "siliconflow" else "deepseek" if station["id"] in {"deepseek_direct","deepseek_expression"} else "unknown",
+                                billing_provider=billing_provider(station),
                                 duration_ms=result.duration_ms,request_id=handle["id"],started_at=provider_started_at,projection=projection)
                     if usage:
                         try:
                             from token_tracker import log_token_usage
                             await log_token_usage("flash_structured:" + route, model["model"], usage,
-                                                  provider="siliconflow" if station["id"] == "siliconflow" else "deepseek" if station["id"] in {"deepseek_direct", "deepseek_expression", "deepseek_main"} else "unknown")
+                                                  provider=billing_provider(station))
                         except Exception:
                             pass
     except TimeoutError:

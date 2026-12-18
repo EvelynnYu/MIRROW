@@ -11,6 +11,8 @@ from pydantic import BaseModel
 
 logger = logging.getLogger(__name__)
 router = APIRouter(prefix="/api/wander", tags=["wander"])
+from .essay_router import router as essay_router
+router.include_router(essay_router)
 
 
 # ═══════════════════════════════════════════════════════════

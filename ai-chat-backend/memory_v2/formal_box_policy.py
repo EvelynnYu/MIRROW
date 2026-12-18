@@ -58,13 +58,9 @@ def is_version(version):
     return version in {DRAFT_VERSION, FINAL_VERSION}
 
 
-def storage_day(source, day, config):
+def storage_batches(source, config, sessions):
     """A session transaction owns the full day manifest and N semantic boxes."""
     from .replay import ReplayPlanner, estimate_tokens
     planner = ReplayPlanner(source, replace(config, prompt_version=FINAL_VERSION))
-    sessions = {}
-    for row in source.read_active_date(day.active_date, roles=config.roles):
-        sessions.setdefault(row.session_id, []).append(row)
-    batches = tuple(planner._build_batch(rows, sum(estimate_tokens(m.content) for m in rows),
-                                         'formal_day_session') for rows in sessions.values())
-    return replace(day, batches=batches)
+    return tuple(planner._build_batch(rows, sum(estimate_tokens(m.content) for m in rows),
+                                      'formal_day_session') for rows in sessions)

@@ -50,8 +50,8 @@ async def run(domain, llm, *, daily_id, source_date, session_id, prepare):
                 state['plans'] = plans
                 if pending:
                     state.update(pending_changes=pending, accepted_change_count=accepted)
-                if notes:
-                    state['first_page_skipped'] = notes
+                for note in notes:
+                    state.setdefault('first_page_skipped', []).append(note)
                 save()
             for plan in state['plans']:
                 iid = digestion_writer.commit(plan, rid=rid, source_date=source_date,

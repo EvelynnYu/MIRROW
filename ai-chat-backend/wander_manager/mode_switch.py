@@ -10,9 +10,10 @@ from datetime import datetime, timedelta
 from typing import Optional, Callable
 from enum import Enum
 import asyncio
-import logging
 import json
+import logging
 import os
+import uuid
 
 logger = logging.getLogger(__name__)
 
@@ -22,7 +23,7 @@ _LAST_REPLY_TIME_FILE = os.path.join(os.path.dirname(os.path.dirname(__file__)),
 
 class WanderMode(Enum):
     """漫想模式状态"""
-    OFFLINE = "offline"           # 漫想模式关闭，显示"随时陪伴你"
+    OFFLINE = "offline"           # 漫想模式关闭，显示"镜影永远为你在线"
     IDLE = "idle"                 # 漫想模式开启，事件间隔期，显示"发呆中"
     BRAINSTORMING = "brainstorming"  # 漫想模式开启，事件执行中，显示"头脑风暴中"
 
@@ -69,6 +70,7 @@ class ModeSwitch:
         # 后台任务
         self._check_task: Optional[asyncio.Task] = None
         self._running = False
+        self._foreground_leases: set[str] = set()
 
     @property
     def mode(self) -> WanderMode:
@@ -84,6 +86,33 @@ class ModeSwitch:
     def is_wander_mode_active(self) -> bool:
         """漫想模式是否激活（开启状态）"""
         return self._mode != WanderMode.OFFLINE
+
+    @property
+    def is_foreground_busy(self) -> bool:
+        """主聊天是否仍在处理中或执行前台工具。"""
+        return bool(self._foreground_leases)
+
+    def begin_foreground_turn(self) -> str:
+        """标记主聊天正在处理本轮对话，阻止长耗时工具期间误入漫想。"""
+        lease = uuid.uuid4().hex
+        self._foreground_leases.add(lease)
+        self._last_user_reply_time = datetime.now()
+        self._save_last_reply_time(self._last_user_reply_time)
+        return lease
+
+    def end_foreground_turn(self, lease: Optional[str], *, refresh_idle: bool = True) -> None:
+        """结束主聊天占用；从工具/回复结束时刻重新起算空闲计时。"""
+        if lease:
+            self._foreground_leases.discard(lease)
+        if refresh_idle and not self._foreground_leases and self._mode == WanderMode.OFFLINE:
+            self._last_user_reply_time = datetime.now()
+            self._save_last_reply_time(self._last_user_reply_time)
+
+    def touch_foreground_activity(self) -> None:
+        """前台工具仍在推进步骤时续刷活跃时间，避免刚结束就被立刻拉进漫想。"""
+        if self._mode == WanderMode.OFFLINE:
+            self._last_user_reply_time = datetime.now()
+            self._save_last_reply_time(self._last_user_reply_time)
 
     def get_idle_duration(self) -> timedelta:
         """获取用户空闲时长"""
@@ -178,6 +207,9 @@ class ModeSwitch:
         """
         if self._mode != WanderMode.OFFLINE:
             return False
+        if self._foreground_leases:
+            logger.info("主聊天仍在处理或执行工具，跳过本次漫想激活")
+            return False
 
         idle_seconds = self.get_idle_seconds()
         should_activate = idle_seconds >= self.idle_threshold
@@ -253,13 +285,14 @@ class ModeSwitch:
             "last_user_reply_time": self._last_user_reply_time.isoformat(),
             "idle_seconds": self.get_idle_seconds(),
             "idle_threshold": self.idle_threshold,
-            "is_wander_mode_active": self.is_wander_mode_active
+            "is_wander_mode_active": self.is_wander_mode_active,
+            "foreground_busy": self.is_foreground_busy,
         }
 
     def _get_mode_display(self) -> str:
         """获取模式显示文本"""
         display_map = {
-            WanderMode.OFFLINE: "随时陪伴你",
+            WanderMode.OFFLINE: "镜影永远为你在线",
             WanderMode.IDLE: "发呆中",
             WanderMode.BRAINSTORMING: "头脑风暴中"
         }

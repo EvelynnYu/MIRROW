@@ -1,10 +1,11 @@
-# 哨兵健康数据召回工具
-# 所有数据统一走哨兵 HealthStore（SQLite），不再依赖 health_tracker 缓存或手机 BLE 中继
-# 哨兵已通过 60s 循环持续采集心率/步数/睡眠/血氧等数据，本工具只做查询出口
+# 健康记录查询：手机同步的手环原始记录 + 哨兵 HealthStore。
+# 本工具读取已采集的数据与统计，不发起新的蓝牙测量。
 import logging
+import re
 from datetime import datetime, timedelta
 
 from .base_tool import BaseTool, ToolResult, ToolStatus
+from miband.receipts import duration_text, heart_stats_receipt, recorded_time
 
 logger = logging.getLogger(__name__)
 
@@ -52,9 +53,61 @@ class BandTool(BaseTool):
         "查询哨兵已持续监测的健康数据。操作：heart_rate（心率）| heart_rate_continuous（连续心率）| "
         "steps（步数）| sleep（睡眠）| spo2（血氧）| all_health（全部）| daily（今日健康概览）"
     )
-    flash_description = "查健康数据——心率/步数/睡眠/血氧（哨兵已采集）"
-    pro_guide = ("查哨兵持续监测的心率、步数、睡眠、血氧等健康数据。已有新鲜且足够的感知可以直接使用；"
-                 "需要连续监测、精确查询或数据缺失时再说明要查的指标与时段。")
+    flash_description = "查已采集的健康记录——心率/步数/睡眠/血氧与时段统计"
+    _METRICS = {
+        '步数': 'steps', '睡眠': 'sleep', '心率': 'heart_rate',
+        '血氧': 'spo2', '今日概览': 'daily', '全部健康数据': 'all_health',
+    }
+    _QUALIFIER_RE = re.compile(
+        r"\d|昨天|前天|昨晚|上周|最近|持续|连续|回看|秒|分钟|小时|历史|基线|周对比"
+    )
+    _NOISE_WORDS_RE = re.compile(
+        r"查一下|查看|查查|看看|看下|获取|测一下|今日|今天|当前|最新|现在|"
+        r"人类伙伴的?|手环|数据|记录|情况|一下|呢|吧"
+    )
+    _SPLIT_RE = re.compile(r"(?:以及|还有|和|及|与|加|/|[\s，,、。！？!?:：·\-])+")
+    _SINGLE_METRIC_ALIASES = {
+        **_METRICS,
+        "全部": "all_health",
+        "全部健康": "all_health",
+        "健康": "all_health",
+        "概览": "daily",
+        "健康概览": "daily",
+    }
+    _METRIC_TOKENS = {
+        "心率": "heart_rate",
+        "心跳": "heart_rate",
+        "步数": "steps",
+        "睡眠": "sleep",
+        "血氧": "spo2",
+        "今日概览": "daily",
+        "概览": "daily",
+        "全部健康数据": "all_health",
+        "全部": "all_health",
+    }
+    pro_guide = ('想翻翻手环记下的身体近况，可以直接写' + '、'.join(_METRICS)
+                 + '。想回看一段心率时，写上时长。')
+
+    def compile_action_text(self, instruction):
+        text = (instruction or "").strip()
+        action = self._METRICS.get(text)
+        if action:
+            return {'action': action}
+        if not text or self._QUALIFIER_RE.search(text):
+            return None
+        cleaned = self._NOISE_WORDS_RE.sub("", text).strip()
+        if not cleaned:
+            return None
+        single = self._SINGLE_METRIC_ALIASES.get(cleaned)
+        if single:
+            return {'action': single}
+        parts = [part for part in self._SPLIT_RE.split(cleaned) if part]
+        if len(parts) >= 2 and all(part in self._METRIC_TOKENS for part in parts):
+            actions = [self._METRIC_TOKENS[part] for part in parts]
+            if len(set(actions)) == 1:
+                return {'action': actions[0]}
+            return {'action': 'daily' if 'daily' in actions else 'all_health'}
+        return None
 
     parameters_schema = {
         "type": "object",
@@ -69,14 +122,14 @@ class BandTool(BaseTool):
                     "步数", "睡眠", "血氧", "全部", "每日", "今天怎么样",
                 ],
                 "description": (
-                    "操作类型。heart_rate=当前心率, heart_rate_continuous=连续监测, "
+                    "操作类型。heart_rate=最近心率记录, heart_rate_continuous=回看已采集心率, "
                     "steps=今日步数, sleep=昨晚睡眠, spo2=血氧, "
                     "all_health=全部, daily=今日健康概览（含周对比和基线）"
                 ),
             },
             "duration": {
                 "type": "integer",
-                "description": "连续监测时长（秒），仅 heart_rate_continuous 需要，默认 15",
+                "description": "心率记录回看时长（秒，5至300），仅 heart_rate_continuous 需要，默认 15",
                 "default": 15,
             },
         },
@@ -86,7 +139,7 @@ class BandTool(BaseTool):
     _ACTION_MAP = {
         "heart": "heart_rate", "heartrate": "heart_rate",
         "heartbeat": "heart_rate", "pulse": "heart_rate",
-        "步数": "steps", "睡眠": "sleep", "血氧": "spo2",
+        **_METRICS,
         "全部": "all_health", "每日": "daily", "今天怎么样": "daily",
     }
 
@@ -95,11 +148,12 @@ class BandTool(BaseTool):
 
     def get_user_facing_description(self, **kwargs) -> str:
         action = kwargs.get("action", "")
+        action = self._ACTION_MAP.get(action, action)
         if action == "heart_rate":
             return "正在查询人类伙伴的心率..."
         elif action == "heart_rate_continuous":
-            dur = kwargs.get("duration", 15)
-            return f"正在查询人类伙伴最近 {dur} 秒心率..."
+            dur = max(5, min(300, int(kwargs.get("duration", 15))))
+            return f"正在查询人类伙伴最近 {duration_text(dur)}的心率..."
         elif action == "steps":
             return "正在查询人类伙伴的今日步数..."
         elif action == "sleep":
@@ -118,10 +172,11 @@ class BandTool(BaseTool):
         from miband.context import query as band_query
         if action == 'heart_rate_continuous':
             from miband.store import heart_stats
-            import json
-            stats = heart_stats(kwargs.get('duration', 15))
+            duration = max(5, min(300, int(kwargs.get('duration', 15))))
+            stats = heart_stats(duration)
             if stats:
-                return ToolResult(status=ToolStatus.SUCCESS, content=json.dumps(stats, ensure_ascii=False))
+                return ToolResult(status=ToolStatus.SUCCESS, content=heart_stats_receipt(
+                    stats, stats['window_seconds'], '小米手环7（手机蓝牙同步）'))
         if action in ('stress', 'pai', 'respiratory_rate'):
             return ToolResult(status=ToolStatus.ERROR, content='该手环指标的数据源尚未接通，目前没有真实测量数据。')
         # Explicit source/time; existing phone/health-store path remains when absent.
@@ -135,17 +190,12 @@ class BandTool(BaseTool):
             result = _read_latest_hr_from_sentinel()
             if result:
                 hr, ts = result
-                try:
-                    hr_time = datetime.fromisoformat(ts)
-                    hr_age_sec = (datetime.now() - hr_time).total_seconds()
-                    freshness = f"{int(hr_age_sec)} 秒前" if hr_age_sec < 120 else f"{int(hr_age_sec / 60)} 分钟前"
-                except Exception:
-                    freshness = ts
+                freshness = f"测于 {recorded_time(ts)}（北京时间）"
                 stats = _read_hr_stats_from_sentinel(seconds=30)
                 extra = ""
                 if stats and stats["count"] > 1:
                     extra = (
-                        f" | 最近 30s: 最低 {stats['min']}, 最高 {stats['max']}, "
+                        f" | 最近 30 秒: 最低 {stats['min']}, 最高 {stats['max']}, "
                         f"平均 {stats['avg']} ({stats['count']} 次)"
                     )
                 return ToolResult(
@@ -154,7 +204,7 @@ class BandTool(BaseTool):
                 )
             return ToolResult(
                 status=ToolStatus.ERROR,
-                content="哨兵暂无心率数据——手环可能不在连接范围。最近一次记录已超过 24 小时。",
+                content="哨兵最近 10 分钟未取得心率记录。",
                 error="哨兵心率缓存为空",
             )
 
@@ -165,14 +215,11 @@ class BandTool(BaseTool):
             if stats:
                 return ToolResult(
                     status=ToolStatus.SUCCESS,
-                    content=(
-                        f"人类伙伴最近 {duration} 秒的心率 ({stats['count']} 次): "
-                        f"最低 {stats['min']}, 最高 {stats['max']}, 平均 {stats['avg']} bpm"
-                    ),
+                    content=heart_stats_receipt(stats, duration, '哨兵健康记录'),
                 )
             return ToolResult(
                 status=ToolStatus.ERROR,
-                content=f"哨兵最近 {duration} 秒无心率数据。手环可能不在连接范围。",
+                content=f"哨兵最近 {duration_text(duration)}无心率记录。",
                 error="哨兵无连续心率数据",
             )
 
@@ -205,12 +252,7 @@ class BandTool(BaseTool):
                 steps = row.get("steps_today")
                 if steps is not None:
                     ts = row.get("timestamp", "")
-                    try:
-                        t = datetime.fromisoformat(ts)
-                        age_sec = (datetime.now() - t).total_seconds()
-                        freshness = f"{int(age_sec)} 秒前" if age_sec < 120 else f"{int(age_sec / 60)} 分钟前"
-                    except Exception:
-                        freshness = ts
+                    freshness = f"记录于 {recorded_time(ts)}（北京时间）"
                     return ToolResult(
                         status=ToolStatus.SUCCESS,
                         content=f"今日步数 {int(steps)} 步（{freshness}）",
@@ -279,11 +321,7 @@ class BandTool(BaseTool):
         hr_line = ""
         if hr_result:
             hr, ts = hr_result
-            try:
-                age = int((datetime.now() - datetime.fromisoformat(ts)).total_seconds())
-                hr_line = f"❤️ 心率: {hr} bpm（{age}秒前）"
-            except Exception:
-                hr_line = f"❤️ 心率: {hr} bpm"
+            hr_line = f"❤️ 哨兵心率: {hr} bpm（测于 {recorded_time(ts)}，北京时间）"
         else:
             hr_line = "❤️ 心率: 暂无数据"
 
@@ -319,7 +357,7 @@ class BandTool(BaseTool):
                     parts.append(f"心率: {int(s['hr_min'])}~{int(s['hr_max'])} bpm（平均 {int(s['hr_avg'])}）")
                 if s.get("sleep_min"):
                     h, m = int(s["sleep_min"]) // 60, int(s["sleep_min"]) % 60
-                    parts.append(f"睡眠: {h}h{m}m")
+                    parts.append(f"睡眠: {h} 小时 {m} 分钟")
                 if s.get("pc_active_min"):
                     parts.append(f"PC活跃: {int(s['pc_active_min'])} 分钟")
                 if s.get("screen_time_total_min") is not None:

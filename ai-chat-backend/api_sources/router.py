@@ -2,11 +2,14 @@
 from __future__ import annotations
 
 import asyncio
+from datetime import date as CalendarDate
 from datetime import datetime, timedelta, timezone
+from typing import Literal
 
 from fastapi import APIRouter, HTTPException, Query
 from fastapi.exceptions import RequestValidationError
 from fastapi.routing import APIRoute
+from pydantic import BaseModel
 
 from . import audit
 from .config import ConfigConflict, ConfigError, RoutingConfig, public_config, save_config
@@ -29,6 +32,14 @@ class SaveRequest(RoutingConfig):
     revision: str
 
 
+class GoogleCreditUpdateRequest(BaseModel):
+    actual_balance_usd: float | None = None
+    reserve_usd: float | None = None
+    hard_stop_enabled: bool | None = None
+    note: str | None = None
+    recalibrate: bool = False
+
+
 @router.get("/config")
 async def get_config():
     try:
@@ -41,6 +52,10 @@ async def get_config():
 async def put_config(request: SaveRequest):
     try:
         config = RoutingConfig.model_validate(request.model_dump(exclude={"revision"}))
+        if "persona_expression" not in request.model_fields_set:
+            from .config import load_config
+            existing, _, _ = await asyncio.to_thread(load_config)
+            config.persona_expression = existing.persona_expression
         # model_dump intentionally excludes write-only keys; keep them only for
         # this backend-local persistence operation.
         for station, original in zip(config.stations, request.stations):
@@ -64,9 +79,14 @@ async def test_source(source_id: str):
     for station in config.stations:
         for model in station.models:
             if model.id == source_id:
-                if not station.enabled or not model.enabled or not env.get(station.key_env):
+                from .credentials import credential_state
+                if not station.enabled or not model.enabled or not credential_state(station.model_dump(), env)['credential_ready']:
                     raise HTTPException(400, detail="来源已停用或未配置密钥")
-                source = {"station": station.model_dump(), "model": model.model_dump(), "api_key": env[station.key_env], "ordinal": 1, "availability_managed": True}
+                source = {"station": station.model_dump(), "model": model.model_dump(), "api_key": env.get(station.key_env, ''), "ordinal": 1, "availability_managed": True}
+                from urllib.parse import urlsplit
+                if station.id == 'openai_official' and urlsplit(station.base_url).hostname == 'api.openai.com':
+                    from .official_openai import check_model
+                    return await check_model(source)
                 # An explicit paid test may verify recovery before cooldown ends.
                 source['stable'] = True
                 result = await run_structured([{"role": "system", "content": "你是接口连通性测试助手。"}, {"role": "user", "content": '仅返回 {"ok":true}。'}],
@@ -89,6 +109,45 @@ async def get_calls(days: int = Query(1, ge=1, le=365), date: str = "", category
         except ValueError:
             raise HTTPException(422, detail="日期需为 YYYY-MM-DD") from None
     return await asyncio.to_thread(audit.snapshot, since=since, until=until, category=category, node=node, status=status, station_id=station_id, page=page)
+
+
+@router.get("/calls/modules")
+async def get_module_usage(date: CalendarDate | None = None, module: Literal["main", "wander", "sentinel"] | None = None,
+                           before: str = Query("", max_length=64)):
+    from .module_usage import BEIJING, snapshot
+    return await asyncio.to_thread(snapshot, date or datetime.now(BEIJING).date(), module, before)
+
+
+@router.get("/google-credit")
+async def get_google_credit(refresh: bool = False):
+    from .google_official import credit_snapshot
+
+    return await asyncio.to_thread(credit_snapshot)
+
+
+@router.put("/google-credit")
+async def put_google_credit(request: GoogleCreditUpdateRequest):
+    from .google_official import update_ledger
+
+    kwargs: dict = {}
+    if "actual_balance_usd" in request.model_fields_set:
+        kwargs["actual_balance_usd"] = request.actual_balance_usd
+    if "reserve_usd" in request.model_fields_set:
+        if request.reserve_usd is None:
+            raise HTTPException(422, detail="保护下限不能为空")
+        kwargs["reserve_usd"] = request.reserve_usd
+    if "hard_stop_enabled" in request.model_fields_set:
+        if request.hard_stop_enabled is None:
+            raise HTTPException(422, detail="自动停用开关不能为空")
+        kwargs["hard_stop_enabled"] = request.hard_stop_enabled
+    if "note" in request.model_fields_set:
+        kwargs["note"] = request.note or ""
+    if request.recalibrate:
+        kwargs["recalibrate"] = True
+    try:
+        return await asyncio.to_thread(update_ledger, **kwargs)
+    except ValueError as exc:
+        raise HTTPException(422, detail=str(exc)) from None
 
 
 @router.get("/health")

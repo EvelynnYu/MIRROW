@@ -17,7 +17,7 @@ export default function CognitionRecipePreview() {
     <h3>配方结构 · 声明值</h3>
     <p>这里只显示配方计划选用的原料和位置，不是实际调用记录，也不调用模型。</p>
     <label>场景 <select value={recipe} onChange={e => setRecipe(e.target.value)}>
-      {['FULL_CHAT', 'GROUP_CHAT_K', 'WANDER_V2', 'WANDER_PUSH', 'SENTINEL_PUSH', 'REMINDER_PUSH', 'MUSIC_COCHLEA_PUSH', 'PHONE_BROWSE', 'RIFT_PLAY', 'SELF_TASK'].map(key => <option key={key}>{key}</option>)}
+      {['FULL_CHAT', 'WANDER_V2', 'WANDER_PUSH', 'SENTINEL_PUSH', 'REMINDER_PUSH', 'MUSIC_COCHLEA_PUSH', 'PHONE_BROWSE', 'RIFT_PLAY', 'SELF_TASK'].map(key => <option key={key}>{key}</option>)}
     </select></label>
     {error && <p role="alert">{error}</p>}
     {!data && !error && <p role="status">读取配方…</p>}

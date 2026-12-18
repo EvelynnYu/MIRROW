@@ -25,6 +25,13 @@ def nodes(xml):
 def labels(rows):
     return [a.get(k,'') for a in rows for k in ('text','content-desc') if a.get(k)]
 
+def display_text(value):
+    """Compare native paragraph spacing without changing the authored draft."""
+    return ' '.join(value.split())
+
+def shows_text(values, expected):
+    return any(display_text(actual) == display_text(expected) for actual in values)
+
 class NativePublisher:
     def __init__(self,device=None):
         self.device=device or PublishDevice(command_timeout_seconds=30)
@@ -58,11 +65,16 @@ class NativePublisher:
         try:
             target=self.find(label,desc=desc)
         except PublicationBlocked:
-            if label not in ('我','用户','消息','评论和@','查看历史消息','发私信','私信好友','搜索'):
-                raise
-            if not await self.recover_read_navigation():
-                raise
-            target=self.find(label,desc=desc)
+            await asyncio.sleep(.45)
+            await self.observe()
+            try:
+                target=self.find(label,desc=desc)
+            except PublicationBlocked:
+                if label not in ('我','用户','消息','评论和@','查看历史消息','发私信','私信好友','搜索'):
+                    raise
+                if not await self.recover_read_navigation():
+                    raise
+                target=self.find(label,desc=desc)
         await self.tap(target)
     async def recover_read_navigation(self, *, allowed=('返回', '关闭', '取消', '以后再说', '知道了', '我知道了')):
         """Dismiss one observed, ordinary XHS navigation obstruction.
@@ -87,25 +99,29 @@ class NativePublisher:
             return False
         try:
             await self.observe()
-            if is_blocked(self.rows) or candidate not in candidates(self.rows, allowed=allowed):
+            if is_blocked(self.rows):
+                return False
+            sig = (candidate['label'], candidate['bounds'], candidate['resource_id'])
+            if not any((item['label'], item['bounds'], item['resource_id']) == sig
+                       for item in candidates(self.rows, allowed=allowed)):
                 return False
             await self.tap({'box':candidate['bounds']})
         except Exception:
             return False
         return True
-    async def enter(self,node,value):
-        if not await self.device.set_text(node['box'],value):
+    async def fill_note_field(self,node,value):
+        if not await self.device.fill_note_field(node['box'],value):
             raise PublicationBlocked('unicode_input_failed')
         await self.observe()
-        if not any(a.get('class')=='android.widget.EditText' and a.get('text')==value for a in self.rows):
-            raise PublicationBlocked('input_readback_mismatch')
     def own_note_cards(self,title,account):
         # Native profile cards expose one combined accessibility label rather
         # than a standalone title on the observed Android 13 XHS build.
-        prefix='笔记,'+title+',来自'+account['account_name']+','
+        author=',来自'+account['account_name']+','
         found={}
         for row in self.rows:
-            if row.get('content-desc','').startswith(prefix):
+            description=row.get('content-desc','')
+            candidate, separator, _ = description.partition(author)
+            if separator and candidate.startswith('笔记,') and display_text(candidate[3:])==display_text(title):
                 found[tuple(row['box'])]=row
         return list(found.values())
     async def home(self,account):
@@ -119,6 +135,17 @@ class NativePublisher:
         await self.observe()
         for _ in range(3):
             if any(a.get('content-desc')=='我' for a in self.rows): break
+            if any(a.get('class') == 'android.widget.EditText' for a in self.rows):
+                from xhs_interactions.native import dm_editor_state, is_safe_back_editor
+                state = dm_editor_state(self.rows)
+                if state == 'draft':
+                    raise PublicationBlocked('dm_existing_editor_requires_attention')
+                if is_safe_back_editor(self.rows):
+                    await self.device.back()
+                    await asyncio.sleep(.45)
+                    await self.observe()
+                    continue
+                raise PublicationBlocked('existing_editor_requires_attention')
             if (any(a.get('class')=='android.widget.EditText' for a in self.rows)
                     or any(x in labels(self.rows) for x in ('预览','下一步','发笔记','存草稿'))):
                 raise PublicationBlocked('existing_editor_requires_attention')
@@ -152,20 +179,22 @@ class NativePublisher:
         d=record['draft']
         await self.home(record['account'])
         await self.select_profile_notes()
-        if d['title'] in labels(self.rows) or self.own_note_cards(d['title'],record['account']):
+        if shows_text(labels(self.rows),d['title']) or self.own_note_cards(d['title'],record['account']):
             raise PublicationBlocked('same_title_already_visible')
         await self.click('发布',desc=True)  # Opens composer, never the submit button.
         await self.click('写文字')
         await self.click('写想法')
         edits=[a for a in self.rows if a.get('class')=='android.widget.EditText']
         if len(edits)!=1: raise PublicationBlocked('cover_editor_ambiguous')
-        await self.enter(edits[0],d['cover_text'])
+        await self.fill_note_field(edits[0],d['cover_text'])
+        if not shows_text([a.get('text','') for a in self.rows if a.get('class')=='android.widget.EditText'],d['cover_text']):
+            raise PublicationBlocked('input_readback_mismatch')
         await self.click('下一步')
         if '申请获取您的相册内容位置信息' in labels(self.rows):
             await self.click('取消')
         # The native text-card editor precedes the title/body publishing form.
         if not any(a.get('class')=='android.widget.EditText' for a in self.rows):
-            if not any(a.get('content-desc')==d['cover_text'] for a in self.rows):
+            if not shows_text(labels(self.rows),d['cover_text']):
                 raise PublicationBlocked('rendered_cover_readback_mismatch')
             await self.click('下一步')
         if '申请获取您的相册内容位置信息' in labels(self.rows):
@@ -175,26 +204,37 @@ class NativePublisher:
                 'media_kind':'native_text_card','timings':self.timings}
     async def fill_form(self,draft):
         edits=[a for a in self.rows if a.get('class')=='android.widget.EditText']
-        title=next((a for a in edits if '标题' in a.get('text','')),None)
-        body=next((a for a in edits if a.get('text') in {'展开说说','添加正文','添加描述'}),None)
-        if not title or not body: raise PublicationBlocked('publish_form_unrecognized')
+        titles=[a for a in edits if '标题' in (a.get('hint','') or a.get('text',''))]
+        if len(edits)!=2 or len(titles)!=1:
+            raise PublicationBlocked('publish_form_unrecognized')
         if '公开可见' not in labels(self.rows): raise PublicationBlocked('visibility_not_public')
-        await self.enter(title,draft['title'])
+        await self.fill_note_field(titles[0],draft['title'])
         edits=[a for a in self.rows if a.get('class')=='android.widget.EditText']
-        body=next((a for a in edits if a.get('text')!=draft['title']),None)
-        if not body: raise PublicationBlocked('body_editor_missing')
-        await self.enter(body,draft['body'])
-        texts=labels(self.rows)
-        if draft['title'] not in texts or draft['body'] not in texts:
+        titles=[a for a in edits if shows_text([a.get('text','')],draft['title'])]
+        if len(edits)!=2 or len(titles)!=1:
+            raise PublicationBlocked('body_editor_missing')
+        await self.fill_note_field(next(a for a in edits if a is not titles[0]),draft['body'])
+        if not self.form_matches(draft):
             raise PublicationBlocked('final_text_readback_mismatch')
-        self.find('发笔记')
+        self.publish_button()
+
+    def form_matches(self,draft):
+        fields=sorted((r for r in self.rows if r.get('class')=='android.widget.EditText'),key=lambda r:r['box'][1])
+        return len(fields)==2 and all(shows_text([r.get('text','')], draft[key])
+                                      for r,key in zip(fields,('title','body')))
+
+    def publish_button(self):
+        buttons=[r for r in self.rows if r.get('class')!='android.widget.EditText'
+                 and r.get('text')=='发笔记' and r.get('enabled')=='true']
+        if len(buttons)!=1:
+            raise PublicationBlocked('publish_form_unrecognized')
+        return buttons[0]
     async def submit(self):
         # Caller MUST commit submitting before entering this function.
-        await self.click('发笔记')
+        await self.tap(self.publish_button())
     async def leave_preview(self,record):
         # Only discard the editor that this invocation just constructed and checked.
-        texts=labels(self.rows)
-        if record['draft']['title'] not in texts or record['draft']['body'] not in texts:
+        if not self.form_matches(record['draft']):
             raise PublicationBlocked('preview_cleanup_identity_changed')
         for _ in range(10):
             if any(a.get('content-desc')=='我' for a in self.rows): return
@@ -211,6 +251,11 @@ class NativePublisher:
         await asyncio.sleep(2)
         await self.observe()
         for _ in range(3):
+            if not any(a.get('class')=='android.widget.EditText' for a in self.rows):
+                break
+            await asyncio.sleep(1.5)
+            await self.observe()
+        for _ in range(3):
             if any(a.get('content-desc')=='我' for a in self.rows): break
             if any(a.get('class')=='android.widget.EditText' for a in self.rows):
                 return None
@@ -221,21 +266,30 @@ class NativePublisher:
         await self.select_profile_notes()
         title=record['draft']['title']
         cards=self.own_note_cards(title,record['account'])
+        titles=[a for a in self.rows if shows_text([a.get('text','')],title)] if not cards else []
+        for _ in range(4):
+            if cards or titles:
+                break
+            await asyncio.sleep(1.5)
+            if callable(getattr(self.device,'swipe',None)):
+                await self.device.swipe(540,600,540,1750,400)
+                await asyncio.sleep(.6)
+            await self.observe()
+            await self.select_profile_notes()
+            cards=self.own_note_cards(title,record['account'])
+            titles=[a for a in self.rows if shows_text([a.get('text','')],title)] if not cards else []
         if cards:
             if len(cards)!=1: return None
             await self.tap(cards[0])
         else:
-            titles=[a for a in self.rows if a.get('text')==title]
             if len(titles)!=1: return None
             await self.tap(titles[0])
         texts=labels(self.rows)
         body = record['draft']['body']
-        # The published detail TextView renders each blank paragraph separator
-        # as newline-tab-newline. Compare this exact rendering only on readback.
-        if title not in texts or not (body in texts or body.replace('\n\n', '\n\t\n') in texts):
+        if not shows_text(texts,title) or not shows_text(texts,body):
             return None
         if record['account']['account_name'] not in texts: return None
-        return {'verified':True,'basis':'own_profile_new_title_and_exact_detail',
+        return {'verified':True,'basis':'own_profile_new_title_and_detail_text',
             'content_sha256':hashlib.sha256((title+'\n'+record['draft']['body']).encode()).hexdigest(),
             'platform_note_id':'','timings':self.timings}
 

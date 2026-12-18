@@ -5,7 +5,7 @@ import json
 from pathlib import Path
 import sqlite3
 
-from model_provenance import normalize_model_label, current_call_message, day_model_evidence
+from model_provenance import normalize_model_label, day_model_evidence
 from .audit import DB_PATH
 
 
@@ -33,6 +33,8 @@ def enrich_rows(rows, *, path=DB_PATH):
     rows = [dict(row) if isinstance(row, dict) else dict(vars(row)) for row in rows]
     labels = labels_for_ids((r.get('message_id') or r.get('id') for r in rows), path=path)
     for row in rows:
+        row.pop('modelSource', None)
+        row.pop('model_source', None)
         # Never trust a browser-supplied modelSource as a provenance authority.
         if row.get('role') == 'assistant':
             label = labels.get(str(row.get('message_id') or row.get('id') or ''))
@@ -47,7 +49,7 @@ def day_evidence(rows, *, path=DB_PATH):
 
 
 def with_current_model(messages, model):
-    # Owned wire copy: no mutation of original history or earlier call markers.
-    result = [deepcopy(m) for m in messages if m.get('name') != 'mirrow_current_model']
-    result.append(current_call_message(model))
-    return result
+    # Retain the shared call signature for all provider paths. Model identity
+    # belongs in receipts; it must not replace the latest user turn with a tail.
+    # Drop only our old named marker, preserving quotations and switch events.
+    return [deepcopy(m) for m in messages if m.get('name') != 'mirrow_current_model']

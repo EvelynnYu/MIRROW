@@ -15,3 +15,24 @@
   .affect-page { padding: 12px; }
   .affect-page .affect-page-grid { grid-template-columns: minmax(0, 1fr); }
 }
+
+.app:not(.night-mode) .affect-page .affect-tabs button {
+  border: 1px solid var(--ms-hair-2, rgba(70, 110, 160, 0.22));
+  border-radius: 10px;
+  background: rgba(255, 255, 255, 0.86);
+  color: var(--ms-ink-soft, #66768e);
+}
+.app:not(.night-mode) .affect-page .affect-tabs button.active {
+  border-color: var(--ms-cyan, #12a9c4);
+  background: rgba(236, 251, 253, 0.94);
+  color: var(--ms-cyan-deep, #0e8ba3);
+  font-weight: 600;
+}
+.app:not(.night-mode) .affect-page .affect-component,
+.app:not(.night-mode) .affect-page .affect-checkin,
+.app:not(.night-mode) .affect-page .affect-trace-list > div {
+  border: 1px solid rgba(255, 255, 255, 0.92);
+  border-radius: 12px;
+  background: var(--ms-glass, linear-gradient(160deg, rgba(255, 255, 255, 0.92), rgba(255, 255, 255, 0.66)));
+  box-shadow: var(--ms-bevel, inset 0 1px 0 rgba(255, 255, 255, 0.95));
+}

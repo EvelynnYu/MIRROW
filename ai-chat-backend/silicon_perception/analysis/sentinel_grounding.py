@@ -345,11 +345,25 @@ def build_sentinel_fact_contract(
     physical_idle = _snapshot_value(snapshot, "input_idle_seconds")
     if physical_idle is None:
         physical_idle = _snapshot_value(snapshot, "physical_input_idle_seconds")
+    input_idle_ts = field_ts.get("input_idle")
+    input_idle_age = _age_seconds(input_idle_ts, now)
+    input_blocked = bool(_snapshot_value(snapshot, "input_origin_blocked", False))
+    block_reason = _snapshot_value(snapshot, "input_origin_block_reason") or "前台权限隔离或反作弊限制"
     input_fact = _fresh_fact(
         snapshot, "input_idle_seconds", physical_idle, source="input_idle",
-        max_age=180, captured_at=field_ts.get("input_idle"), evidence="Raw Input local source", now=now,
+        max_age=180, captured_at=input_idle_ts, evidence="Raw Input local source", now=now,
     )
-    if input_fact.usable:
+    if input_blocked and input_idle_age is not None and input_idle_age <= 180:
+        input_fact = SentinelFact(
+            name="input_activity",
+            value=None,
+            state=FactState.UNKNOWN,
+            source="input_idle",
+            captured_at=str(input_idle_ts),
+            age_seconds=input_idle_age,
+            evidence=f"受{block_reason}，无法经Raw Input读取当前前台键鼠活跃与来源",
+        )
+    elif input_fact.usable:
         input_value = "active" if float(physical_idle) < 120 else "idle"
         input_fact = SentinelFact(
             **{**input_fact.to_dict(), "name": "input_activity", "value": input_value,
@@ -498,21 +512,22 @@ class SentinelFactContract:
             "location_place": ("登记地点范围匹配", {}),
             "location_environment": ("登记地点环境（GPS未测量建筑内外）", {"indoor": "室内落脚处", "outdoor": "户外地点", "unknown": "室内外未知"}),
             "steps_today": ("今日步数", {}),
-            "period": ("生理期", {}),
         }
         for name, fact in self.facts.items():
+            if name == "period":  # 日历观测留供内部核对，主动联系材料省略。
+                continue
             title, value_map = labels.get(name, (name, {}))
             if fact.usable:
-                if name == "period" and isinstance(fact.value, Mapping):
-                    value = "第%s天" % fact.value.get("day") if fact.value.get("active") and fact.value.get("day") else ("是" if fact.value.get("active") else "否")
-                else:
-                    value = value_map.get(fact.value, fact.value)
+                value = value_map.get(fact.value, fact.value)
                 suffix = ""
                 if fact.age_seconds is not None:
                     suffix = "（%.0f秒前采集）" % fact.age_seconds
                 lines.append(f"- {title}：{value}{suffix}［当前确认］")
             else:
-                lines.append(f"- {title}：{fact.state.value}［不可作为确定事实］")
+                if name == "input_activity" and fact.evidence.startswith("受"):
+                    lines.append(f"- {title}：{fact.state.value}［不可作为确定事实；{fact.evidence}］")
+                else:
+                    lines.append(f"- {title}：{fact.state.value}［不可作为确定事实］")
         lines.append("证据范围：前台窗口与后台进程只说明软件存在；画面变化不证明人类伙伴操作。已同步睡眠分钟是带窗口的记录，不等于完整睡眠时长。")
         return "\n".join(lines)
 
@@ -520,6 +535,8 @@ class SentinelFactContract:
         """Objective-only projection suitable for a Context Builder neuron."""
         lines = ["当前哨兵观测事实："]
         for name, fact in self.facts.items():
+            if name == "period":  # 日历观测留供内部核对，主动联系材料省略。
+                continue
             value = fact.value
             if isinstance(value, Mapping):
                 value = dict(value)

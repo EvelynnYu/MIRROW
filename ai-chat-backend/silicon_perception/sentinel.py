@@ -700,7 +700,20 @@ class SiliconSentinel:
                         "sensor_snapshot": {
                             "hr": snapshot.heart_rate,
                             "steps": snapshot.steps_today,
-                            "idle": f"{snapshot.input_idle_seconds:.0f}s" if snapshot.input_idle_seconds is not None else "N/A",
+                            "idle": (
+                                f"受限(系统{snapshot.system_input_idle_seconds:.0f}s)"
+                                if getattr(snapshot, "input_origin_blocked", False)
+                                and getattr(snapshot, "system_input_idle_seconds", None) is not None
+                                else (
+                                    "受限"
+                                    if getattr(snapshot, "input_origin_blocked", False)
+                                    else (
+                                        f"{snapshot.input_idle_seconds:.0f}s"
+                                        if snapshot.input_idle_seconds is not None
+                                        else "N/A"
+                                    )
+                                )
+                            ),
                             "screen": snapshot.screen_active,
                             "location": snapshot.location_category or "N/A",
                         },
@@ -1606,6 +1619,9 @@ class SiliconSentinel:
                 "remote_input_idle_seconds": getattr(s, "remote_input_idle_seconds", None),
                 "input_origin_available": getattr(s, "input_origin_available", False),
                 "last_input_origin": getattr(s, "last_input_origin", None),
+                "input_origin_blocked": getattr(s, "input_origin_blocked", False),
+                "input_origin_block_reason": getattr(s, "input_origin_block_reason", None),
+                "system_input_idle_seconds": getattr(s, "system_input_idle_seconds", None),
                 "screen_active": s.screen_active,
                 "foreground_app": s.foreground_app,
                 "foreground_exe": getattr(s, 'foreground_exe', None),
@@ -1795,8 +1811,14 @@ def _infer_behavior_state(snapshot) -> str:
         # process flag 只表示软件能力存在，不能拿来充当行为证据。
         remote_input_idle = getattr(snapshot, "remote_input_idle_seconds", None)
         physical_input_idle = snapshot.input_idle_seconds
+        input_origin_blocked = bool(getattr(snapshot, "input_origin_blocked", False))
+        input_origin_block_reason = getattr(snapshot, "input_origin_block_reason", None)
+        system_input_idle = getattr(snapshot, "system_input_idle_seconds", None)
         if hasattr(snapshot, 'is_stale') and snapshot.is_stale("input_idle", 180):
             physical_input_idle = remote_input_idle = None
+            input_origin_blocked = False
+            input_origin_block_reason = None
+            system_input_idle = None
         foreground_app = snapshot.foreground_app
         foreground_exe = getattr(snapshot, 'foreground_exe', None)
         screen_active = snapshot.screen_active
@@ -1824,6 +1846,9 @@ def _infer_behavior_state(snapshot) -> str:
             phone_posture=phone_posture,
             phone_motion=phone_motion,
             phone_light=phone_light,
+            input_origin_blocked=input_origin_blocked,
+            input_origin_block_reason=input_origin_block_reason,
+            system_input_idle_seconds=system_input_idle,
         )
     except Exception:
         return "unknown"

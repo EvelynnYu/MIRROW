@@ -16,6 +16,9 @@ from behavior_scheduler.bookshelf_search import sanitize_archive_text
 from .conversation_source import ConversationMessage
 
 
+DIALOGUE_NAMES = {"user": "人类伙伴", "assistant": "K"}
+
+
 _REFERENCE_PATTERNS: tuple[tuple[str, re.Pattern[str]], ...] = (
     ("plural", re.compile(r"那(?:两|2)(?:个|件|次|条|种|位)?|那俩|这俩|它们|他们|她们")),
     ("event", re.compile(r"这件事|那件事|这回事|那回事|这一次|那一次|这次|那次|那回")),
@@ -71,7 +74,7 @@ def build_recall_query_envelope(
     if not recent_messages:
         return RecallQueryEnvelope(original_text=original, reference_kind=kind)
 
-    labels = {"user": "人类伙伴", "assistant": "AI"}
+    labels = DIALOGUE_NAMES
     lines: list[str] = []
     user_lines: list[str] = []
     user_turns = 0

@@ -42,7 +42,100 @@ class SceneDigestStore:
                     CREATE TABLE IF NOT EXISTS day_scene_groups (
                         active_date TEXT PRIMARY KEY, settlement_id TEXT NOT NULL,
                         source_digest TEXT NOT NULL, sources TEXT NOT NULL, items TEXT NOT NULL);
+                    CREATE TABLE IF NOT EXISTS half_day_notes (
+                        active_date TEXT NOT NULL, period INTEGER NOT NULL, source_digest TEXT NOT NULL,
+                        source_count INTEGER NOT NULL,
+                        status TEXT NOT NULL, summary TEXT NOT NULL DEFAULT '', usage TEXT NOT NULL DEFAULT '{}',
+                        PRIMARY KEY(active_date, period));
                 """)
+                self._ensure_half_day_chunks(db)
+
+    def half_day_notes(self, day):
+        if not self.path.is_file():
+            return {}
+        with closing(sqlite3.connect(self.path.as_uri() + '?mode=ro', uri=True)) as db:
+            if not db.execute("SELECT 1 FROM sqlite_master WHERE name='half_day_notes'").fetchone():
+                return {}
+            return {period: (digest, status, summary, count) for period, digest, status, summary, count in db.execute(
+                'SELECT period,source_digest,status,summary,source_count FROM half_day_notes WHERE active_date=?', (day,))}
+
+    def half_day_note_was_truncated(self, day, period):
+        """Older notes retained usage but only the call ledger recorded the finish reason."""
+        audit = self.path.with_name('api_calls.db')
+        if not audit.is_file():
+            return False
+        try:
+            with closing(sqlite3.connect(audit.as_uri() + '?mode=ro', uri=True)) as db:
+                result = db.execute(
+                    "SELECT finish_reason FROM attempts WHERE task_id=? ORDER BY started_at DESC LIMIT 1",
+                    (f'memory_half_day_{day}_{period}',)).fetchone()
+            return bool(result and result[0] in ('length', 'MAX_TOKENS', 'max_output_tokens'))
+        except sqlite3.OperationalError:
+            return False
+
+    def claim_half_day(self, day, period, digest, count):
+        with closing(sqlite3.connect(self.path)) as db, db:
+            return db.execute("INSERT OR IGNORE INTO half_day_notes(active_date,period,source_digest,source_count,status) "
+                              "VALUES(?,?,?,?,'started')", (day, period, digest, count)).rowcount == 1
+
+    def finish_half_day(self, day, period, digest, status, summary, usage):
+        with closing(sqlite3.connect(self.path)) as db, db:
+            db.execute("UPDATE half_day_notes SET status=?,summary=?,usage=? WHERE active_date=? "
+                       "AND period=? AND source_digest=? AND status='started'",
+                       (status, summary, json.dumps(usage), day, period, digest))
+
+    def release_half_day(self, day, period, digest, status):
+        with closing(sqlite3.connect(self.path)) as db, db:
+            db.execute("UPDATE half_day_notes SET status=? WHERE active_date=? AND period=? "
+                       "AND source_digest=? AND status='awaiting_idle'", (status, day, period, digest))
+
+    def half_day_chunks(self, day, period):
+        """Extra source-disjoint notes after the original half-day note."""
+        if not self.path.is_file():
+            return []
+        with closing(sqlite3.connect(self.path.as_uri() + '?mode=ro', uri=True)) as db:
+            if not db.execute("SELECT 1 FROM sqlite_master WHERE name='half_day_note_chunks'").fetchone():
+                return []
+            return list(db.execute(
+                'SELECT source_start,source_digest,status,summary,source_count,recovery '
+                'FROM half_day_note_chunks WHERE active_date=? AND period=? ORDER BY source_start',
+                (day, period)))
+
+    @staticmethod
+    def _ensure_half_day_chunks(db):
+        db.execute("""CREATE TABLE IF NOT EXISTS half_day_note_chunks (
+            active_date TEXT NOT NULL, period INTEGER NOT NULL,
+            source_start INTEGER NOT NULL, source_digest TEXT NOT NULL,
+            source_count INTEGER NOT NULL, status TEXT NOT NULL,
+            summary TEXT NOT NULL DEFAULT '', usage TEXT NOT NULL DEFAULT '{}',
+            recovery INTEGER NOT NULL DEFAULT 0,
+            PRIMARY KEY(active_date, period, source_start, recovery))""")
+
+    def claim_half_day_chunk(self, day, period, start, digest, count, *, recovery=False):
+        """Claim one immutable source span. Completed and failed spans do not retry."""
+        with closing(sqlite3.connect(self.path)) as db, db:
+            self._ensure_half_day_chunks(db)
+            return db.execute(
+                "INSERT OR IGNORE INTO half_day_note_chunks("
+                "active_date,period,source_start,source_digest,source_count,status,recovery) "
+                "VALUES(?,?,?,?,?, 'started', ?)",
+                (day, period, start, digest, count, int(recovery))).rowcount == 1
+
+    def finish_half_day_chunk(self, day, period, start, digest, status, summary, usage):
+        with closing(sqlite3.connect(self.path)) as db, db:
+            self._ensure_half_day_chunks(db)
+            db.execute(
+                "UPDATE half_day_note_chunks SET status=?,summary=?,usage=? WHERE "
+                "active_date=? AND period=? AND source_start=? AND source_digest=? AND status='started'",
+                (status, summary, json.dumps(usage), day, period, start, digest))
+
+    def release_half_day_chunk(self, day, period, start, digest, status):
+        with closing(sqlite3.connect(self.path)) as db, db:
+            self._ensure_half_day_chunks(db)
+            db.execute(
+                "UPDATE half_day_note_chunks SET status=? WHERE active_date=? AND period=? "
+                "AND source_start=? AND source_digest=? AND status='awaiting_idle'",
+                (status, day, period, start, digest))
 
     def load(self, plan, source):
         try:

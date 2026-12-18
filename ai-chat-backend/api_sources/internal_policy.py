@@ -1,0 +1,22 @@
+"""Ordinary internal decisions; durable day-end recovery owns its own retry rules."""
+INTERNAL_NODES = frozenset({
+    "intent_analysis",
+    "behavior_tool_compiler",
+    "sentinel_first_layer",
+    "sentinel_activity_summary",
+    "ambient_listening",
+    "wander_plan",
+    "wander_node_review",
+    "wander_power_schedule",
+    "wander_timing_review",
+    "wander_game_move",
+    "wander_self_reflection",
+    "wander_settlement",
+    "wander_checkup_selection",
+    "xhs_action_compiler",
+    "music_song_selection",
+    "semantic_date_parse",
+    "habit_radar_shadow",
+    "event_suggestion_score",
+    "memorial_detect",
+})

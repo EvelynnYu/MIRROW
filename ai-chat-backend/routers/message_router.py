@@ -1,7 +1,8 @@
 """消息操作 API 路由 — 从 main.py 提取"""
 
 import logging
-from fastapi import APIRouter, HTTPException
+from fastapi import APIRouter, HTTPException, Request
+from starlette.concurrency import run_in_threadpool
 from pydantic import BaseModel
 
 from session_manager import get_global_session_manager
@@ -15,12 +16,58 @@ from shared_state import get_session_op_lock
 logger = logging.getLogger(__name__)
 router = APIRouter(prefix="/api/messages", tags=["messages"])
 
-from message_resend import ResendMessageRequest, accept_resend
+@router.get('/{message_id}/context-view')
+async def message_context_view(message_id: str, request: Request, event_id: str = ''):
+    from fastapi.responses import JSONResponse
+    from context_inspection import require_private_inspection
+    from receipt_context import context_view
+    require_private_inspection(request)
+    value = context_view(message_id, event_id)
+    if value is None:
+        raise HTTPException(status_code=404, detail='该回执尚未存入历史记录')
+    return JSONResponse(value, headers={'Cache-Control': 'no-store'})
+
+
+@router.get('/{message_id}/material-view')
+async def message_material_view(message_id: str, request: Request, event_id: str = ''):
+    from fastapi.responses import JSONResponse
+    from context_inspection import require_private_inspection
+    from receipt_context import material_view
+    require_private_inspection(request)
+    value = await run_in_threadpool(material_view, message_id, event_id)
+    if value is None:
+        raise HTTPException(status_code=404, detail='该事件尚未存入历史记录')
+    return JSONResponse(value, headers={'Cache-Control': 'no-store'})
+
+
+from message_resend import ResendMessageRequest, accept_resend, read_resend_receipt
+from message_regeneration import RegenerateReplyRequest, accept_regeneration, read_regeneration_receipt
 
 
 @router.post('/resend')
 async def resend_message(request: ResendMessageRequest):
     return await accept_resend(request)
+
+
+@router.post('/regenerate')
+async def regenerate_reply(request: RegenerateReplyRequest):
+    return await accept_regeneration(request)
+
+
+@router.get('/resend/receipt')
+async def resend_receipt(session_id: str, source_id: str, replacement_id: str, regeneration: bool = False):
+    import asyncio
+    from chat_turn_guard import get_chat_turn_guard
+    from event_chronicle import get_global_chronicle
+    from fastapi.responses import JSONResponse
+    guard = get_chat_turn_guard()
+    reader = read_regeneration_receipt if regeneration else read_resend_receipt
+    receipt = await asyncio.to_thread(reader, get_global_chronicle(), session_id, source_id, replacement_id)
+    if guard.status(session_id, replacement_id) != 'unknown':
+        receipt = {'accepted': False}
+    elif guard.is_mutating(session_id):
+        receipt = {'accepted': False, 'pending': True}
+    return JSONResponse(receipt or {'accepted': False}, headers={'Cache-Control': 'no-store'})
 
 
 from message_mutation_effects import (
@@ -137,12 +184,12 @@ async def revoke_message(request: RevokeMessageRequest):
         except Exception:
             logger.warning("撤回已提交，session 显示缓存更新失败；下次 SQLite 重载会纠正", exc_info=True)
 
-        _affect_invalidate_sources(message_ids_to_delete, reason="revoke")
-        memory_v2_source_lifecycle = _reconcile_memory_v2_sources(
+        await run_in_threadpool(_affect_invalidate_sources, message_ids_to_delete, reason="revoke")
+        memory_v2_source_lifecycle = await run_in_threadpool(_reconcile_memory_v2_sources,
             message_ids_to_delete, mutation="revoke"
         )
         _delete_message_attachments(deleted_images)
-        deleted_memory_traces = _delete_memory_recall_traces(message_ids_to_delete)
+        deleted_memory_traces = await run_in_threadpool(_delete_memory_recall_traces, message_ids_to_delete)
 
         # 4. 撤回漫想投递
         try:

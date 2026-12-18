@@ -21,7 +21,7 @@ def attach(payload, protocol, images):
     if protocol == 'openai-responses':
         key = 'input'
         parts = [{'type': 'input_image', 'image_url': image} for image in images]
-    elif protocol in {'openai-chat', 'agy-local'}:
+    elif protocol == 'openai-chat':
         key = 'messages'
         parts = [{'type': 'image_url', 'image_url': {'url': image}} for image in images]
     else:

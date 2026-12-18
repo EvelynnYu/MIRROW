@@ -1,4 +1,4 @@
-"""One optional delayed checkup action for Wander and Sentinel messages."""
+"""Shared now/later checkup actions for proactive messages."""
 
 from __future__ import annotations
 
@@ -9,61 +9,34 @@ from typing import Any, Optional
 from tool_action_protocol import extract_tool_actions, strip_tool_protocol_text
 
 
-_TOOLS = ("band_touch", "schedule_checkup")
+_TOOLS = ("band_touch", "checkup_now", "schedule_checkup", "manage_scheduled_task")
 _CHECKUP_RE = re.compile(r"^(\d{1,4})(?:\s*(?:分钟|分|min))?\s+(.+)$", re.DOTALL)
 
 
-def output_instruction() -> str:
+def output_instruction(*, wander_share: bool = False) -> str:
+    from task_scheduler.schedule_actions import management_instruction
+    from behavior_scheduler.checkup_tools import CheckupNowTool, ScheduleCheckupTool
+    if wander_share:
+        immediate = CheckupNowTool.wander_share_guide
+        action_format = '多个动作各写一个闭合块。'
+    else:
+        immediate = CheckupNowTool.pro_guide + '写 @checkup_now 想了解的情况与原因@。'
+        action_format = '一条回复可组合立即查岗、延时查岗和其他工具，每个动作各写一个闭合块。'
     return (
-        "\n你也可以自主决定稍后查岗。只有确实想在未来查看时，才在消息正文末尾"
-        "另起一行写一次 @schedule_checkup 分钟数 理由@，例如"
-        " @schedule_checkup 30 想确认人类伙伴是否安全到家@。"
-        "分钟数为 1–1440，理由简短具体；这只安排一次未来查岗，"
-        "现在不会截图。正文只能说你想稍后查看，不能声称任务已经建立或看到了结果。"
+        '\n' + immediate
+        + ScheduleCheckupTool.pro_guide + '写 @schedule_checkup 分钟数 想了解的情况与原因@（1–1440 分钟）。'
+        + management_instruction() + action_format
     )
 
 
-def current_schedule_context() -> str:
-    """A bounded, factual view of tasks already arranged when AI composes a push."""
-    from task_scheduler.database import get_proactive_schedule_snapshot
-
-    try:
-        snapshot = get_proactive_schedule_snapshot()
-    except Exception:
-        return "当前查岗与提醒排期：暂时不可读取。"
-
-    tasks = snapshot["active_tasks"]
-    def sort_key(task):
-        if task.trigger_type == "datetime":
-            return (0, str(task.trigger_config.get("datetime") or ""))
-        return (1, str(task.created_at or ""))
-
-    tasks = sorted(tasks, key=sort_key)
-    lines = [
-        "当前查岗与提醒排期（定时任务库）：",
-        f"近24小时 AI 安排查岗 {snapshot['recent_checkup_count']} 次；"
-        f"当前待执行查岗 {snapshot['active_checkup_count']} 项、"
-        f"提醒 {snapshot['active_reminder_count']} 项。",
-    ]
-    if not tasks:
-        lines.append("当前没有待执行任务。")
-    for task in tasks[:12]:
-        if task.trigger_type == "datetime":
-            raw_time = str(task.trigger_config.get("datetime") or "")
-            try:
-                time_label = datetime.fromisoformat(raw_time).strftime("%m月%d日 %H:%M")
-            except ValueError:
-                time_label = "时间未确认"
-        else:
-            time_label = f"周期 {str(task.trigger_config.get('cron') or '?')[:32]}"
-        kind = "查岗" if task.task_type == "self_task" and task.title.startswith("查岗") else (
-            "提醒" if task.task_type in {"reminder", "message", "inconsistency"} else "自主任务"
-        )
-        title = " ".join(str(task.title or "").split())[:60]
-        lines.append(f"- {time_label}｜{kind}｜{title}")
-    if snapshot["active_count"] > len(tasks[:12]):
-        lines.append(f"另有 {snapshot['active_count'] - len(tasks[:12])} 项待执行任务未展开。")
-    return "\n".join(lines)
+def parse_checkup_instruction(instruction):
+    match = _CHECKUP_RE.fullmatch(instruction.strip())
+    if not match:
+        raise ValueError('invalid_checkup_request')
+    minutes, reason = int(match.group(1)), match.group(2).strip()
+    if not 1 <= minutes <= 1440 or not reason:
+        raise ValueError('invalid_checkup_request')
+    return {'delay_minutes': minutes, 'reason': reason}
 
 
 def split_output(
@@ -79,48 +52,82 @@ def split_output(
         return visible, band_request, None, error
 
     visible = strip_tool_protocol_text(raw, _TOOLS)
-    if len(directives) > 2 or len({item.tool for item in directives}) != len(directives):
+    if len({item.tool for item in directives}) != len(directives):
         return visible, None, None, "multiple_actions"
 
     band_request = None
-    checkup_request = None
+    requests = []
     for directive in directives:
         if directive.tool == "band_touch":
             params = {"note": directive.instruction} if directive.instruction else {}
             band_request = {"tool": "band_touch", "parameters": params}
+        elif directive.tool == 'manage_scheduled_task':
+            from task_scheduler.schedule_actions import compile_management
+            request = compile_management(directive.instruction, allow_opaque_ids=True)
+            if request is None:
+                return visible, None, None, 'invalid_schedule_management'
+            requests.append(request)
+        elif directive.tool == 'checkup_now':
+            if not directive.instruction.strip():
+                return visible, None, None, "invalid_checkup_request"
+            requests.append({'action': 'now', 'reason': directive.instruction.strip()})
         else:
-            match = _CHECKUP_RE.fullmatch(directive.instruction.strip())
-            if not match:
+            try:
+                requests.append(parse_checkup_instruction(directive.instruction))
+            except ValueError:
                 return visible, None, None, "invalid_checkup_request"
-            minutes = int(match.group(1))
-            reason = match.group(2).strip()
-            if not 1 <= minutes <= 1440 or not 1 <= len(reason) <= 120:
-                return visible, None, None, "invalid_checkup_request"
-            checkup_request = {"delay_minutes": minutes, "reason": reason}
+    checkup_request = requests[0] if len(requests) == 1 else ({'actions': requests} if requests else None)
     return visible, band_request, checkup_request, ""
 
 
 async def schedule_request(
     request: Optional[dict[str, Any]],
+    *, session_id: str = '', separate_from=None,
 ) -> tuple[Optional[dict[str, Any]], dict[str, Any]]:
-    """Persist a single self task; task execution owns future sensing."""
+    """Create or manage one schedule; task execution owns future sensing."""
     if request is None:
         return None, {"requested": False, "status": "not_requested"}
+    if isinstance(request.get('actions'), list):
+        records, audits = [], []
+        for item in request['actions']:
+            try:
+                record, audit = await schedule_request(item, session_id=session_id, separate_from=separate_from)
+            except Exception as exc:
+                name = 'manage_scheduled_task' if item.get('action') in {'list', 'delete'} else 'schedule_checkup'
+                record = {'tool': name, 'status': 'failure', 'success': False,
+                          'result': '本项操作未完成', 'error': type(exc).__name__}
+                audit = {'requested': True, 'status': 'failure'}
+            records.extend(record_list(record))
+            audits.append(audit)
+        return records, {'requested': True, 'status': 'success' if all(a.get('status') == 'success' for a in audits) else 'partial', 'actions': audits}
+    if request.get('action') == 'now':
+        try:
+            from task_scheduler.checkup_actions import observe_now
+            record = await observe_now(str(request.get('reason') or ''), session_id=session_id)
+            return record, {'requested': True, 'status': record['status']}
+        except Exception as exc:
+            record = {'tool': 'checkup_now', 'description': '现在看看人类伙伴', 'success': False,
+                      'status': 'failure', 'result': '立即查岗未完成', 'error': type(exc).__name__}
+            return record, {'requested': True, 'status': 'failure'}
+    if request.get('action') in {'list', 'delete'}:
+        from task_scheduler.schedule_actions import execute_management
+        return await execute_management(request)
     minutes = request.get("delay_minutes")
     reason = str(request.get("reason") or "").strip()
     if (isinstance(minutes, bool) or not isinstance(minutes, int)
-            or not 1 <= minutes <= 1440 or not 1 <= len(reason) <= 120):
+            or not 1 <= minutes <= 1440 or not reason):
         return None, {"requested": True, "status": "rejected"}
 
     from task_scheduler.manager import get_global_task_manager
     from task_scheduler.models import TaskCreateRequest
 
+    from task_scheduler.database import ScheduleOverlap, create_self_task_once
     when = datetime.now() + timedelta(minutes=minutes)
     manager = get_global_task_manager()
     try:
-        task = manager.create_task(TaskCreateRequest(
+        task, created = create_self_task_once(TaskCreateRequest(
             title=f"查岗：{reason[:32]}",
-            description="AI 自主安排的一次定时查岗",
+            description="K 自主安排的一次定时查岗",
             reason=reason,
             task_type="self_task",
             trigger_type="datetime",
@@ -137,24 +144,43 @@ async def schedule_request(
             ),
             max_rounds=2,
             trigger_window_seconds=300,
-        ))
+        ), separate_from=separate_from)
+    except ScheduleOverlap as exc:
+        return {'tool': 'schedule_checkup', 'success': False, 'status': 'failure',
+                'result': str(exc), 'error': str(exc)}, {'requested': True, 'status': 'failure'}
     except Exception as exc:
-        return None, {"requested": True, "status": "failure", "error": type(exc).__name__}
+        return {'tool': 'schedule_checkup', 'success': False, 'status': 'failure',
+                'result': '延时查岗排期未建立', 'error': type(exc).__name__}, {
+                    "requested": True, "status": "failure", "error": type(exc).__name__}
 
     # The task is already durable. A failed UI refresh must not make creation
     # look like a failure (or invite a duplicate retry).
-    try:
-        await manager.broadcast_update()
-    except Exception:
-        pass
+    if created:
+        try:
+            await manager.broadcast_update()
+        except Exception:
+            pass
 
     record = {
         "tool": "schedule_self_task",
-        "description": f"安排了 {minutes} 分钟后的一次查岗",
-        "result": f"已安排在 {when.strftime('%m月%d日 %H:%M')} 执行",
+        "description": f"安排了 {minutes} 分钟后的一次查岗" if created else "沿用已有查岗排期",
+        "result": f"已安排在 {when.strftime('%m月%d日 %H:%M')} 执行" if created else f"已安排「{task.title}」，沿用原排期。",
         "success": True,
         "status": "success",
         "delivery": "ui_only",
         "extra_data": {"task_id": task.id},
     }
+    from task_scheduler.reminder_presentation import schedule_receipt
+    record['extra_data'].update(schedule_receipt(task, 'created' if created else 'existing'))
     return record, {"requested": True, "status": "success", "task_id": task.id}
+
+
+def record_list(value):
+    """Single-action legacy callers and a current batch share one receipt shape."""
+    from uuid import uuid4
+    from time_utils import now_iso
+    records = value if isinstance(value, list) else ([value] if value else [])
+    for record in records:
+        record.setdefault('event_id', f'tool_event:{uuid4()}')
+        record.setdefault('completed_at', now_iso())
+    return records

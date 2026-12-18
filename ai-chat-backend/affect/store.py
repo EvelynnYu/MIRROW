@@ -8,6 +8,7 @@
 from __future__ import annotations
 
 import json
+from contextvars import ContextVar
 import hashlib
 import re
 import sqlite3
@@ -90,7 +91,7 @@ DEFAULT_SETTINGS: dict[str, Any] = {
     "open_loop_foreground_limit": 6,
     "open_loop_related_limit": 3,
     "open_loop_due_limit": 2,
-    "prompt_version": "affect-v2-components-5",
+    "prompt_version": "affect-v2-components-9",
     "schema_version": 2,
 }
 
@@ -149,12 +150,17 @@ class AffectStore:
     """
 
     def __init__(self, db_path: str | Path = DEFAULT_DB_PATH):
+        self._batch_connection = ContextVar('affect_batch_connection', default=None)
         self.db_path = Path(db_path)
         self.db_path.parent.mkdir(parents=True, exist_ok=True)
         self._init_db()
 
     @contextmanager
     def _connect(self) -> Iterator[sqlite3.Connection]:
+        batch = self._batch_connection.get()
+        if batch is not None:
+            yield batch
+            return
         conn = sqlite3.connect(str(self.db_path), timeout=10.0)
         conn.row_factory = sqlite3.Row
         conn.execute("PRAGMA foreign_keys=ON")
@@ -163,6 +169,20 @@ class AffectStore:
                 yield conn
         finally:
             conn.close()
+
+    @contextmanager
+    def component_batch(self):
+        """Group component changes and their causal checks in one transaction."""
+        if self._batch_connection.get() is not None:
+            yield
+            return
+        with self._connect() as db:
+            db.execute("BEGIN IMMEDIATE")
+            token = self._batch_connection.set(db)
+            try:
+                yield
+            finally:
+                self._batch_connection.reset(token)
 
     def _init_db(self) -> None:
         with self._connect() as conn:
@@ -1368,7 +1388,7 @@ class AffectStore:
                     (status, now_iso(), source_type, source_id, int(source_revision)),
                 )
                 rows = conn.execute(
-                    """SELECT component_id,source_refs_json FROM affect_components
+                    """SELECT * FROM affect_components
                     WHERE status IN ('active','provisional')"""
                 ).fetchall()
             else:
@@ -1379,7 +1399,7 @@ class AffectStore:
                     (status, now_iso(), source_type, source_id),
                 )
                 rows = conn.execute(
-                    """SELECT component_id,source_refs_json FROM affect_components
+                    """SELECT * FROM affect_components
                     WHERE status IN ('active','provisional')"""
                 ).fetchall()
             # Remove body-bearing compatibility/episode material immediately.
@@ -1430,7 +1450,16 @@ class AffectStore:
                     if isinstance(ref, dict)
                     and str(ref.get("relation", "causal")) in {"causal", "self_report"}
                     and self.source_ref_valid(ref)
+                    and (row["owner"] != "k_self" or row["authorship"] == "human_correction"
+                         or ref.get("relation") == "self_report")
                 ]
+                recovered = None
+                self_authored = row["owner"] == "k_self" and row["authorship"] in {"k_self_report", "k_activity_settlement"}
+                if root_matches and remaining_roots and self_authored:
+                    from .source_rebase import surviving_self_report
+                    recovered = surviving_self_report(conn, self.db_path.parent, dict(row), remaining)
+                    if recovered is None:
+                        remaining_roots = []
                 if root_matches and not remaining_roots:
                     affected.append(str(row["component_id"]))
                     conn.execute(
@@ -1439,6 +1468,15 @@ class AffectStore:
                         WHERE component_id=?""",
                         (json_dumps(remaining), now_iso(), now_iso(), row["component_id"]),
                     )
+                elif recovered is not None:
+                    conn.execute("""UPDATE affect_components SET source_refs_json=?,reason='未知原因',
+                        initial_intensity=?,persistence_class=?,half_life_seconds=?,last_reinforced_at=?,
+                        family=?,valence=?,arousal=?,agency=?,parent_transition_id=?,branch_state='rebased',
+                        appraisal_json='{}',updated_at=? WHERE component_id=?""",
+                        (json_dumps(recovered['source_refs']), recovered['initial_intensity'],
+                         recovered['persistence_class'], recovered['half_life_seconds'], recovered['last_reinforced_at'],
+                         recovered['family'], recovered['valence'], recovered['arousal'], recovered['agency'],
+                         recovered['parent_transition_id'], now_iso(), row['component_id']))
                 else:
                     # A current component with another valid causal root can
                     # survive as a rebased branch.  Its old combined reason is
@@ -1446,7 +1484,7 @@ class AffectStore:
                     # cannot linger in the ordinary monitor or renderer.
                     conn.execute(
                         """UPDATE affect_components SET source_refs_json=?,branch_state='rebased',
-                        reason='经仍有效的独立证据延续',appraisal_json='{}',updated_at=?
+                        reason='未知原因',appraisal_json='{}',updated_at=?
                         WHERE component_id=?""",
                         (json_dumps(remaining), now_iso(), row["component_id"]),
                     )

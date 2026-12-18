@@ -107,7 +107,7 @@ def scene_start_date():
 def planner_for_ingest(source, config=None, *, memory_db_path=None, formal_dates=()):
     """Old days change geometry only by an explicit upgrade or its publication."""
     start = scene_start_date()
-    from .formal_box_policy import start_date as formal_start, for_day, published_dates, storage_day
+    from .formal_box_policy import start_date as formal_start, for_day, published_dates
     selected = frozenset(formal_dates) | published_dates(memory_db_path,
         getattr(config, 'source_namespace', 'mainline'))
     if not start and not formal_start() and not selected:
@@ -117,8 +117,7 @@ def planner_for_ingest(source, config=None, *, memory_db_path=None, formal_dates
     class RolloutPlanner(SceneReplayPlanner):
         def plan_active_date(self, active_date):
             if active_date in selected:
-                base = ReplayPlanner(self.source, self.config).plan_active_date(active_date)
-                return storage_day(self.source, base, self.config)
+                return ReplayPlanner(self.source, self.config).plan_active_date(active_date, formal=True)
             if not for_day(active_date) and (not start or active_date < start):
                 return ReplayPlanner(self.source, config).plan_active_date(active_date)
             return super().plan_active_date(active_date)

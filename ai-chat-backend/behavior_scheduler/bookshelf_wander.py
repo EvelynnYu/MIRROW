@@ -32,11 +32,13 @@ def _tool_name(row) -> str:
         return ""
 
 
-def wander_documents(*, limit: int = 200, date: str = ""):
+def wander_documents(*, limit: int = 200, date: str = "", offset: int = 0, strict: bool = False):
     """Bounded index documents; full detail is resolved only by read_event."""
     from .bookshelf_search import SearchDocument, sanitize_archive_text
     db = _chronicle_db()
     if not Path(db).exists():
+        if strict:
+            raise FileNotFoundError("activity archive unavailable")
         return []
     where = "event_type='wander_activity'"
     args: list = []
@@ -48,11 +50,13 @@ def wander_documents(*, limit: int = 200, date: str = ""):
         conn.row_factory = sqlite3.Row
         rows = conn.execute(
             f"SELECT * FROM conversation_messages WHERE {where} "
-            "ORDER BY timestamp DESC LIMIT ?",
-            (*args, max(1, min(int(limit or 200), 500))),
+            "ORDER BY timestamp DESC, message_id LIMIT ? OFFSET ?",
+            (*args, max(1, min(int(limit or 200), 500)), max(0, offset)),
         ).fetchall()
         conn.close()
     except sqlite3.Error:
+        if strict:
+            raise
         return []
     documents = []
     for row in rows:
@@ -140,6 +144,11 @@ def _workshop_details(refs):
 
 def _domain_detail(item, refs, *, session_id=''):
     kind = item.get("kind")
+    if kind == 'bookshelf':
+        from wander_manager.bookshelf_roam import prompt_material
+        frozen = item.get('reading') or {}
+        return [prompt_material({'bookshelf_items': frozen.get('items', []),
+                                 'unread_items': frozen.get('unread_items', []), 'candidates': []})]
     if kind == 'xhs_interactions':
         if isinstance(item.get('interaction_snapshot'), dict):
             from xhs_interactions.projection import project
@@ -153,11 +162,12 @@ def _domain_detail(item, refs, *, session_id=''):
         return ["工作坊材料：这条活动是旧格式，没有结构化作品引用；"
                 "完整内容仍保存在原始活动记录和作品柜中。"]
     if kind == "checkup":
+        from wander_manager.experience_presentation import state_text
         conclusion = str(item.get("conclusion") or "uncertain")
         execution = str(item.get("execution_status") or "unknown")
         from checkup_assessment import goal_assessment_text
         return list(filter(None, [
-            f"查岗来源回执：{item.get('source_status') or conclusion}（执行={execution}）；不代表目标已确认，逐来源明细不回放。",
+            f"查岗来源取得情况：{state_text(item.get('source_status') or conclusion)}；执行{state_text(execution)}。逐项观察保存在查岗记录中。",
             goal_assessment_text(item.get('goal_assessment')),
         ]))
     if kind == "game":
@@ -172,6 +182,9 @@ def _domain_detail(item, refs, *, session_id=''):
                             if title else "一首曲目")
                 + ("；" + str(receipt.get("fact")) if receipt.get("fact") else "") + "。"]
     if kind == "reading":
+        if (item.get('reading') or {}).get('messages'):
+            from memory_v2.experience_material import project_material
+            return [project_material(item)]
         count = str(item.get("displayed_message_count") or "").strip()
         return ["回看历史对话摘录" + (f" {count} 条" if count else "")
                 + "；原文在历史对话。"]
@@ -207,9 +220,12 @@ def read_event(event_id: str):
     details: list[str] = []
     for item in materials:
         details.extend(_domain_detail(item, refs, session_id=str(row['session_id'] or '')))
-    text = "\n".join(part for part in [summary, *details] if part)
+    details = list(dict.fromkeys(part for part in details if part))
+    # Keep each source once if the summary already includes it.
+    text = "\n".join([summary, *(part for part in details if part not in summary)])
     return {"status": "ok", "event_id": str(event_id),
-            "timestamp": str(row["timestamp"] or ""), "text": text, "refs": refs}
+            "timestamp": str(row["timestamp"] or ""), "text": text, "refs": refs,
+            "summary": summary, "details": details}
 
 
 __all__ = ["wander_documents", "read_event"]

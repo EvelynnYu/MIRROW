@@ -20,6 +20,19 @@ async def acknowledge_day_end_issue(issue_id: str, body: dict):
         raise HTTPException(409, '问题仍未解决或回执已更新，请刷新后核对。')
     return {'ok': True}
 
+@router.post('/api/system/day-end-issues/{issue_id}/retry')
+async def retry_day_end_issue(issue_id: str):
+    from day_end_issue_retry import retry_issue
+    try:
+        return await retry_issue(issue_id)
+    except HTTPException:
+        raise
+    except LookupError as exc:
+        raise HTTPException(404, str(exc)) from exc
+    except ValueError as exc:
+        raise HTTPException(409, str(exc)) from exc
+
+
 @router.get('/api/whoami')
 async def whoami(request: Request):
     """返回客户端 IP，用于验证 Tailscale 连通性和 IP 白名单"""
@@ -171,6 +184,15 @@ async def context_inspection_detail(call_id: str, request: Request):
     if snapshot is None:
         raise HTTPException(status_code=404, detail='此快照已过期或尚未采集')
     return JSONResponse(snapshot, headers={'Cache-Control': 'no-store'})
+
+@router.get('/api/debug/context-usage-history')
+async def context_usage_history(request: Request, recipe: str = '', limit: int = 30):
+    from context_inspection import require_private_inspection
+    from prompt_ledger import read_recipe_usage_history
+    from fastapi.responses import JSONResponse
+    require_private_inspection(request)
+    return JSONResponse({'items': read_recipe_usage_history(recipe=recipe, limit=limit)}, headers={'Cache-Control': 'no-store'})
+
 
 @router.get('/neurons')
 async def get_neuron_status():

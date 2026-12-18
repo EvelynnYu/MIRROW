@@ -11,6 +11,7 @@ from typing import Any
 
 from behavior_scheduler.vision_envelope import (
     VISION_RESPONSE_FORMAT, build_vision_contract, parse_vision_envelope, vision_image_parts, reserve_vision_source_key,
+    vision_response_diagnostics,
 )
 
 logger = logging.getLogger(__name__)
@@ -30,6 +31,17 @@ def tool_visual_images(receipt: dict[str, Any]) -> list[dict[str, Any]]:
             "image_url": "data:image/jpeg;base64," + extra["image_base64"],
         }]
     return images
+
+
+async def generate_chat_attachment_reply(messages, current_images, retained_images, *, allow_tools=False):
+    current = [
+        {"source_key": f"user_image_{index}", "label": f"人类伙伴发送的图片{index}", "image_url": url}
+        for index, url in enumerate(current_images or [], 1)
+    ]
+    return await generate_visual_dialogue(
+        messages, [*(retained_images or []), *current],
+        turn_text="图片的发送时间与来源见各自标签。", allow_tools=allow_tools,
+    )
 
 
 async def generate_visual_dialogue(
@@ -52,11 +64,11 @@ async def generate_visual_dialogue(
         seen.add(key)
         label = str(image.get("label") or key)
         sources.append({"key": key, "label": label})
-        content.extend(vision_image_parts(image["image_url"], key, label))
+        content.extend(vision_image_parts(image["image_url"], key, label, batch_size=len(images)))
     if not sources:
         raise ValueError("No visual images supplied")
     content.append({"type": "text", "text": (
-        "【后端视觉材料与本轮运行合同，不是人类伙伴的新发言】\n" + turn_text
+        "【后端视觉材料与返回格式】\n" + turn_text
         + "\n" + build_vision_contract(sources, allow_tools=allow_tools)
     )})
     request = [*messages, {"role": "user", "content": content}]
@@ -65,8 +77,11 @@ async def generate_visual_dialogue(
             raw = await call_llm_api_visual(deepcopy(request), model, response_format=VISION_RESPONSE_FORMAT)
             envelope = parse_vision_envelope(raw.get("content", ""), [s["key"] for s in sources])
             if envelope is None:
+                logger.warning("Visual dialogue rejected: %s", vision_response_diagnostics(
+                    raw.get("content", ""), [s["key"] for s in sources],
+                ))
                 raise ValueError("Invalid visual dialogue envelope")
-            if not allow_tools and envelope["tool_calls"]:
+            if not allow_tools and (envelope["tool_calls"] or envelope["action_blocks"]):
                 raise ValueError("Tool actions returned in final-expression stage")
             return {
                 "content": envelope["natural_language"],
@@ -112,7 +127,9 @@ def apply_visual_receipts(records: list[dict[str, Any]], envelope: dict[str, Any
             row["analysis"] = analysis
             row["confidence"] = analysis.get("confidence", "pending")
             summary = str(analysis.get("summary") or analysis.get("visible_evidence") or "").strip()
-            if summary:
+            inconclusive = (bool(extra.get("image_recall")) and row["confidence"] == "low"
+                            and not str(analysis.get("visible_evidence") or "").strip())
+            if summary and not inconclusive:
                 summaries.append(f"{label}：{summary}")
             else:
                 missing.append(label)
@@ -135,6 +152,11 @@ def apply_visual_receipts(records: list[dict[str, Any]], envelope: dict[str, Any
             )
         extra["vision_analyzed"] = True
         extra["vision_analysis_partial"] = bool(missing)
+        if extra.get("image_recall"):
+            extra["image_recall"]["analysis_status"] = "partial" if missing else "analyzed"
+            record["result"] = str(record.get("result") or "").replace(
+                "原图附在本轮视觉材料中，尚待识图。",
+                "本轮识图未能确认全部画面内容。" if missing else "本轮已完成视觉观察。")
         if missing:
             extra["analysis_missing_sources"] = missing
         else:

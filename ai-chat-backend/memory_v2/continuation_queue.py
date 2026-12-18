@@ -4,8 +4,18 @@ from pathlib import Path
 import sqlite3
 
 
+def date_scope(targets):
+    if targets is None:
+        return '', ()
+    import json
+    return ' AND s.active_date IN (SELECT value FROM json_each(?))', (json.dumps(sorted(targets)),)
+
+
 def ordered_dates(db_path, dates, *, source_namespace):
     """Saved outputs first, then least recently attempted; validation stays in the loader."""
+    dates = set(dates)
+    if len(dates) <= 1:
+        return tuple(dates)
     with closing(sqlite3.connect(Path(db_path).resolve().as_uri() + '?mode=ro', uri=True)) as db:
         db.row_factory = sqlite3.Row
         last = dict(db.execute('''

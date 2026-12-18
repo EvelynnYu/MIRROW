@@ -18,9 +18,12 @@ interface Props {
   saveCovenantSettings: (settings: CovenantSettings) => Promise<boolean>;
   longTextCardFullContext: boolean;
   onLongTextCardFullContextChange: (value: boolean) => void;
+  imageRetentionTurns: number;
+  imageRetentionSaving: boolean;
+  onImageRetentionTurnsChange: (value: number) => Promise<void>;
 }
 
-export const SettingsGeneralTab: React.FC<Props> = ({ autoStart, autoStartLoaded, toggleAutoStart, autoPlayVoice, toggleAutoPlayVoice, clearChat, clearOldMessages, covenantSettings, saveCovenantSettings, longTextCardFullContext, onLongTextCardFullContextChange }) => {
+export const SettingsGeneralTab: React.FC<Props> = ({ autoStart, autoStartLoaded, toggleAutoStart, autoPlayVoice, toggleAutoPlayVoice, clearChat, clearOldMessages, covenantSettings, saveCovenantSettings, longTextCardFullContext, onLongTextCardFullContextChange, imageRetentionTurns, imageRetentionSaving, onImageRetentionTurnsChange }) => {
   return (
     <>
 
@@ -56,6 +59,22 @@ export const SettingsGeneralTab: React.FC<Props> = ({ autoStart, autoStartLoaded
         onSave={saveCovenantSettings}
       />
       <div className="settings-section"><h4>长文小卡片</h4><label className="toggle"><input type="checkbox" checked={longTextCardFullContext} onChange={e => onLongTextCardFullContextChange(e.target.checked)} /><span className="toggle-slider"></span>后续轮次继续注入长文卡片原文</label><p className="help-text">首次发送始终注入全文；关闭后，AI 在后续轮次只会看到你填写的标题。</p></div>
+      <div className="settings-section">
+        <h4>聊天图片</h4>
+        <label>
+          图片保留
+          <select
+            value={imageRetentionTurns}
+            disabled={imageRetentionSaving}
+            onChange={event => void onImageRetentionTurnsChange(Number(event.target.value))}
+            aria-label="图片保留的后续用户消息数"
+          >
+            {Array.from({ length: 21 }, (_, value) => <option key={value} value={value}>{value}</option>)}
+          </select>
+          条后续用户消息
+        </label>
+        <p className="help-text">{imageRetentionSaving ? '正在保存…' : 'AI 生成和你发送的图片都会随接下来的 N 条用户消息再次进入视觉上下文。超过 N 条后保留【图片消息】和已有文字描述。设为 0 时不额外保留。'}</p>
+      </div>
 
       {/* 操作 */}
       <div className="settings-section">

@@ -19,6 +19,7 @@ class ScreenshotTool(BaseTool):
     """电脑截屏工具，使用视觉模型分析"""
 
     name = "take_screenshot"
+    pro_guide = '查看人类伙伴电脑屏幕上的网页、窗口、画面或文字。说明想看什么。'
     single_use = True  # 每轮对话只截一次屏
     description = "截取当前电脑屏幕画面并分析。当用户想让你看屏幕上的内容、桌面、网页、窗口时使用。"
 

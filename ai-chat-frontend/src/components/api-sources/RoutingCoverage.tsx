@@ -1,11 +1,10 @@
 export default function RoutingCoverage() {
-  return <details className="api-batch-switch">
-    <summary>路由覆盖与保留的专用入口</summary>
-    <p>上方大类策略覆盖主聊天、最终表达、结构化节点、日总结与认知整理。保存大类策略后，未设置独立顺位的节点统一继承。</p>
-    <ul>
-      <li>主聊天只选择 DS Pro；漫想、哨兵、提醒与会客最终表达只选择 DS Flash。各节点保留原有思考与输出合同。</li>
-      <li>已执行的工具与已提交的认知阶段不会因换线重复运行；后台只重试尚未完成的模型调用。</li>
-      <li>视觉／OCR、语音转写和未接入的旧纪念日识别仍由专用入口管理。</li>
+  return <details className="api-node-list">
+    <summary>当前全部模型与供应覆盖范围</summary>
+    <ul className="api-footnote">
+      <li>主聊天可在设置页选择主流模型供应商线路；下方任务顺位同时覆盖高/低缓存组与所有已登记内部节点。</li>
+      <li>最终表达可独立或统一选择已配置的主流模型来源；保留各节点材料与输出合同。</li>
+      <li>独立工具调用与辅助任务沿用任务配置中的可用顺位与超限设置。</li>
     </ul>
   </details>;
 }

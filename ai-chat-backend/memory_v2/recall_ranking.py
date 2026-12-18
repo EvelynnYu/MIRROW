@@ -1,11 +1,61 @@
 """Ranking signals; stored meaningful terms supplement full-summary semantics."""
-from .recall import _normalized, _character_grams, _term_matches
+from .recall import _normalized, _character_grams, _term_matches, _word_query_terms, _word_coverage
+
+
+def _broad_overlap(query, hit) -> bool:
+    """Permit passage semantic verification when character grams broadly overlap the hit."""
+    from .recall_occurrence import normalize_occurrences
+
+    grams = _character_grams(normalize_occurrences(query.text))
+    seen = set().union(*(_character_grams(normalize_occurrences(f)) for f in hit.document.search_fields))
+    return bool(grams) and len(grams & seen) / len(grams) >= .20
+
+
+def subject_reading(result, query, source, scorer):
+    """On a subject mention, introduce it before showing earlier searches for it."""
+    import re
+    from dataclasses import replace
+    from .recall_admission import has_recall_support
+    from .tool_source_projection import is_lookup_record
+
+    term = query.text.strip(' \t\r\n!！?？。~～…')
+    if not re.fullmatch(r'[\w·-]+(?: [\w·-]+){0,3}', term) or len(term) > 64:
+        return result
+    receipts = [h for h in result.hits if h.document.tool_receipts_only]
+    facts = [h for h in result.hits if h.document.source_layer == 'event' and not h.document.tool_receipts_only
+             and _term_matches(term, h.document.semantic_text) and has_recall_support(h)]
+    if not receipts or not facts:
+        return result
+    ids = tuple(dict.fromkeys(mid for h in receipts for mid in h.document.source_message_ids))
+    rows = {r.message_id for r in source.read_message_ids(ids)
+            if r.role == 'event' and r.event_type == 'tool_event' and is_lookup_record(r.content)}
+    lookups = {h.document.document_id for h in receipts if h.document.source_message_ids
+               and rows.issuperset(h.document.source_message_ids)}
+    if not lookups:
+        return result
+    lead = facts[0]
+    if scorer and len(facts) > 1:
+        prompt = f'{term}是谁，叫什么名字，名字是怎么来的？'
+        # A name introduction may be one sentence in a long, multi-turn box.
+        passages = [(h, sentence) for h in facts for sentence in
+                    [s for s in re.split(r'[。；;！？\n]', h.document.semantic_text) if _term_matches(term, s)][:4]]
+        try:
+            scores = scorer(prompt, [sentence for _, sentence in passages])
+            if passages and len(scores) == len(passages):
+                lead = passages[max(range(len(passages)), key=scores.__getitem__)][0]
+        except (OSError, ValueError, RuntimeError):
+            pass  # The original fact ranking already has recall support.
+    ordered = [lead, *(h for h in result.hits if h is not lead and h.document.document_id not in lookups),
+               *(h for h in result.hits if h.document.document_id in lookups)]
+    return replace(result, hits=tuple(ordered))
 
 
 def independent_evidence(document, query, semantic, context, matched, rarity):
     """Choose the strongest independent, source-backed reason for a box."""
     if not query.private_dialogue:
         return '', 0.
+    if document.document_id in query.source_match_box_ids and query.exact_source_match:
+        return 'matching_original_exchange', max(.85, semantic or 0.)
     if query.located_box_id and query.located_box_id == document.document_id:
         return query.located_box_reason or 'shared_statement', semantic or 0.
     if any(rarity.get(term, 0.) >= .55 and
@@ -51,7 +101,8 @@ def check_name_qualification(hits, query, scorer):
         if len(groups) == 1 and all(hits[i].contextual_reason == 'name_without_topic_support' for i in indices):
             name = hits[indices[0]].matched_keywords[0]
             for i, hit in enumerate(hits):
-                if not hit.direct_match and not hit.matched_keywords and not _term_matches(name, hit.document.search_text):
+                if not hit.direct_match and not hit.matched_keywords and not any(
+                        _term_matches(name, field) for field in hit.document.search_fields):
                     hits[i] = replace(hit, contextual_reason='name_without_topic_support')
     return hits
 
@@ -72,7 +123,7 @@ def check_box_passages(hits, query, scorer):
     entries = []
     for i in shortlist:
         hit = hits[i]
-        if hit.contextual_reason or (not query.date_from and hit.lexical_score < .20):
+        if hit.contextual_reason or (not query.date_from and hit.lexical_score < .20 and not _broad_overlap(query, hit)):
             continue
         summary = hit.document.semantic_text
         sentences = re.split(r'[。！？；;\n]', summary)
@@ -98,13 +149,80 @@ def check_box_passages(hits, query, scorer):
                            contextual_reason='matching_box_passage')
 
 
+def _distinctive_clues(cue, summaries):
+    """Score independent words by how rarely they appear in this day's boxes."""
+    from collections import Counter
+    from math import log
+    from .continuation_content import content_terms
+    from .recall import _STOP_TERMS
+
+    # Either side can supply a complete word when speech and summary segment
+    # differently. Latin terms still require their original word boundaries.
+    cue = cue.casefold()
+    terms = set(content_terms(cue, min_length=1))
+    for summary in summaries.values():
+        terms.update(t for t in content_terms(summary, min_length=1) if t in cue)
+    terms = {t for t in terms - _STOP_TERMS if t in cue and _term_matches(t, cue)}
+    matches = {i: [t for t in terms if t in summary and _term_matches(t, summary)]
+               for i, summary in summaries.items()}
+    frequency = Counter(t for row in matches.values() for t in row)
+    evidence = []
+    count = len(summaries)
+    for i, words in matches.items():
+        spans = []
+        weight = 0.
+        for term in sorted(words, key=lambda t: (-len(t), frequency[t], t)):
+            if frequency[term] > max(1, count / 4):
+                continue
+            start = cue.index(term)
+            end = start + len(term)
+            if any(start < other_end and end > other_start for other_start, other_end in spans):
+                continue
+            spans.append((start, end))
+            weight += min(3, len(term)) * log((count + 1) / (frequency[term] + .5))
+        if len(spans) >= 2:
+            evidence.append((weight, i))
+    return sorted(evidence, reverse=True)
+
+
+def check_dated_box(hits, cue, summary_scores):
+    """Recover at most one missing box for an already date-scoped detail."""
+    from dataclasses import replace
+    from .recall_admission import has_recall_support
+
+    boxes = [i for i, hit in enumerate(hits) if hit.document.source_layer == 'event'
+             and len(hit.document.event_ids) == 1]
+    admitted = sum(has_recall_support(hits[i]) for i in boxes)
+    if len(boxes) < 2 or admitted >= 2:
+        return
+    similarity = {i: summary_scores[hits[i].document.document_id] for i in boxes}
+    first, second = sorted(boxes, key=similarity.get, reverse=True)[:2]
+    if similarity[first] < .40:
+        return
+    reason = 'dated_summary_lead'
+    if not admitted and similarity[first] >= .48 and similarity[first] - similarity[second] >= .025:
+        winner = first
+    else:
+        summaries = {i: hits[i].document.semantic_text.casefold() for i in boxes}
+        evidence = _distinctive_clues(cue, summaries)
+        if not evidence:
+            return
+        weight, winner = evidence[0]
+        if (similarity[winner] < .40 or len(evidence) > 1 and weight <= evidence[1][0] * 1.10):
+            return
+        reason = 'distinctive_dated_details'
+    hit = hits[winner]
+    if not hit.contextual_reason and not has_recall_support(hit):
+        hits[winner] = replace(hit, contextual_reason=reason, score=max(hit.score, similarity[winner]))
+
+
 def rank_signals(document, query, semantic, context, lexical, *, direct_match, lexical_allowed, thematic=None):
     terms = tuple(dict.fromkeys(document.keywords))
     matched = tuple(term for term in terms if len(_normalized(term)) >= 2
                     and _term_matches(term, query.text))
     keyword = 1.0 if matched else 0.0
-    query_grams = _character_grams(query.text)
-    topic = max((len(query_grams & _character_grams(text)) / max(1, len(query_grams))
+    tokens = _word_query_terms(query.text)
+    topic = max((_word_coverage(query.text, [t for t in tokens if _term_matches(t, text)], [text])
                  for text in document.topics), default=0.)
     # Stored terms already participate in search_text and lexical coverage.
     # A single metadata hit must not replace that coverage with a full point.

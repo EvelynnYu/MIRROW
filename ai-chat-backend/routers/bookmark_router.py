@@ -19,7 +19,7 @@ async def set_bookmark_context_window(request: Request):
     try:
         body = await request.json()
         value = int(body.get("value", 3))
-        from wander_manager.event_handlers import set_bookmark_context_window
+        from wander_manager.historical_reader import set_bookmark_context_window
         set_bookmark_context_window(value)
         return {"status": "ok", "value": value}
     except Exception as e:

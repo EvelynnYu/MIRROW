@@ -29,9 +29,9 @@ def create_recheck_llm_generator(
     ) -> dict[str, str]:
         extra = ""
         if reason:
-            extra += f"\n设置此提醒的原因：{reason}"
+            extra += f"\n任务历史创建原因：{reason}"
         if ai_context:
-            extra += f"\n上下文：{ai_context}"
+            extra += f"\n存档背景与本次流程回执：{ai_context}"
 
         if reminder_type == "inconsistency":
             task_info = f"查岗复查（第{stage}次）：你之前去问了：\"{original_message}\"{extra}"
@@ -73,57 +73,31 @@ def create_recheck_llm_generator(
                 "content": f"{persona}{extra}\n{task_info}",
             }]
 
-        if reminder_type == "inconsistency":
-            if stage == 1:
-                tone = "带一点在意和小情绪——已经给了她一次机会还没回，像是在等她解释"
-                action = "再问一次，语气带点小委屈"
-            elif stage == 2:
-                tone = "略微失落但不过分——像是在心里记了一笔，语气有小埋怨但不指责"
-                action = "最后问一次"
-            else:
-                tone = "把查岗结果自然地告诉她，带一点在意和小情绪，但不要质问"
-                action = "把这次查岗结果说出来"
-            prompt = f"""你注意到人类伙伴的行为和她说的话不一致，刚才去问了："{original_message}"
-她{'还没回复' if stage == 1 else '两次都没回复' if stage == 2 else '在后续查岗流程中仍没有回复'}。请以第一人称自然地{action}。
-语气要求：{tone}
-生成30-80字消息，直接输出，不要引号和标记。"""
-        else:
-            if stage == 1:
-                tone = '温和警告——轻轻提醒她，带一点「我在等你回复」的暗示，不要催促感'
-                action = '温和地再提醒一次'
-                situation = "她还没回复"
-            elif stage == 2:
-                tone = "记账语气——略微不满但绝不指责，像是在心里的小账本上记了一笔，语气可以带点小傲娇"
-                action = "最后试一次"
-                situation = "她两次提醒都没回复"
-            else:
-                tone = "自然、在意，但不要指责或宣称记账"
-                action = "在她按掉手机闹钟五分钟仍未回复后补充提醒一次"
-                situation = "她按掉了手机闹钟，但之后五分钟仍没有回复"
-            prompt = f"""你之前给人类伙伴发了提醒："{original_message}"（标题：{task_title}）
-{situation}。请以第一人称自然地{action}。
-语气要求：{tone}
-生成30-80字消息，直接输出，不要引号和标记。"""
-
-        from proactive_band_touch import output_instruction, split_output
-        messages.append({
-            "role": "system",
-            "content": prompt + "\n" + output_instruction(),
-        })
+        from .reminder_decision import DECISION_CONTRACT, parse_decision
+        from proactive_band_touch import output_instruction
+        from proactive_checkup import output_instruction as checkup_instruction
+        from context_builder.channel_projection import backend_turn
+        if built_result is None:
+            from .schedule_context import current_schedule_context
+            messages.append(backend_turn(current_schedule_context()))
+        messages.append(backend_turn(DECISION_CONTRACT + output_instruction() + '\n' + checkup_instruction()
+            + '本入口将查岗与排期动作写入 task_action 字符串。'
+            + "\n本次是复看，不是第一次到点。当前仍未收到结束此事件的回复；"
+              "具体闹钟动作以本次流程回执为准。旧‘不一致’类型是触发来源，不是当前核验结论。"))
         from llm_client import call_llm_api_flash
         from neuron_registry import neuron_trace
 
         with neuron_trace("reminder_recheck_generator", recipe="REMINDER_PUSH", model="Flash") as trace:
             trace.set_input(messages)
-            response = await call_llm_api_flash(messages, temperature=0.7, enable_thinking=True, usage_tag="reminder_recheck")
+            response = await call_llm_api_flash(messages, temperature=0.7, enable_thinking=True, usage_tag="reminder_recheck", json_mode=True)
             raw_message = (
                 str(response.get("content") or "")
                 if isinstance(response, dict)
                 else str(response or "")
             )
-            ai_message, band_request, band_parse_error = split_output(raw_message)
+            decision = parse_decision(raw_message)
             reasoning = str(response.get("reasoning") or "") if isinstance(response, dict) else ""
-            trace.set_output(ai_message)
+            trace.set_output(decision["message"])
 
         if built_result is not None:
             try:
@@ -132,14 +106,10 @@ def create_recheck_llm_generator(
             except Exception:
                 pass
 
-        from context_builder.proactive_output import clean_proactive_output
-
         return {
-            "message": clean_proactive_output(ai_message) or f"刚才提醒你 {task_title}，别忘了哦~",
+            **decision,
             "thinking": reasoning.strip(),
-            "model_source": response.get("model_source") if isinstance(response, dict) and ai_message.strip() else None,
-            "band_touch_request": band_request,
-            "band_touch_parse_error": band_parse_error,
+            "model_source": response.get("model_source") if isinstance(response, dict) else None,
         }
 
     return generate

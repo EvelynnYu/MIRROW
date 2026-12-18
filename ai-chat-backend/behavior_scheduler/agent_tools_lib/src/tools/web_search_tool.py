@@ -8,6 +8,7 @@ Multi-engine fallback: Sogou → 360 → Bing → Baidu.
 
 Tavily（2026-07-11）：SEARCH_PROVIDER=tavily 且有 TAVILY_API_KEY 时，走 Tavily
 search+extract（搜索+读正文一体，含 raw_content 正文）；失败自动回退内置免费引擎。
+DeepSeek：SEARCH_PROVIDER=deepseek 使用官方独立 Search API，与聊天模型无关。
 """
 
 import os
@@ -22,6 +23,7 @@ logger = logging.getLogger(__name__)
 
 class WebSearchTool(Tool):
     """Tool for performing web searches via direct HTTP requests."""
+    pro_guide = '搜索公开资料时写问题；细读指定网页时带完整网址。'
 
     single_use = True  # 搜索结果注入上下文后，Pro 不应重复调用
 
@@ -37,7 +39,7 @@ class WebSearchTool(Tool):
 
     def __init__(self):
         self.headers = {
-            'User-Agent': 'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/127.0.0.1 Safari/537.36'
+            'User-Agent': 'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/120.0.0.0 Safari/537.36'
         }
 
     @property
@@ -85,8 +87,11 @@ class WebSearchTool(Tool):
             max_results = min(max(1, input.get("max_results", 3)), 10)
             fetch_pages = min(max(0, input.get("fetch_pages", 2)), 5)
 
-            # Tavily 优先（search+extract 一体），失败自动回退内置免费引擎
+            # 搜索供应与主聊天模型独立；DeepSeek 失败明确返回，不冒充搜索材料。
             provider = os.getenv("SEARCH_PROVIDER", "builtin").strip().lower()
+            if provider == "deepseek":
+                from .deepseek_search import search
+                return search(query, max_results, fetch_pages)
             tavily_key = os.getenv("TAVILY_API_KEY", "").strip()
             if provider == "tavily" and tavily_key:
                 try:
@@ -138,7 +143,7 @@ class WebSearchTool(Tool):
                 break
             rc = (r.get('raw_content') or '').strip()
             if rc:
-                blocks.append(f"【正文摘录】{r.get('title', '')}\nURL: {r.get('url', '')}\n{rc[:1200]}")
+                blocks.append(f"【正文摘录】{r.get('title', '')}\nURL: {r.get('url', '')}\n{rc}")
         content = "\n".join(lines)
         if blocks:
             content += "\n\n以下是页面正文：\n\n" + "\n\n".join(blocks)
@@ -178,7 +183,7 @@ class WebSearchTool(Tool):
         except Exception:
             return ""
 
-    def _extract_page(self, url: str, char_cap: int = 1200) -> Tuple[Optional[str], str, Optional[str]]:
+    def _extract_page(self, url: str) -> Tuple[Optional[str], str, Optional[str]]:
         """抓取并提取单个页面正文。返回 (text|None, final_url, error|None)。
         自动跟随重定向（Sogou/Baidu 的跳转链接），并修正乱码编码。"""
         try:
@@ -197,13 +202,11 @@ class WebSearchTool(Tool):
         text = (self._extract_main_text(html, final_url) or "").strip()
         if not text:
             return None, final_url, "未提取到正文"
-        if len(text) > char_cap:
-            text = text[:char_cap] + "…"
         return text, final_url, None
 
     def _fetch_url(self, url: str) -> Dict[str, Any]:
         """深读单个 URL（query 以 http 开头时）。"""
-        text, final_url, err = self._extract_page(url, char_cap=3000)
+        text, final_url, err = self._extract_page(url)
         if not text:
             return {"type": "tool_response", "content": f"抓取失败或未提取到正文：{url}（{err or ''}）"}
         return {"type": "tool_response", "content": f"URL: {final_url}\n\n正文：\n{text}"}

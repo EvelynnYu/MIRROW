@@ -21,8 +21,11 @@ from .feeling_contract import is_machine_state_label as _is_machine_state_label
 from .gate import AffectGate
 from .parser import AffectValidationError, parse_flash_output, parse_flash_output_v2
 from .sidecar import CLOSE, OPEN, bind_sidecar, parse_affect_sidecar
-from .self_context import foreground_feelings, background_feelings, background_sentence, render_self_context, resonance_origin
+from .self_context import foreground_feelings, background_feelings, background_sentence, render_self_context
+from .feeling_contract import feeling_words
 from .self_contract import FEELING_NAME_INSTRUCTION, CURRENT_FEELING_EVIDENCE_INSTRUCTION
+from .resonance import RESONANCE_EVIDENCE_INSTRUCTION, validate_resonance_roots, resonance_phrase
+from .component_identity import latest_by_identity, matching_component
 from .active_day import read_active_days
 from .continuity import episode_view, continuity_text
 from .reported_state import reported_state
@@ -30,7 +33,7 @@ from .store import AffectStore, SnapshotConflict, get_affect_store, make_id, now
 
 logger = logging.getLogger(__name__)
 
-FLASH_PROMPT_VERSION = "affect-v2-components-5"
+FLASH_PROMPT_VERSION = "affect-v2-components-9"
 V2_PERSISTENCE_HALF_LIFE = {
     "momentary": 20 * 60.0,
     "situational": 3 * 3600.0,
@@ -91,14 +94,17 @@ def _renderer_text(value: Any, cap: int = 180) -> str:
             return ""
     except (TypeError, ValueError, json.JSONDecodeError):
         pass
+    # Strip technical references as units; numbers in authored prose are facts.
     text = re.sub(
-        r"\b(?:component|source|message|msg|assistant|user|episode|transition|checkin|wander)_[A-Za-z0-9:-]+\b",
+        r"(?<![A-Za-z0-9_])(?:source_id|component_id|message_id|episode_id|transition_id)\s*[:=]\s*[^，。；;\s]+",
+        "相关证据", text, flags=re.IGNORECASE,
+    )
+    text = re.sub(
+        r"(?<![A-Za-z0-9_])(?:component|source|message|msg|assistant|user|episode|transition|checkin|wander)_[A-Za-z0-9_:-]+",
         "相关证据",
         text,
         flags=re.IGNORECASE,
     )
-    text = re.sub(r"\b(?:source_id|component_id|message_id|episode_id|transition_id)\s*[:=]\s*[^，。；;\s]+", "相关证据", text, flags=re.IGNORECASE)
-    text = re.sub(r"(?<![A-Za-z])\d+(?:\.\d+)?(?![A-Za-z])", "", text)
     return text.strip()[:cap]
 
 
@@ -313,13 +319,14 @@ class AffectService:
         current_json = json.dumps(current, ensure_ascii=False, separators=(",", ":"))
         return (
             f"AFFECT_PROMPT_VERSION={FLASH_PROMPT_VERSION}\n"
-            "你是 MIRROW 的事实边界评价器，只判断人类伙伴当前/近期的情绪状态，不能替 AI 决定回复。\n"
-            "只能引用下方提供的 source_id；禁止编造 ID、把引用他人的话当作人类伙伴自述、把对象评价当成人类伙伴整体状态。\n"
-            "明确表达与推测要区分：explicit 只用于人类伙伴直接表达，inferred 用于语境推测。\n"
-            "证据不足必须返回 operation=no_change。标签可以自由组合，但必须返回严格 JSON，不要 Markdown。\n"
-            "operation 只能是 no_change/confirm/replace/clear；time_scope 只能是 current/recent_past/past。\n"
-            "输出字段：operation, observed_state{labels,description,intensity}, explicitness, confidence, time_scope, evidence[{source_id,excerpt}], reason。\n"
-            f"已有共振状态（仅供比较，不是事实证据）：{current_json}\n"
+            "你是 MIRROW 的情绪共振感知节点，只客观评估人类伙伴当前/近期的真实情绪状态（不介入 AI 的回复决策）。\n"
+            "判断准则：\n"
+            "- 证据来源仅限于下方提供的 source_id，区分人类伙伴本人直接表达（explicit）与语境推测（inferred），将他人引语或对象评价与人类伙伴自身状态分开。\n"
+            "- 证据不足时返回 operation=no_change。\n"
+            "输出合同（只返回严格 JSON，无 Markdown）：\n"
+            "- operation ∈ {no_change, confirm, replace, clear}；time_scope ∈ {current, recent_past, past}。\n"
+            "- 字段：operation, observed_state{labels,description,intensity}, explicitness, confidence, time_scope, evidence[{source_id,excerpt}], reason。\n"
+            f"已有共振状态（仅供对照，不作为新证据）：{current_json}\n"
             "可引用证据：\n" + ("\n".join(evidence_lines) or "- 无") + "\n"
         )
 
@@ -611,10 +618,12 @@ class AffectService:
         snapshot = self.store.get_snapshot()
         state = snapshot.get("self_state") or {}
         if not state:
-            return "AI自身情绪状态：目前没有新的持久化 self appraisal。"
+            return "你此刻心境平和，暂无新的情绪记录。"
+        from context_builder.provider_event_humanizer import format_local_clock
+        clock = format_local_clock(snapshot.get("updated_at", ""), seconds=False) or snapshot.get("updated_at", "")
         labels = "、".join(str(item) for item in state.get("labels", []) if item) or "未命名感受"
         text = (
-            f"AI自身情绪状态（快照 v{snapshot.get('version', 0)}，更新时间 {snapshot.get('updated_at', '')}）："
+            f"你当时的心情（更新于 {clock}）："
             f"主要感受：{labels}。"
         )
         if state.get("description"):
@@ -627,8 +636,8 @@ class AffectService:
         snapshot = self.store.get_snapshot()
         state = snapshot.get("resonance_state") or {}
         if not state:
-            return "AI对人类伙伴当前状态的共振理解：目前没有已接受的共振评价。"
-        labels = "、".join(str(item) for item in state.get("labels", []) if item) or "未命名状态"
+            return "暂未捕捉到人类伙伴当前明显的情绪波动。"
+        from context_builder.provider_event_humanizer import format_local_clock
         try:
             confidence = float(state.get("confidence", 0) or 0)
         except (TypeError, ValueError):
@@ -639,13 +648,15 @@ class AffectService:
             context_threshold = 0.45
         if confidence < context_threshold:
             return (
-                f"AI对人类伙伴当前状态的共振理解：已有评价置信度 {confidence:.2f}，"
-                f"低于上下文阈值 {context_threshold:.2f}，本轮不作为状态依据。"
+                f"你对人类伙伴情绪的感知：已有判断置信度 {confidence:.2f}，"
+                f"低于参考阈值 {context_threshold:.2f}，本轮暂不作依据。"
             )[: max(100, int(cap))]
+        labels = "、".join(str(item) for item in state.get("labels", []) if item) or "未命名状态"
+        clock = format_local_clock(state.get("updated_at", snapshot.get("updated_at", "")), seconds=False) or state.get("updated_at", snapshot.get("updated_at", ""))
         text = (
-            f"AI对人类伙伴当前状态的共振理解（更新时间 {state.get('updated_at', snapshot.get('updated_at', ''))}）："
-            f"状态：{labels}；判断类型：{state.get('explicitness', 'unknown')}；"
-            f"置信度：{confidence}；证据时间范围：{state.get('time_scope', 'unknown')}。"
+            f"你对人类伙伴当下情绪的感知（更新于 {clock}）："
+            f"状态：{labels}；判断方式：{state.get('explicitness', 'unknown')}；"
+            f"置信度：{confidence}；时间范围：{state.get('time_scope', 'unknown')}。"
         )
         if state.get("description"):
             text += f"描述：{_safe_text(state.get('description'), 240)}。"
@@ -747,36 +758,9 @@ class AffectService:
         return merged[-max(2, int(cap)):]
 
     def _equivalent_active_component(self, owner: str, incoming: dict[str, Any]) -> Optional[dict[str, Any]]:
-        """Find a conservative same-label component for reinforcement."""
-        label_key = self._normalized_component_label(incoming.get("label"))
-        if not label_key:
-            return None
-        target = incoming.get("target") or {}
-        incoming_target = str(incoming.get("target_id") or target.get("id") or "")
-        incoming_family = str(incoming.get("family") or "复杂/未归类")
-        dimensions = incoming.get("dimensions") or {}
-        incoming_dims = (
-            float(dimensions.get("valence", incoming.get("valence", 0)) or 0),
-            float(dimensions.get("arousal", incoming.get("arousal", .5)) or .5),
-            float(dimensions.get("agency", incoming.get("agency", 0)) or 0),
-        )
-        for candidate in self._v2_components(owner, include_expired=True):
-            if self._normalized_component_label(candidate.get("label")) != label_key:
-                continue
-            candidate_target = str(candidate.get("target_id") or "")
-            if incoming_target and candidate_target and incoming_target != candidate_target:
-                continue
-            candidate_family = str(candidate.get("family") or "复杂/未归类")
-            if incoming_family != candidate_family and "复杂/未归类" not in {incoming_family, candidate_family}:
-                continue
-            candidate_dims = (
-                float(candidate.get("valence", 0) or 0),
-                float(candidate.get("arousal", .5) or .5),
-                float(candidate.get("agency", 0) or 0),
-            )
-            if max(abs(left - right) for left, right in zip(incoming_dims, candidate_dims)) <= .35:
-                return candidate
-        return None
+        """Same name/object reuses one feeling; family and intensity may change."""
+        return matching_component(self._v2_components(owner, include_expired=True), incoming,
+            normalize_label=self._normalized_component_label, parse_time=self._v2_now)
 
     def _valid_component(self, component: dict[str, Any]) -> bool:
         if str(component.get("status") or "") not in {"active", "provisional"}:
@@ -792,12 +776,21 @@ class AffectService:
         # Corroborating evidence may disappear without invalidating an entire
         # component; causal/self-report roots are a hard projection guard.
         roots = [ref for ref in refs if isinstance(ref, dict) and str(ref.get("relation", "causal")) in {"causal", "self_report"}]
+        if component.get("owner") == "human_resonance":
+            try:
+                validate_resonance_roots(refs, self.store.get_source_revision)
+            except AffectValidationError:
+                return False
         return bool(roots) and all(self.store.source_ref_valid(ref) for ref in roots)
 
-    def _v2_components(self, owner: str, *, now: str = "", include_expired: bool = False) -> list[dict[str, Any]]:
+    def _v2_components(self, owner: str, *, now: str = "", include_expired: bool = False, coalesce: bool = True) -> list[dict[str, Any]]:
         result: list[dict[str, Any]] = []
         with self.store._connect() as report_db:
-            for component in self.store.list_components(owner=owner, include_inactive=False):
+            for component in self.store.list_components(owner=owner, include_inactive=coalesce):
+                if component.get("status") not in {"active", "provisional", "resolved"}:
+                    continue
+                if component.get("status") == "resolved" and component.get("branch_state") == "coalesced":
+                    continue
                 # Even the longest valid report at strength 1 falls below the
                 # cutoff after this age. Avoid source reads for inert history.
                 age = max(0, (self._v2_now(now) - self._v2_now(str(component.get("last_reinforced_at") or ""))).total_seconds())
@@ -805,14 +798,20 @@ class AffectService:
                     continue
                 item = reported_state(report_db, self.store.db_path.parent, component,
                     normalize_label=self._normalized_component_label, parse_time=self._v2_now)
+                if item.get("reason") == "经仍有效的独立证据延续":
+                    item["reason"] = "未知原因"
                 effective = self._effective_intensity(item, now)
-                if not include_expired and effective < ACTIVE_CUTOFF:
-                    continue
-                if not self._valid_component(item):
+                # A resolved newest record also supersedes older duplicates.
+                validation_item = dict(item, status="active") if item.get("status") == "resolved" else item
+                if not self._valid_component(validation_item):
                     continue
                 item["effective_intensity"] = effective
                 item["decay_fraction"] = round(max(0.0, 1.0 - (effective / max(.0001, float(item.get("initial_intensity") or .0001)))), 4)
                 result.append(item)
+        if coalesce:
+            result = latest_by_identity(result, normalize_label=self._normalized_component_label, parse_time=self._v2_now)
+        result = [item for item in result if item.get("status") in {"active", "provisional"}
+                  and (include_expired or item["effective_intensity"] >= ACTIVE_CUTOFF)]
         result.sort(key=lambda item: (-float(item.get("effective_intensity", 0)), str(item.get("last_reinforced_at") or "")))
         return result
 
@@ -834,6 +833,7 @@ class AffectService:
         _, origin_days, _ = read_active_days(self.store.db_path.parent, episodes,
             session_id=session_id, now=current)
         episode_starts = {item['component_id']: item.get('episode_started_at', item.get('started_at', '')) for item in episodes}
+        episode_reports = {item['component_id']: item.get('episode_report_count', 1) for item in episodes}
         for item in self_items + resonance_items:
             item['episode_started_at'] = episode_starts.get(item['component_id'], '')
             origin = origin_days.get(item.get('component_id'))
@@ -841,7 +841,8 @@ class AffectService:
                 'earlier_active_day' if current_day and origin and origin < current_day
                 else 'same_active_day' if current_day and origin == current_day else 'unknown'
             )
-            item['continuity_text'] = continuity_text(origin, current_day, current)
+            item['continuity_text'] = continuity_text(origin, current_day, current,
+                report_count=episode_reports.get(item['component_id'], 1))
             latest = latest_days.get(item.get('component_id'))
             item['active_day_freshness'] = (
                 'earlier_active_day' if current_day and latest and latest < current_day
@@ -889,9 +890,13 @@ class AffectService:
         """Rebuild disposable projection after a source lifecycle change."""
         # Mark components with a missing causal root as invalid.  Readers also
         # guard independently, so a partial rebuild never injects a ghost.
-        for component in self.store.list_components(include_inactive=False):
-            if not self._valid_component(component):
-                self.store.update_component(component.get("component_id", ""), status="invalidated", branch_state="source_invalidated", resolved_at=now_iso())
+        # Check all roots against one consistent ledger snapshot. Opening SQLite
+        # for each root used to keep reply regeneration waiting on thousands of opens.
+        with self.store.component_batch():
+            for component in self.store.list_components(include_inactive=False):
+                if not self._valid_component(component):
+                    self.store.update_component(component.get("component_id", ""), status="invalidated",
+                                                branch_state="source_invalidated", resolved_at=now_iso())
         current = self.get_v2_projection(now=now_iso())
         self_text = self._render_v2_self(current["self"])
         resonance_text = self._render_v2_resonance(current["resonance"])
@@ -923,7 +928,7 @@ class AffectService:
     def _render_v2_self(self, state: dict[str, Any], *, cap: int = 700) -> str:
         settings = self.v2_settings()
         if not settings.get("self_context_enabled", True):
-            return "[AI自身当前的情绪]\n当前未向 AI 提供自身情绪投影。"
+            return "[你此刻的心情]\n当前未开启自身心情参考。"
         return render_self_context(
             state, clean=_renderer_text, level_word=self._intensity_word,
             cap=cap,
@@ -940,24 +945,22 @@ class AffectService:
     def _render_v2_resonance(self, state: dict[str, Any]) -> str:
         settings = self.v2_settings()
         if not settings.get("resonance_channel_enabled", False):
-            return "[人类伙伴的情绪共振｜通道已关闭]\n状态：关闭。本轮未向 AI 提供人类伙伴的情绪识别结果。"
+            return "[人类伙伴的心情共振｜通道已关闭]\n当前未开启对人类伙伴的心情共振识别。"
         if not settings.get("resonance_recognition_enabled", True):
-            return "[人类伙伴的情绪共振｜通道已开启]\n当前识别暂未运行。"
+            return "[人类伙伴的心情共振｜通道已开启]\n心情识别当前暂停。"
         items = list(state.get("components") or [])
         if not items:
-            return "[人类伙伴的情绪共振｜通道已开启]\n目前没有已接受的情绪识别投影。"
+            return "[人类伙伴的心情共振｜通道已开启]\n暂未捕捉到人类伙伴近期明显的情绪变化。"
         phrases: list[str] = []
         foreground = state.get("foreground_feelings")
         if foreground is None:
             foreground = foreground_feelings(items)
         for item in foreground:
             label = _renderer_text(item.get("label") or "未命名状态", 80)
-            authorship = str(item.get("authorship") or "observer_inferred")
-            origin = resonance_origin(authorship)
             continuity = '（' + item['continuity_text'] + '）' if item.get('continuity_text') else ''
-            phrases.append(f"{origin}的{self._intensity_word(float(item.get('effective_intensity', 0) or 0))}{label}{continuity}")
+            phrases.append(resonance_phrase(item, label) + continuity)
         background = background_sentence(state, clean=_renderer_text, level_word=self._intensity_word, resonance=True)
-        return "[人类伙伴的情绪共振｜通道已开启]\n" + '\n'.join('- ' + phrase for phrase in phrases) + ('\n' + background if background else '') + "\n这是有来源的当前理解，保留推断的不确定性。"
+        return "[人类伙伴的心情共振｜通道已开启]\n" + '\n'.join('- ' + phrase for phrase in phrases) + ('\n' + background if background else '') + "\n这份共振印象来自人类伙伴近期的表达，推断可能有偏差。"
 
     def _render_v2_resonance_display(self, state: dict[str, Any]) -> str:
         """Board-facing recognition view; never used for AI's context injection."""
@@ -973,11 +976,9 @@ class AffectService:
             foreground = foreground_feelings(items)
         for item in foreground:
             label = _renderer_text(item.get("label") or "未命名状态", 80)
-            authorship = str(item.get("authorship") or "observer_inferred")
-            origin = resonance_origin(authorship, display=True)
-            phrases.append(f"{origin}到{self._intensity_word(float(item.get('effective_intensity', 0) or 0))}{label}")
+            phrases.append(resonance_phrase(item, label, display=True))
         background = background_sentence(state, clean=_renderer_text, level_word=self._intensity_word, resonance=True, display=True)
-        return ("，同时".join(phrases) + "。" if phrases else "") + background + "这只是有证据的当前理解，可以在漂移时手工纠正。"
+        return ("，同时".join(phrases) + "。" if phrases else "") + background + "这是根据你近期表达形成的共振印象，可能有偏差。"
 
     def resonance_recognition_status(self) -> dict[str, Any]:
         """Safe user-facing status for the quiet recognition lifecycle."""
@@ -1092,7 +1093,7 @@ class AffectService:
 
     @staticmethod
     def _strict_self_sidecar_payload(payload: Any) -> dict[str, Any]:
-        """Normalize the seven-field conversation self sidecar contract.
+        """Normalize the conversation self sidecar contract.
 
         Pending observations can survive a provider failure, so they must be
         independently safe to apply later.  Re-run the same parser used at
@@ -1277,7 +1278,20 @@ class AffectService:
             component["started_at"] = occurred_at
             component["last_reinforced_at"] = occurred_at
         # AI 的高温自然语言 sidecar 常把持续中的同一种感受再次写成 add。
-        # 完全同标签、同对象且维度接近时，将它视为强化；复合标签仍独立保留。
+        # 完全同标签、兼容对象时视为强化；类别与强度采用本次提报。
+        if operation in {"add", "reinforce"}:
+            words = feeling_words(label)
+            if not words or any(_is_machine_state_label(word) for word in words):
+                return {"accepted": False, "reason": "invalid_feeling_list"}
+            # Apply add-or-reinforce independently, including a mix of old and new names.
+            if len(words) > 1:
+                components = [dict(component, label=word) for word in words]
+                parsed = {"operation": "add", "owner": "k_self", "components": components,
+                          "explicitness": "explicit", "confidence": 1.0}
+                with self.store.component_batch():
+                    return self.apply_v2_appraisal(parsed, source_type=source_type, source_id=source_id,
+                        trace_id=trace_id, idempotency_key=f"self:{source_type}:{source_id}:{source_revision}")
+            label = component["label"] = words[0]
         if operation == "add":
             matching = self._equivalent_active_component("k_self", component)
             if matching:
@@ -1286,22 +1300,38 @@ class AffectService:
         if operation in {"reinforce", "reappraise", "resolve"}:
             target_value = str(payload.get("target") or "")
             candidates = self._v2_components("k_self")
-            label_key = self._normalized_component_label(label)
+            previous_label = str(payload.get("previous_feeling") or "")
+            label_key = self._normalized_component_label(previous_label or label)
             # Preserve the exact compatible component selected for add above.
             # A shared emotional object (usually 人类伙伴) is not component identity.
             matching = (self.store.get_component(component["match_component_id"])
                         if component.get("match_component_id") else None)
-            if matching is None and label_key:
-                matching = next((item for item in candidates
+            if matching is None and label_key and operation == "reinforce":
+                matching = matching_component(candidates, component,
+                    normalize_label=self._normalized_component_label, parse_time=self._v2_now)
+            if matching is None and label_key and operation != "reinforce":
+                matches = [item for item in candidates
                     if self._normalized_component_label(item.get("label")) == label_key
                     and (not target_value or not item.get("target_id")
-                         or item.get("target_id") == target_value)), None)
+                         or item.get("target_id") == target_value)]
+                if target_value:
+                    exact = [item for item in matches if item.get("target_id") == target_value]
+                    matches = exact or matches
+                if len(matches) > 1:
+                    return {"accepted": False, "reason": "no_unambiguous_feeling_match"}
+                matching = next(iter(matches), None)
             if operation == "resolve" and not label_key and target_value:
                 target_matches = [item for item in candidates if item.get("target_id") == target_value]
                 if len(target_matches) == 1:
                     matching = target_matches[0]
+            if operation == "reappraise" and len(feeling_words(label)) > 1:
+                # Existing compound names may still be corrected in place.
+                if not matching or matching.get("label") != label:
+                    return {"accepted": False, "reason": "reappraise_requires_single_feeling"}
             if matching:
                 component["match_component_id"] = matching.get("component_id", "")
+            elif previous_label:
+                return {"accepted": False, "reason": "previous_feeling_not_found"}
             elif operation == "reappraise":
                 # Explicit evolution without an old name retains the existing
                 # dominant-component contract, within a compatible target.
@@ -1454,21 +1484,19 @@ class AffectService:
         ]
         return (
             f"AFFECT_V2_PROMPT_VERSION={FLASH_PROMPT_VERSION}\n"
-            "你是 MIRROW 的事实归一器，只评价这一个已收束的 conversation episode（安静结算或聊天中检查点）。\n"
-            "只能使用给定 source_id 与 source_revision；evidence.source_id 必须逐字复制材料 JSON 的 source_id 字段，不能附加 @r、角色或别名；不得编造来源，不得把对象评价当作人类伙伴自述。\n"
-            "role=observation 是AI通过已授权感知提交的客观事件，不是人类伙伴发言、沉默立场或情绪自述；它可提供情境，但不能单独支持人类伙伴 resonance 的新增、强化或解决。\n"
-            "AI self observation 已由独立严格边界处理；本次只归一人类伙伴的 resonance，owner 必须是 human_resonance。\n"
-            "只记录人类伙伴此刻或近期真正可见的情绪状态；一段最多 1–2 个主状态，确有独立并存时最多 3 个。相近感受合并为一个短情绪标签，把细节放入 reason，不拆成一串诗性近义词。\n"
+            "你是 MIRROW 的情绪共振归一节点，只对当前已收束的 conversation episode 评估人类伙伴的共振状态（owner 固定为 human_resonance；AI 的 self observation 已另行处理）。\n"
+            "【感知与事实准则】\n"
+            "- 来源边界：仅使用给定材料中的 source_id 与 source_revision（source_id 逐字复制，不附加后缀或别名）。role=observation 是 AI 的客观感知事件，仅作情境背景，不单独支撑人类伙伴情绪的新增、强化或解决。\n"
+            "- 状态提炼：只记录本段可见的真实情绪（通常 1–2 个主状态，独立并存时最多 3 个）；相近感受合为一个短词标签，细节写入 reason。口味、偏好、习惯、观点、关系事实与对 AI 的评价属于背景原因，不单独建情绪分量；沉默或未反驳保持未定。\n"
+            + RESONANCE_EVIDENCE_INSTRUCTION + "\n"
             + FEELING_NAME_INSTRUCTION + "\n"
             + CURRENT_FEELING_EVIDENCE_INSTRUCTION + "\n"
-            "已有投影只是此前的状态，不是新证据；只有本段真实表达支持时才新增或强化。延续同名心情时使用 reinforce，新的理解用 reappraise，明确结束用 resolve。\n"
-            "口味、偏好、习惯、观点、关系事实和对 AI 的评价不是情绪分量；它们可作原因背景，但不要因此新增情绪。不能从沉默、回避或没有反驳推导人类伙伴的正式立场。没有足够新证据就输出 no_change。\n"
-            "输出严格 JSON：operation(add/reinforce/reappraise/resolve/no_change)、owner、components、explicitness、confidence、time_scope、reason。\n"
-            "explicitness 只能逐字输出 explicit 或 inferred；time_scope 只能逐字输出 current、recent_past 或 past。不要翻译、解释或扩写这些枚举。\n"
-            "components 每项含 label/family/target/dimensions(valence[-1,1],arousal[0,1],agency[-1,1])/intensity/persistence/reason/appraisal/evidence。persistence 只能逐字输出 momentary、situational 或 lingering；target.type 只能逐字输出 person、event、activity 或 unknown。证据必须含 source_id/source_revision/relation/excerpt；source_revision 必须输出为 JSON 整数（例如 1），不要输出 r1 或文字。relation 只能逐字输出 causal、corroborating 或 self_report；人类伙伴明确自述用 self_report，主要依据用 causal，只作旁证才用 corroborating；每个状态变化的 component 至少要有一条 causal 或 self_report。\n"
-            "target 必须是对象，例如人类伙伴写成 {\"type\":\"person\",\"id\":\"人类伙伴\"}；未知写成 {}，绝不能直接输出字符串。\n"
-            "延续、改评或结束既有状态时，可将它的 component_id 原样填入 match_component_id；target 始终表示情绪指向对象。\n"
-            "最小骨架：{\"operation\":\"no_change\",\"owner\":\"human_resonance\",\"components\":[],\"explicitness\":\"inferred\",\"confidence\":0.0,\"time_scope\":\"current\",\"reason\":\"\"}\n"
+            "- 变更判断：已有投影仅作基线对照，由本段新表达决定去向——延续同名状态用 reinforce，理解转变用 reappraise，明确消退用 resolve，无充分新证据用 no_change。延续/改评/结束既有状态时，可将原 component_id 填入 match_component_id。\n"
+            "【输出合同（严格 JSON，无 Markdown）】\n"
+            "- 顶层字段：operation(add/reinforce/reappraise/resolve/no_change)、owner、components、explicitness、confidence、time_scope、reason。\n"
+            "- 枚举逐字输出：explicitness ∈ {explicit, inferred}；time_scope ∈ {current, recent_past, past}；persistence ∈ {momentary, situational, lingering}；target.type ∈ {person, event, activity, unknown}；relation ∈ {causal, corroborating, self_report}。\n"
+            "- components 每项代表一种独立心情（label 单一短词），含 label/family/target/dimensions(valence[-1,1],arousal[0,1],agency[-1,1])/intensity/persistence/reason/appraisal/evidence。target 为对象（如 {\"type\":\"person\",\"id\":\"人类伙伴\"}，未知填 {}）；evidence 含 source_id/source_revision(JSON 整数，如 1)/relation/excerpt（人类伙伴自述用 self_report，主依据用 causal，旁证用 corroborating；每个变化项至少一条 causal 或 self_report）。\n"
+            "- 最小骨架：{\"operation\":\"no_change\",\"owner\":\"human_resonance\",\"components\":[],\"explicitness\":\"inferred\",\"confidence\":0.0,\"time_scope\":\"current\",\"reason\":\"\"}\n"
             "\n已有人类伙伴共振状态（仅供匹配延续，不充当新证据）：\n" + json.dumps([
                 {key: item.get(key) for key in ('component_id', 'label', 'family', 'target_type', 'target_id')}
                 for item in self._v2_components('human_resonance')[:8]
@@ -1688,14 +1716,15 @@ class AffectService:
             roots = [ref for ref in refs if isinstance(ref, dict) and str(ref.get("relation", "causal")) in {"causal", "self_report"}]
             if not roots or not all(self.store.source_ref_valid(ref) for ref in roots):
                 raise AffectValidationError("component evidence source is not valid")
+            if owner == "human_resonance":
+                validate_resonance_roots(refs, self.store.get_source_revision)
             match_id = str(item.get("match_component_id") or "")
             existing = self.store.get_component(match_id) if match_id else None
             if existing and (existing.get("owner") != owner or not self._valid_component(existing)):
                 raise AffectValidationError("match_component_id is not an active component of this owner")
             if not existing and operation in {"reinforce", "reappraise", "resolve"}:
-                label = str(item.get("label") or "")
-                existing = next((candidate for candidate in self._v2_components(owner)
-                                 if label and candidate.get("label") == label), None)
+                existing = matching_component(self._v2_components(owner), item,
+                    normalize_label=self._normalized_component_label, parse_time=self._v2_now)
             if operation in {"reinforce", "reappraise", "resolve"} and existing is None:
                 raise AffectValidationError("operation requires an existing active component")
         for index, item in enumerate(components):
@@ -1711,9 +1740,8 @@ class AffectService:
                 # A model cannot silently mutate an arbitrary component.  A
                 # same-label fallback is allowed only for explicit manual
                 # domain matching and still requires a valid causal root.
-                label = str(item.get("label") or "")
-                candidates = [c for c in self._v2_components(owner) if label and c.get("label") == label]
-                existing = candidates[0] if candidates else None
+                existing = matching_component(self._v2_components(owner), item,
+                    normalize_label=self._normalized_component_label, parse_time=self._v2_now)
             if operation in {"reinforce", "reappraise", "resolve"} and existing is None:
                 raise AffectValidationError("operation requires an existing active component")
             before = dict(existing or {})
@@ -1761,9 +1789,21 @@ class AffectService:
                 # sidecars; keep those roots so deleting one message can
                 # rebase to another. Manual resonance revisions retain their
                 # existing replace-on-edit lifecycle.
-                merged_refs = self._merged_source_refs(existing, refs) if owner == "k_self" else refs
+                if out_of_order:
+                    merged_refs = existing.get("source_refs", [])
+                elif owner == "k_self" and self._effective_intensity(existing, reinforcement_at) >= ACTIVE_CUTOFF:
+                    merged_refs = self._merged_source_refs(existing, refs)
+                else:
+                    # A renewed feeling is a new episode: expired roots may
+                    # remain in history but cannot keep this episode alive.
+                    merged_refs = refs
                 metadata = {} if out_of_order else {
                     "family": component_data["family"], "persistence_class": component_data["persistence"],
+                    "authorship": component_data["authorship"],
+                    **({"target_type": component_data["target_type"], "target_id": component_data["target_id"]}
+                       if component_data["target_id"] else {}),
+                    **{key: component_data["dimensions"][key] for key in ("valence", "arousal", "agency")
+                       if key in component_data["dimensions"]},
                     "half_life_seconds": V2_PERSISTENCE_HALF_LIFE[component_data["persistence"]],
                 }
                 component = self.store.update_component(existing["component_id"], initial_intensity=merged_intensity, last_reinforced_at=reinforcement_at, source_refs=merged_refs, reason=component_data["reason"] if not out_of_order else existing.get("reason", ""), confidence=confidence, status="provisional" if observer_inferred else "active", branch_state="rebased", **metadata) or existing
@@ -1783,7 +1823,8 @@ class AffectService:
                         half_life_seconds=V2_PERSISTENCE_HALF_LIFE[component_data["persistence"]],
                         last_reinforced_at=component_data["last_reinforced_at"], source_refs=refs,
                         reason=component_data["reason"], appraisal=component_data["appraisal"],
-                        confidence=confidence, branch_state="rebased") or existing
+                        confidence=confidence, authorship=component_data["authorship"],
+                        status=component_data["status"], branch_state="rebased") or existing
                 transition_operation = "reappraise"
             else:  # resolve
                 component = self.store.update_component(existing["component_id"], status="resolved", resolved_at=now_iso(), source_refs=refs, reason=component_data["reason"], branch_state="resolved") or existing
@@ -1816,7 +1857,7 @@ class AffectService:
         """Resolve existing exact-label duplicates without semantic guesswork.
 
         This is an explicit maintenance write, never called from a projection
-        reader.  The strongest current component survives unchanged while its
+        reader.  The latest reported component survives unchanged while its
         independent evidence roots are retained; every absorbed component gets
         an append-only resolve transition.
         """
@@ -1825,7 +1866,7 @@ class AffectService:
         maintenance_now = now_iso()
         for current_owner in owners:
             groups: dict[tuple[str, str, str], list[dict[str, Any]]] = {}
-            for component in self._v2_components(current_owner, now=maintenance_now, include_expired=True):
+            for component in self._v2_components(current_owner, now=maintenance_now, include_expired=True, coalesce=False):
                 key = (
                     self._normalized_component_label(component.get("label")),
                     str(component.get("target_type") or "unknown"),
@@ -1836,30 +1877,10 @@ class AffectService:
             for (label_key, _target_type, _target_id), members in groups.items():
                 if len(members) < 2:
                     continue
-                # Do not collapse labels whose concrete families disagree.
-                concrete_families = {
-                    str(item.get("family") or "复杂/未归类")
-                    for item in members
-                    if str(item.get("family") or "复杂/未归类") != "复杂/未归类"
-                }
-                if len(concrete_families) > 1:
-                    continue
-                members.sort(key=lambda item: (-self._effective_intensity(item, maintenance_now), str(item.get("last_reinforced_at") or "")))
-                keeper = members[0]
-                keeper_dims = (
-                    float(keeper.get("valence", 0) or 0),
-                    float(keeper.get("arousal", .5) or .5),
-                    float(keeper.get("agency", 0) or 0),
-                )
-                duplicates = []
-                for candidate in members[1:]:
-                    candidate_dims = (
-                        float(candidate.get("valence", 0) or 0),
-                        float(candidate.get("arousal", .5) or .5),
-                        float(candidate.get("agency", 0) or 0),
-                    )
-                    if max(abs(left - right) for left, right in zip(keeper_dims, candidate_dims)) <= .35:
-                        duplicates.append(candidate)
+                # Keep the latest report, even when it is weaker or reclassified.
+                keeper = latest_by_identity(members, normalize_label=self._normalized_component_label,
+                    parse_time=self._v2_now)[0]
+                duplicates = [item for item in members if item["component_id"] != keeper["component_id"]]
                 if not duplicates:
                     continue
                 members = [keeper, *duplicates]
@@ -2132,7 +2153,7 @@ class AffectService:
             changes["reason"] = str(natural or "").strip()[:500]
         elif "source_text" in updates or "note" in updates:
             # A caller may provide only the optional authored wording; it is
-            # still a mehumanful correction reason rather than a no-op.
+            # still a meaningful correction reason rather than a no-op.
             authored_text = updates.get("source_text", updates.get("note", ""))
             if str(authored_text or "").strip():
                 changes["reason"] = str(authored_text).strip()[:500]
@@ -2327,7 +2348,7 @@ class AffectService:
                     affected.extend(self.store.invalidate_source_revision(source_type, source_id, int(source.get("source_revision", 1) or 1), status="deleted" if reason == "delete" else "invalidated"))
             # Any pending observation from the source is cancelled immediately.
             with self.store._connect() as conn:
-                conn.execute("UPDATE affect_episode_observations SET status='invalidated',diagnostic=?,updated_at=? WHERE source_type = 'conversation_message' AND source_id=? AND status='pending'", (f"source_{reason}", now_iso(), source_id))
+                conn.execute("UPDATE affect_episode_observations SET status='invalidated',diagnostic=?,updated_at=? WHERE source_type IN ('conversation_message') AND source_id=? AND status='pending'", (f"source_{reason}", now_iso(), source_id))
         return {"affected_components": affected, "projection": self.rebuild_projection(reason=f"source_{reason}")}
 
     def edit_source(self, *, source_id: str, new_content: str, session_id: str = "", role: str = "user", occurred_at: str = "") -> dict[str, Any]:

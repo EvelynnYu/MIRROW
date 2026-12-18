@@ -52,13 +52,16 @@ def _bounded_text(value: Any, cap: int) -> str:
 def _normalise_payload(data: Any) -> dict[str, Any]:
     if not isinstance(data, dict):
         raise ValueError("payload must be an object")
-    allowed = {"operation", "feeling", "family", "intensity", "reason", "target", "persistence"}
+    allowed = {"operation", "feeling", "family", "intensity", "reason", "target", "persistence", "previous_feeling"}
     unknown = set(data) - allowed
     if unknown:
         raise ValueError("unknown field")
     operation = _bounded_text(data.get("operation"), 24)
     if operation not in OPERATIONS:
         raise ValueError("invalid operation")
+    previous_feeling = _bounded_text(data.get("previous_feeling"), 80)
+    if previous_feeling and operation != "reappraise":
+        raise ValueError("previous_feeling requires reappraise")
     feeling = _bounded_text(data.get("feeling"), 80)
     family_raw = _bounded_text(data.get("family"), 40)
     family = _FAMILY_ALIASES.get(family_raw, family_raw)
@@ -84,6 +87,7 @@ def _normalise_payload(data: Any) -> dict[str, Any]:
         raise ValueError("resolve needs feeling or target")
     return {
         "operation": operation,
+        **({"previous_feeling": previous_feeling} if previous_feeling else {}),
         "feeling": feeling,
         "family": family,
         "intensity": round(intensity, 4),

@@ -40,24 +40,6 @@ const normalizeSettings = (value: unknown): ConversationCovenantSettings => {
   };
 };
 
-const timeToMinutes = (value: string) => {
-  const [hours, minutes] = value.split(':').map(Number);
-  return hours * 60 + minutes;
-};
-
-export const isWithinCovenantWindow = (
-  now: Date,
-  startTime: string,
-  endTime: string,
-) => {
-  const current = now.getHours() * 60 + now.getMinutes();
-  const start = timeToMinutes(startTime);
-  const end = timeToMinutes(endTime);
-  if (start === end) return true;
-  if (start < end) return current >= start && current <= end;
-  return current >= start || current <= end;
-};
-
 export const formatCovenantCountdown = (seconds: number) => {
   const minutes = Math.floor(seconds / 60);
   const remainder = seconds % 60;
@@ -120,42 +102,59 @@ export const useConversationCovenant = (
       })
       .catch(() => {});
 
+    let lastActivation = '';
+    let polling = false;
+    let disposed = false;
     const syncBackendState = async () => {
+      if (polling) return;
+      polling = true;
       try {
         const response = await fetch(`${getApiBase()}/api/conversation-covenant/status`);
         if (!response.ok) return;
         const data = await response.json();
+        if (disposed) return;
         const backendDeadline = Number(data?.deadline_epoch) * 1000;
         const backendSession = typeof data?.session_id === 'string' ? data.session_id : '';
+        const lastEndAt = typeof data?.last_end_at === 'string' ? data.last_end_at : null;
+        const lastEndSession = typeof data?.last_end_session_id === 'string' ? data.last_end_session_id : '';
+        if (backendStateReadyRef.current && lastEndAt && lastEndAt !== lastBackendEndRef.current && lastEndSession) {
+          void onBackendEndedRef.current(lastEndSession);
+        }
         if (data?.active && Number.isFinite(backendDeadline) && backendDeadline > Date.now() && backendSession) {
+          const activation = backendSession + '/' + data.activated_at;
+          if (backendStateReadyRef.current && activation !== lastActivation && data.reservation_kind === 'covenant') {
+            setActivationNotice(true);
+            if (noticeTimerRef.current !== null) window.clearTimeout(noticeTimerRef.current);
+            noticeTimerRef.current = window.setTimeout(() => setActivationNotice(false), 3000);
+          }
+          lastActivation = activation;
           setDeadline(backendDeadline);
           setActiveSessionId(backendSession);
           localStorage.setItem(DEADLINE_KEY, String(backendDeadline));
           localStorage.setItem(SESSION_KEY, backendSession);
-        }
-
-        const lastEndAt = typeof data?.last_end_at === 'string' ? data.last_end_at : null;
-        const lastEndSession = typeof data?.last_end_session_id === 'string' ? data.last_end_session_id : '';
-        if (!backendStateReadyRef.current) {
-          lastBackendEndRef.current = lastEndAt;
-          backendStateReadyRef.current = true;
-        } else if (lastEndAt && lastEndAt !== lastBackendEndRef.current) {
-          lastBackendEndRef.current = lastEndAt;
+        } else {
+          lastActivation = '';
           setDeadline(null);
           setActiveSessionId(null);
           setRemainingSeconds(null);
+          setCancelPromptOpen(false);
+          setActivationNotice(false);
           localStorage.removeItem(DEADLINE_KEY);
           localStorage.removeItem(SESSION_KEY);
-          if (lastEndSession) void onBackendEndedRef.current(lastEndSession);
         }
+        lastBackendEndRef.current = lastEndAt;
+        backendStateReadyRef.current = true;
       } catch {
         // 后端不可达时保留原有本地倒计时兜底。
+      } finally {
+        polling = false;
       }
     };
     void syncBackendState();
     const backendPoll = window.setInterval(syncBackendState, 2000);
 
     return () => {
+      disposed = true;
       if (noticeTimerRef.current !== null) window.clearTimeout(noticeTimerRef.current);
       window.clearInterval(backendPoll);
     };
@@ -214,29 +213,6 @@ export const useConversationCovenant = (
     }
   }, []);
 
-  const tryActivate = useCallback((message: string, sessionId: string) => {
-    const word = settings.word.trim();
-    if (deadline !== null || !word || !message.includes(word)) return false;
-    if (!isWithinCovenantWindow(new Date(), settings.start_time, settings.end_time)) return false;
-
-    const durationSeconds = normalizeDurationMinutes(settings.duration_minutes) * 60;
-    const nextDeadline = Date.now() + durationSeconds * 1000;
-    setDeadline(nextDeadline);
-    setActiveSessionId(sessionId);
-    setRemainingSeconds(durationSeconds);
-    localStorage.setItem(DEADLINE_KEY, String(nextDeadline));
-    localStorage.setItem(SESSION_KEY, sessionId);
-    setActivationNotice(true);
-    if (noticeTimerRef.current !== null) window.clearTimeout(noticeTimerRef.current);
-    noticeTimerRef.current = window.setTimeout(() => setActivationNotice(false), 3000);
-    void fetch(`${getApiBase()}/api/conversation-covenant/activate`, {
-      method: 'POST',
-      headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({ message, session_id: sessionId }),
-    }).catch(() => {});
-    return true;
-  }, [deadline, settings]);
-
   const cancelCountdown = useCallback(() => {
     setDeadline(null);
     setActiveSessionId(null);
@@ -252,7 +228,6 @@ export const useConversationCovenant = (
   return {
     settings,
     saveSettings,
-    tryActivate,
     remainingSeconds,
     formattedCountdown: deadline === null || remainingSeconds === null
       ? null

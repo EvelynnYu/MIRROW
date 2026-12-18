@@ -154,7 +154,7 @@ class ReplayPlanner:
         self.config = config or ReplayConfig()
         self.config.validate()
 
-    def plan_active_date(self, active_date: str) -> ReplayDayPlan:
+    def plan_active_date(self, active_date: str, *, formal: bool = False) -> ReplayDayPlan:
         messages = self.source.read_active_date(active_date, roles=self.config.roles)
         missing_ids = [message.row_id for message in messages if not message.message_id]
         if missing_ids:
@@ -170,15 +170,14 @@ class ReplayPlanner:
                 )
             by_session.setdefault(message.session_id, []).append(message)
 
-        batch_plans: list[ReplayBatchPlan] = []
-        ordered_sessions = sorted(
-            by_session.values(),
-            key=lambda rows: (rows[0].timestamp, rows[0].row_id),
-        )
-        for session_messages in ordered_sessions:
-            batch_plans.extend(self._plan_session(session_messages))
+        from .formal_box_policy import for_day, storage_batches
+        if formal or for_day(active_date):
+            batch_plans = storage_batches(self.source, self.config, by_session.values())
+        else:
+            ordered = sorted(by_session.values(), key=lambda rows: (rows[0].timestamp, rows[0].row_id))
+            batch_plans = tuple(plan for group in ordered for plan in self._plan_session(group))
 
-        day = ReplayDayPlan(
+        return ReplayDayPlan(
             active_date=active_date,
             roles=tuple(self.config.roles),
             message_count=len(messages),
@@ -188,10 +187,8 @@ class ReplayPlanner:
             estimated_tokens=sum(estimate_tokens(message.content) for message in messages),
             first_timestamp=messages[0].timestamp if messages else "",
             last_timestamp=messages[-1].timestamp if messages else "",
-            batches=tuple(batch_plans),
+            batches=batch_plans,
         )
-        from .formal_box_policy import for_day, storage_day
-        return storage_day(self.source, day, self.config) if for_day(active_date) else day
 
     def _plan_session(
         self, messages: Sequence[ConversationMessage]

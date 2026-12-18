@@ -1,0 +1,26 @@
+.voice-record-wrap.voice-bar-only {
+  flex-direction: column;
+  align-items: stretch;
+  gap: 4px;
+}
+
+.voice-bar-only .voice-route-note {
+  min-width: 0;
+  color: var(--text-secondary);
+  font-size: 11px;
+  line-height: 1.4;
+  text-align: center;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.voice-bar-only .voice-hold-bar {
+  flex: none;
+  width: 100%;
+}
+
+.voice-bar-only .voice-hold-btn {
+  white-space: nowrap;
+  word-break: keep-all;
+}

@@ -8,7 +8,7 @@ from zoneinfo import ZoneInfo
 
 from time_utils import TIMEZONE
 from .material_readers import Material, read_day, read_diary, read_frequency, read_original
-from .material_routing import APPROXIMATE, DAY_PERIODS, LAST_DIALOGUE, choose_materials, dated_comparison
+from .material_routing import APPROXIMATE, CLOCK, DAY_PERIODS, LAST_DIALOGUE, choose_materials, dated_comparison
 from .recall import RecallResult
 from .recall_context import RecallContextPolicy, build_recall_context
 from .recall_evidence import RecallEvidenceBundle, RecallEvidencePolicy
@@ -65,28 +65,56 @@ def automatic_projection(service, query, envelope, reference_date, anchor, limit
     last_day = (service.source.chat.previous_dialogue_day(anchor.session_id, anchor.active_date)
                 if private_dialogue and anchor and LAST_DIALOGUE.search(query.text) else '')
     plan = choose_materials(query.text, reference_date, service.semantic_index, support=envelope.support_text,
-                            last_dialogue_day=last_day, private_dialogue=private_dialogue)
+                            last_dialogue_day=last_day, private_dialogue=private_dialogue,
+                            anchor_day=anchor.active_date if anchor else '')
     lanes = plan.lanes
-    implicit_feeling = plan.natural_feeling and lanes in (('event',), ('present',))
+    address = None
+    exact_scene = False
+    if plan.past_clause and lanes == ('event',) and not plan.second_event:
+        query = replace(query, text=plan.past_clause, variants=(query.text,))
+    if private_dialogue and anchor and not plan.date_from:
+        from .conversational_cues import familiar_address, locate_episode, related_scene_boxes
+        try:
+            address = familiar_address(service.source.chat, anchor, query.text, recent)
+            if address:
+                lanes = ('address',)
+            elif lanes == ('event',) and (clues := plan.scene_clues):
+                source_match = locate_episode(service, query, clues, anchor)
+                if source_match:
+                    matches, exact_scene = (source_match,), True
+                else:
+                    matches, exact_scene = related_scene_boxes(service, query, clues, anchor)
+                query = replace(query, source_match_box_ids=matches, exact_source_match=exact_scene)
+        except (OSError, sqlite3.Error, ValueError) as exc:
+            log.info('Conversational cue unavailable (%s)', type(exc).__name__)
+    focus = plan.focus
+    quote = None
+    implicit_feeling = not address and plan.natural_feeling and lanes in (('event',), ('present',))
     if implicit_feeling:
         lanes += ('affect',)
     before = instant(anchor.timestamp) if anchor else datetime.combine(reference_date, time.max, ZoneInfo(TIMEZONE))
     today = anchor.active_date if anchor else reference_date.isoformat()
     excluded = set(query.exclude_message_ids)
-    if (private_dialogue and anchor and service.semantic_index and lanes in
-            (('event',), ('dated_event',), ('present',)) and plan.date_from == plan.date_to
-            and plan.date_to and plan.date_to < today):
-        from .reported_exchange import locate_reported_box, reported_parts
-        parts = reported_parts(query.text, reference_date)
-        if parts:
-            try:
-                located = locate_reported_box(service, query, parts, plan.date_to, before, anchor.session_id)
-            except (OSError, sqlite3.Error, ValueError, RuntimeError) as exc:
-                log.info("Reported exchange unavailable (%s)", type(exc).__name__)
-                located = None
-            if located:
-                lanes = ('event',)
-                query = replace(query, located_box_id=located)
+    if focus and focus.term:
+        from .dated_dialogue import spoken_source
+        try:
+            found = spoken_source(service, query, focus, before, anchor.session_id)
+        except (RuntimeError, ValueError, OSError, sqlite3.Error) as exc:
+            log.info("Dated dialogue source unavailable (%s)", type(exc).__name__)
+            found = None
+        if found:
+            box_id, quote = found
+            query = replace(query, located_box_id=box_id, located_box_reason='dated_spoken_source')
+    if plan.reported:
+        from .reported_exchange import locate_reported_box
+        try:
+            located = locate_reported_box(service, query, plan.reported, plan.date_to, before, anchor.session_id)
+        except (OSError, sqlite3.Error, ValueError, RuntimeError) as exc:
+            log.info("Reported exchange unavailable (%s)", type(exc).__name__)
+            located = None
+        if located:
+            lanes = ('event',)
+            query = replace(query, located_box_id=located)
     material = []
     from .frequency_ordinal import ordinal_followup, ordinal_request, read_ordinal
     request = ordinal_request(query.text)
@@ -108,7 +136,13 @@ def automatic_projection(service, query, envelope, reference_date, anchor, limit
     fallback = set()
     for lane in lanes:
         try:
-            if lane in ('original', 'photo'):
+            if lane == 'address':
+                from .conversational_cues import address_memories
+                items = address_memories(service.source.chat, anchor, address, excluded, min(limit, policy.max_hits))
+            elif lane == 'closing':
+                from .conversational_cues import closing_memories
+                items = closing_memories(service.source.chat, anchor, query.text, excluded, min(limit, policy.max_hits))
+            elif lane in ('original', 'photo'):
                 items = read_original(service, (plan.day_original or query.text) if lane == 'original' else query.text,
                                       anchor, plan, excluded, images_only=lane == 'photo',
                                       inline_images=bool(policy and policy.inline_original_images))
@@ -155,20 +189,25 @@ def automatic_projection(service, query, envelope, reference_date, anchor, limit
     if plan.day_detail and any(m.layer == 'day' for m in material):
         search = search.difference({'event', 'dated_event', 'detail'})
     if search:
-        past_question = plan.date_to and plan.date_to < today and ('？' in query.text or '?' in query.text)
+        past_question = plan.date_to and plan.date_to < today and plan.asks_detail
         if plan.date_from and (set(lanes).intersection({'dated_event', 'detail', 'outcome', 'episode_count'})
                 or event_fallback or ('event' in lanes and (past_question or query.reply_reference or last_day))):
-            comparison, named = dated_comparison(query.text, reference_date)
+            comparison, named = dated_comparison(focus.clause if focus else query.text, reference_date,
+                                                 time_expressions=plan.routing.time_expressions if plan.routing else None)
             query = replace(query, date_from=plan.date_from, date_to=plan.date_to, date_basis='active_date',
                             comparison_text=comparison, speaker_comparison_text=named)
             if private_dialogue:
                 by_dialogue = bool(last_day or re.search(r'那(?:晚|天)(?:我们|咱们)?聊', query.text))
                 query = replace(query, date_basis='active_date' if by_dialogue else 'calendar_date',
                                 use_event_dates=not by_dialogue and not re.search(r'说过|提到|说的|聊过', query.text))
-                if query.located_box_id:
+                if query.located_box_id or (focus and focus.term):
                     query = replace(query, date_basis='calendar_date', use_event_dates=False)
                 if lanes == ('dated_event',) and plan.date_from == plan.date_to:
                     periods = [tuple(hours) for pattern, hours in DAY_PERIODS if re.search(pattern, comparison)]
+                    if focus and focus.hours:
+                        periods = [focus.hours]
+                        if not query.located_box_id:
+                            query = replace(query, required_report_hours=focus.hours)
                     if len(periods) == 1:
                         query = replace(query, requested_hours=periods[0])
                         if not query.located_box_id and not APPROXIMATE.search(query.text) and plan.date_to < today:
@@ -184,15 +223,23 @@ def automatic_projection(service, query, envelope, reference_date, anchor, limit
         elif private_dialogue and query.reply_reference:
             query = replace(query, proximity_date=reference_date.isoformat())
         if (private_dialogue and lanes in (('event',), ('dated_event',)) and
-                (past_question or (not plan.date_from and ('？' in query.text or '?' in query.text)))):
+                (past_question or (not plan.date_from and plan.asks_detail))):
             query = replace(query, compare_box_passages=True)
         detail = force_detail if force_detail is not None else 'original' in fallback or 'detail' in lanes
         evidence_policy = (RecallEvidencePolicy(max_anchors_per_hit=2, before=0, after=0,
                            max_message_chars=500, paired_speakers=True) if 'detail' in lanes or 'original' in fallback else None)
         execution = run_shadow_recall(service.index, service.source, query, reference_date=reference_date,
             limit=limit, force_source_detail=detail if service.semantic_index else force_detail,
-            evidence_policy=evidence_policy, query_envelope=envelope)
+            evidence_policy=evidence_policy, query_envelope=envelope, routing=plan.routing,
+            single_occasion=plan.single_occasion and (exact_scene or bool(plan.second_event))
+                            and lanes == ('event',), second_event=plan.second_event)
         result = execution.result
+        if focus and focus.literal and not quote:
+            from .recall import _term_matches
+            # A dated address or quotation names the wording being recalled.
+            # If no verified original survived, show only boxes that retain it.
+            result = replace(result, hits=tuple(h for h in result.hits
+                             if _term_matches(focus.term, h.document.semantic_text)))
         from .clock_reading import CLOCK_QUESTION, read_clock_answer
         clock_only = not material and len(lanes) == 1 and lanes[0] in ('original', 'event', 'detail', 'dated_event')
         if ((clock_only or (plan.day_original and 'original' in fallback)) and result.semantic_available
@@ -207,7 +254,8 @@ def automatic_projection(service, query, envelope, reference_date, anchor, limit
             if answer:
                 empty = build_recall_context(replace(result, hits=()), execution.evidence, policy=policy)
                 return replace(execution, material_lanes=lanes if plan.day_original else ('original',)), _merge(empty, [*material, answer])
-        if plan.lanes == ('event',) and plan.ambiguous and not query.date_from and recent and result.semantic_available:
+        if (plan.lanes == ('event',) and plan.ambiguous and not query.date_from and recent
+                and not plan.past_clause and not plan.scene_clues and result.semantic_available):
             from behavior_scheduler.bookshelf_search import sanitize_archive_text
             current = [sanitize_archive_text(row.content, limit=650) for row in recent
                        if row.role in ('user', 'assistant') and row.source_kind == 'chat'][-4:]
@@ -230,9 +278,27 @@ def automatic_projection(service, query, envelope, reference_date, anchor, limit
                                  max_summary_chars=min(episode_cap, full_policy.max_summary_chars))
         if lanes == ('episode_count',):
             episode_policy = replace(episode_policy, max_hits=1)
+        if (private_dialogue and anchor and lanes == ('event',) and plan.past_clause
+                and not query.source_match_box_ids and not query.located_box_id and not plan.second_event
+                and result.semantic_available and not execution.evidence.expanded):
+            from .conversational_cues import recalled_original
+            try:
+                original = recalled_original(service, query, anchor, result.hits)
+            except (OSError, RuntimeError, ValueError, sqlite3.Error) as exc:
+                log.info("Original dialogue unavailable (%s)", type(exc).__name__)
+                original = None
+            if original:
+                item, shared = original
+                material.append(item)
+                result = replace(result, hits=tuple(h for h in result.hits if h.direct_match
+                                 or h.contextual_reason or any(t in h.document.semantic_text.casefold()
+                                                               for t in shared)))
+                episode_policy = replace(episode_policy, max_hits=1)
         projection = build_recall_context(result, execution.evidence, policy=episode_policy,
                                           sources_only=lanes == ('original',) and 'original' in fallback)
         projection = replace(projection, hard_char_limit=full_policy.max_total_chars)
+        if quote and set(quote.event_ids).intersection(projection.rendered_event_ids):
+            material.append(quote)
         if ('outcome' in lanes and service.semantic_index is not None
                 and projection.rendered_hit_count < min(limit, full_policy.max_hits)):
             from .outcome_reading import following_box
@@ -244,7 +310,8 @@ def automatic_projection(service, query, envelope, reference_date, anchor, limit
                     if cue != query.comparison_text:
                         candidate = run_shadow_recall(service.index, service.source,
                             replace(query, comparison_text=cue, speaker_comparison_text=named),
-                            reference_date=reference_date, limit=limit, force_source_detail=False, query_envelope=envelope)
+                            reference_date=reference_date, limit=limit, force_source_detail=False,
+                            query_envelope=envelope, routing=plan.routing)
                         base = build_recall_context(candidate.result, candidate.evidence, policy=episode_policy)
                 # A narrower clue may identify a plan. Only present that fallback
                 # when the same exchange supplies an independently supported follow-up.
@@ -258,7 +325,7 @@ def automatic_projection(service, query, envelope, reference_date, anchor, limit
     else:
         result = RecallResult((), 0, service.semantic_index is not None, 'routed')
         evidence = RecallEvidenceBundle(False, 'selected_materials')
-        execution = ShadowRecallExecution(query, route_recall_query(query.text, reference_date=reference_date),
+        execution = ShadowRecallExecution(query, plan.routing or route_recall_query(query.text, reference_date=reference_date),
                                           result, evidence, envelope)
         projection = build_recall_context(result, evidence, policy=policy)
     if (anchor and service.semantic_index and not query.located_box_id and lanes in (('original',), ('event',))
@@ -268,10 +335,33 @@ def automatic_projection(service, query, envelope, reference_date, anchor, limit
         from .dated_evidence import dated_evidence
         try:
             item = dated_evidence(service, query, plan.date_from, lanes[0], projection, material,
-                                  before, anchor.session_id)
+                                  before, anchor.session_id, parts=plan.dated_parts)
             if item:
                 material.append(item)
         except (OSError, sqlite3.Error, ValueError, RuntimeError) as exc:
             log.info("Dated source evidence unavailable (%s)", type(exc).__name__)
+    # An answer about an episode can live in a box body even when the router
+    # chose a directory, a diary, or a source reader that returned nothing.
+    if (private_dialogue and anchor and service.semantic_index and not focus and not query.located_box_id
+            and plan.date_from and plan.date_from == plan.date_to and plan.date_to < today
+            and not last_day and not APPROXIMATE.search(query.text) and not projection.rendered_hit_count
+            and len(lanes) == 1 and plan.date_to not in query.exclude_active_dates
+            and plan.asks_detail
+            and (lanes[0] in ('event', 'dated_event', 'day', 'detail', 'episode_count')
+                 or (lanes[0] in ('original', 'photo') and not material)
+                 or (lanes[0] == 'diary' and CLOCK.search(query.text) and '日记' not in query.text))):
+        from .dated_box_detail import read_dated_details
+        try:
+            details = read_dated_details(service, query, plan.date_from, before, reference_date,
+                                         min(limit, (policy or RecallContextPolicy()).max_hits),
+                                         lane=lanes[0], session_id=anchor.session_id,
+                                         required_parts=plan.scene_and_detail,
+                                         allow_scene_originals=query.private_dialogue and not material
+                                         and not projection.text and lanes[0] in ('detail', 'dated_event', 'event'))
+            if details:
+                material = details
+                lanes = tuple(dict.fromkeys(item.layer for item in details))
+        except (OSError, sqlite3.Error, ValueError, RuntimeError) as exc:
+            log.info("Dated box details unavailable (%s)", type(exc).__name__)
     # Open Loop already contributes the current concerns in the chat recipe.
     return replace(execution, material_lanes=lanes), _merge(projection, material)

@@ -17,6 +17,7 @@ import asyncio
 from body_admission import ordinary, PrivateChatAdmission, enter_work, leave_work
 import time
 from time_utils import now_iso, now_date, to_beijing_time
+from chat_context_timing import wait_for_chat_context
 import contextvars
 from token_tracker import log_token_usage
 import random
@@ -1804,6 +1805,8 @@ class ChatRequest(BaseModel):
     long_text_card: Optional[Dict[str, str]] = None
     book_reference_id: Optional[str] = None
     accepted_resend: bool = False
+    accepted_regeneration: bool = False
+    generation_id: Optional[str] = None
 
 class ImageModelConfigRequest(BaseModel):
     image_model: str = 'flash-vision'
@@ -1988,6 +1991,8 @@ from routers.phone_browse.router import router as phone_browse_router
 app.include_router(phone_browse_router)
 from routers.voice_router import router as voice_router
 app.include_router(voice_router)
+from voice_manager.transcription_jobs import router as transcription_router
+app.include_router(transcription_router)
 from ambient_listening.router import router as ambient_listening_router
 app.include_router(ambient_listening_router)
 from routers.mirrow_router import router as mirrow_router
@@ -2062,6 +2067,9 @@ async def chat(request: Request, message: Optional[str]=Form(None), model: str=F
     long_text_card = None
     book_reference_id = None
     resend_payload = None
+    accepted_regeneration = False
+    generation_id = None
+    audio_input = None
     if message is None:
         try:
             raw_body = await request.body()
@@ -2097,9 +2105,25 @@ async def chat(request: Request, message: Optional[str]=Form(None), model: str=F
             voice_prosody = json_request.voice_prosody
             voice_attachment = json_request.voice_attachment
             long_text_card = json_request.long_text_card
+            accepted_regeneration = bool(json_request.accepted_regeneration)
+            generation_id = json_request.generation_id
+            if accepted_regeneration and (not generation_id or json_request.accepted_resend):
+                raise HTTPException(status_code=400, detail='重新生成操作编号或请求类型无效')
             if json_request.accepted_resend:
                 from message_resend_payload import load_accepted_resend
                 resend_payload = await asyncio.to_thread(load_accepted_resend, session_id, user_message_id, message, CHAT_IMAGE_DIR)
+                message = resend_payload['message']
+                voice_attachment, long_text_card = (resend_payload['voice_attachment'], resend_payload['long_text_card'])
+                voice_prosody, book_reference_id = (None, None)
+            elif accepted_regeneration:
+                from message_resend_payload import load_accepted_resend
+                try:
+                    resend_payload = await asyncio.to_thread(
+                        load_accepted_resend, session_id, user_message_id, message, CHAT_IMAGE_DIR,
+                        regeneration_operation_id=generation_id or '',
+                    )
+                except ValueError as exc:
+                    raise HTTPException(status_code=409, detail=str(exc)) from exc
                 message = resend_payload['message']
                 voice_attachment, long_text_card = (resend_payload['voice_attachment'], resend_payload['long_text_card'])
                 voice_prosody, book_reference_id = (None, None)
@@ -2156,6 +2180,16 @@ async def chat(request: Request, message: Optional[str]=Form(None), model: str=F
         from long_text_cards import card_for_first_turn
         _card_first_turn = card_for_first_turn(long_text_card)
         text_for_llm = f'{text_for_llm}\n{_card_first_turn}' if text_for_llm else _card_first_turn
+    from voice_manager.transcription_jobs import prepare as prepare_voice_request
+    audio_input, voice_attachment, voice_prosody = await prepare_voice_request(
+        voice_attachment, voice_prosody,
+        getattr(behavior_scheduler, 'main_model_profile_id', '') if behavior_scheduler and behavior_scheduler.use_agent_tools else '',
+        user_message_id or '',
+    )
+    if (voice_attachment or {}).get('transcription_id') and voice_attachment.get('text') and text_for_llm == '🔈 语音消息':
+        text_for_llm = final_content_for_memory = voice_attachment['text']
+        if resend_payload and not accepted_regeneration and resend_payload.get('content') == '🔈 语音消息':
+            resend_payload['content'] = voice_attachment['text']
     voice_prosody_summary = (voice_prosody or {}).get('summary', '')
     if voice_prosody_summary:
         voice_inject = f'\n\n[系统注：用户发来一条语音。语气分析：{voice_prosody_summary}]'
@@ -2172,26 +2206,42 @@ async def chat(request: Request, message: Optional[str]=Form(None), model: str=F
         persist_user_content = resend_payload['content']
     _http_turn_claim = None
     _turn_guard = None
+    if accepted_regeneration and behavior_scheduler is None:
+        raise HTTPException(503, '聊天服务正在准备，请稍后再重新生成')
     if behavior_scheduler is not None:
         from chat_turn_guard import get_chat_turn_guard
         _turn_guard = get_chat_turn_guard()
         if _turn_guard.is_mutating(session_id or ''):
             raise HTTPException(409, '消息正在修改，请稍后再发送')
-        _http_turn_claim = _turn_guard.claim(session_id=session_id or '', user_message_id=user_message_id or '', content=final_content_for_memory, fallback_anchor=str((long_text_card or {}).get('id') or ''))
+        _http_turn_claim = _turn_guard.claim(
+            session_id=session_id or '',
+            user_message_id=(generation_id if accepted_regeneration else user_message_id) or '',
+            source_message_id=user_message_id if accepted_regeneration else '',
+            content=final_content_for_memory,
+            fallback_anchor=str((long_text_card or {}).get('id') or ''),
+        )
         if _http_turn_claim is None:
             logger.info('HTTP duplicate generation skipped | session=%s message_id=%s', session_id, user_message_id)
             return ChatResponse(duplicate=True, model_used='', tool_calls=[], thinking_chain=[], topic_status=None, topic_ended=False, divider_index=-1)
         asyncio.current_task().add_done_callback(lambda _task, guard=_turn_guard, token=_http_turn_claim: guard.fail(token))
-    from conversation_covenant import get_conversation_covenant_service
-    await get_conversation_covenant_service().cancel_reservation(session_id)
+        if accepted_regeneration:
+            from message_regeneration import claim_regeneration_dispatch
+            if not await asyncio.to_thread(claim_regeneration_dispatch, generation_id, session_id, user_message_id):
+                _turn_guard.fail(_http_turn_claim)
+                raise HTTPException(409, '本次重新生成已处理或聊天已更新，请刷新聊天记录')
+    if not accepted_regeneration:
+        from conversation_covenant import get_conversation_covenant_service
+        await get_conversation_covenant_service().cancel_reservation(session_id)
     from long_text_cards import card_message_label
     _accepted_user_text = final_content_for_memory or (card_message_label(long_text_card) if long_text_card else '')
-    await observe_accepted_message(_accepted_user_text, session_id, 'HTTP')
+    if not accepted_regeneration:
+        await observe_accepted_message(_accepted_user_text, session_id, 'HTTP')
     import time as _time
-    set_last_user_message_time(_time.monotonic())
+    if not accepted_regeneration:
+        set_last_user_message_time(_time.monotonic())
     user_msg = None
     topic_result = None
-    if session_id and _accepted_user_text:
+    if session_id and _accepted_user_text and not accepted_regeneration:
         active_date = await _get_active_date(session_id)
         from summary import Message as SummaryMessage
         user_msg = SummaryMessage(id=user_message_id or f'user_{now_iso()}', role='user', content=_accepted_user_text, timestamp=now_iso())
@@ -2228,7 +2278,7 @@ async def chat(request: Request, message: Optional[str]=Form(None), model: str=F
     private_away_sec = (datetime.now() - private_last).total_seconds() if private_last else None
     away_info = None
     _activity_interrupt_text = ''
-    if wander_manager and _accepted_user_text:
+    if not accepted_regeneration and wander_manager and _accepted_user_text:
         wander_manager.on_user_reply()
         await wander_manager.settle_runtime_interrupt()
         away_info = wander_manager.get_away_info()
@@ -2236,10 +2286,12 @@ async def chat(request: Request, message: Optional[str]=Form(None), model: str=F
             _activity_interrupt_text = wander_manager.get_activity_interrupt_text()
         except Exception:
             _activity_interrupt_text = ''
-    if _accepted_user_text:
+    if not accepted_regeneration and _accepted_user_text:
         set_last_private_chat_time(datetime.now())
-    if _accepted_user_text and TASK_SCHEDULER_AVAILABLE:
+    if not accepted_regeneration and _accepted_user_text and TASK_SCHEDULER_AVAILABLE:
         await get_global_task_manager().on_user_replied()
+    from voice_manager.transcription_jobs import flush_ready as flush_voice_transcriptions
+    await flush_voice_transcriptions(session_id)
     messages = []
     memory_used = False
     is_new_topic = False
@@ -2261,7 +2313,7 @@ async def chat(request: Request, message: Optional[str]=Form(None), model: str=F
             if voice_prosody:
                 from voice_manager.voice_cochlea import set_current_prosody
                 set_current_prosody(voice_prosody)
-            context_result = await asyncio.wait_for(get_context_scheduler().schedule_context(user_message=final_content_for_memory, private_chat_turn=True, persona=system_prompt or '', user_profile=user_profile, force_retrieve=False, session_id=session_id or '', is_new_topic=is_new_topic, inject_yesterday=inject_yesterday, away_duration_seconds=private_away_sec, away_reason=(away_info['away_reason'] if away_info else '') + _activity_interrupt_text or None, phone_browse_mode=phone_browse_mode, music_cochlea=music_mode, time_awareness_hint=time_hint, current_message_id=user_message_id, is_wander_active=False), timeout=30.0)
+            context_result = await wait_for_chat_context(get_context_scheduler().schedule_context(user_message=final_content_for_memory, private_chat_turn=True, persona=system_prompt or '', user_profile=user_profile, force_retrieve=False, session_id=session_id or '', is_new_topic=is_new_topic, inject_yesterday=inject_yesterday, away_duration_seconds=private_away_sec, away_reason=(away_info['away_reason'] if away_info else '') + _activity_interrupt_text or None, phone_browse_mode=phone_browse_mode, music_cochlea=music_mode, time_awareness_hint=time_hint, current_message_id=user_message_id, is_wander_active=False), timeout=30.0)
             messages = list(context_result.formatted_messages)
             memory_used = len(context_result.memories) > 0
             logger.debug(f'Context scheduler success: {len(context_result.memories)} memories, {len(messages)} messages')
@@ -2322,7 +2374,9 @@ async def chat(request: Request, message: Optional[str]=Form(None), model: str=F
             _sop_lock_owned = True
             scheduler_message_id = user_message_id or getattr(user_msg, 'id', '') or f'user_{now_iso()}'
             try:
-                scheduler_result = await behavior_scheduler.process_message(user_message=text_for_llm or final_content_for_memory, conversation_history=conv_history, system_prompt=system_prompt_for_scheduler, platform=_request_platform.get(), session_id=session_id, images=image_data_urls if image_data_urls else None, retained_images=getattr(context_result, "recalled_images", fallback_recalled_images), message_id=scheduler_message_id, turn_id=scheduler_message_id, inspection_call_id=getattr(context_result, 'call_id', ''), raw_user_message=final_content_for_memory)
+                from chat_image_retention import images_for_turn
+                _http_retained = await images_for_turn(session_id, scheduler_message_id, getattr(context_result, 'recalled_images', fallback_recalled_images))
+                scheduler_result = await behavior_scheduler.process_message(user_message=text_for_llm or final_content_for_memory, conversation_history=conv_history, system_prompt=system_prompt_for_scheduler, platform=_request_platform.get(), session_id=session_id, images=image_data_urls if image_data_urls else None, retained_images=_http_retained, audio_input=audio_input, message_id=scheduler_message_id, turn_id=scheduler_message_id, inspection_call_id=getattr(context_result, 'call_id', ''), raw_user_message=final_content_for_memory)
             except Exception:
                 _turn_guard.fail(_http_turn_claim)
                 raise
@@ -2387,14 +2441,14 @@ async def chat(request: Request, message: Optional[str]=Form(None), model: str=F
                 _sop_lock_owned = True
             active_date = await _get_active_date(session_id)
             push_id = getattr(behavior_scheduler, '_last_push_message_id', '')
-            user_msg, assistant_msg = await _persist_chat_result(session_id=session_id, result=scheduler_result, user_message_id=user_message_id, assistant_message_id=assistant_message_id, user_content=persist_user_content, active_date=active_date, voice_attachment=voice_attachment, images=saved_image_meta if saved_image_meta else None, push_message_id=push_id, user_event=None)
+            user_msg, assistant_msg = await _persist_chat_result(session_id=session_id, result=scheduler_result, user_message_id=user_message_id, assistant_message_id=assistant_message_id, user_content=persist_user_content, active_date=active_date, voice_attachment=voice_attachment, images=saved_image_meta if saved_image_meta else None, push_message_id=push_id, preserve_user=accepted_regeneration, user_event=None)
             if assistant_msg and str(reply_content or '').strip():
                 try:
                     from context_builder import commit_context_result
                     commit_context_result(context_result, reply_persisted=True, assistant_message_id=str(getattr(assistant_msg, 'id', '') or ''))
                 except (NameError, Exception):
                     pass
-            if image_data_urls and session_id and user_message_id:
+            if not accepted_regeneration and image_data_urls and session_id and user_message_id:
                 _spawn_async_task(_fill_image_description_async(session_id, user_message_id, persist_user_content, image_data_urls, final_content_for_memory, description=getattr(scheduler_result, 'image_description', None) if scheduler_result else None))
             if assistant_msg:
                 assistant_topic_result = await topic_state_machine.process_message(session_id, assistant_msg, is_after_divider=False)
@@ -2496,7 +2550,7 @@ async def websocket_behavior_chat(websocket: WebSocket):
             except RuntimeError as error:
                 game_chat_gate.leave_chat(_game_chat_work)
                 _game_chat_work = None
-                await websocket.send_json({'error': str(error), 'code': 'lounge_busy'})
+                await websocket.send_json({'error': str(error), 'code': 'admission_busy'})
                 continue
             session_id = data.get('session_id')
             system_prompt = data.get('system_prompt')
@@ -2506,16 +2560,34 @@ async def websocket_behavior_chat(websocket: WebSocket):
             image_model = data.get('image_model', 'flash-vision')
             user_message_id = data.get('user_message_id')
             assistant_message_id = data.get('assistant_message_id')
+            accepted_regeneration = bool(data.get('accepted_regeneration'))
+            generation_id = data.get('generation_id')
             music_mode = data.get('music_mode', False)
             phone_browse_mode = data.get('phone_browse_mode', False)
             voice_prosody = data.get('voice_prosody', {})
             voice_attachment = data.get('voice_attachment')
             long_text_card = data.get('long_text_card')
             resend_payload = None
+            if accepted_regeneration and (not isinstance(generation_id, str) or not generation_id or data.get('accepted_resend')):
+                await websocket.send_json({'error': '重新生成操作编号或请求类型无效'})
+                continue
             if data.get('accepted_resend'):
                 from message_resend_payload import load_accepted_resend
                 try:
                     resend_payload = await asyncio.to_thread(load_accepted_resend, session_id, user_message_id, message, CHAT_IMAGE_DIR)
+                except ValueError as exc:
+                    await websocket.send_json({'error': str(exc)})
+                    continue
+                message, images = (resend_payload['message'], None)
+                voice_attachment, long_text_card = (resend_payload['voice_attachment'], resend_payload['long_text_card'])
+                voice_prosody = {}
+            elif accepted_regeneration:
+                from message_resend_payload import load_accepted_resend
+                try:
+                    resend_payload = await asyncio.to_thread(
+                        load_accepted_resend, session_id, user_message_id, message, CHAT_IMAGE_DIR,
+                        regeneration_operation_id=generation_id or '',
+                    )
                 except ValueError as exc:
                     await websocket.send_json({'error': str(exc)})
                     continue
@@ -2532,7 +2604,8 @@ async def websocket_behavior_chat(websocket: WebSocket):
             set_music_mode_active(False)
             phone_browse_mode = get_phone_browse_mode()
             import time as _time
-            set_last_user_message_time(_time.monotonic())
+            if not accepted_regeneration:
+                set_last_user_message_time(_time.monotonic())
             if not message and (not images) and (not long_text_card) and (not (resend_payload and resend_payload['images'])):
                 await websocket.send_json({'error': '消息或图片不能为空'})
                 continue
@@ -2557,20 +2630,42 @@ async def websocket_behavior_chat(websocket: WebSocket):
             if _turn_guard.is_mutating(session_id or ''):
                 await websocket.send_json({'error': '消息正在修改，请稍后再发送'})
                 continue
-            _ws_turn_claim = _turn_guard.claim(session_id=session_id or '', user_message_id=user_message_id or '', content=final_message, fallback_anchor=str((long_text_card or {}).get('id') or ''))
+            _ws_turn_claim = _turn_guard.claim(
+                session_id=session_id or '',
+                user_message_id=(generation_id if accepted_regeneration else user_message_id) or '',
+                source_message_id=user_message_id if accepted_regeneration else '',
+                content=final_message,
+                fallback_anchor=str((long_text_card or {}).get('id') or ''),
+            )
             if _ws_turn_claim is None:
                 logger.info('WS duplicate generation skipped | session=%s message_id=%s platform=%s', session_id, user_message_id, ws_platform)
                 continue
             _active_ws_turn_claim = _ws_turn_claim
+            if accepted_regeneration:
+                from message_regeneration import claim_regeneration_dispatch
+                if not await asyncio.to_thread(claim_regeneration_dispatch, generation_id, session_id, user_message_id):
+                    _turn_guard.fail(_ws_turn_claim)
+                    await websocket.send_json({'error': '这次重新生成已离开恢复窗口，请刷新聊天记录后重新生成', 'code': 'regeneration_dispatched'})
+                    continue
             behavior_scheduler.set_status_callback(status_callback)
-            from conversation_covenant import get_conversation_covenant_service
-            await get_conversation_covenant_service().cancel_reservation(session_id)
+            if not accepted_regeneration:
+                from conversation_covenant import get_conversation_covenant_service
+                await get_conversation_covenant_service().cancel_reservation(session_id)
             from long_text_cards import card_message_label
             _ws_accepted_user_text = final_message or (card_message_label(long_text_card) if long_text_card else '')
-            await observe_accepted_message(_ws_accepted_user_text, session_id, 'WS')
+            if not accepted_regeneration:
+                await observe_accepted_message(_ws_accepted_user_text, session_id, 'WS')
             image_context_inject = None
             if image_analysis:
                 image_context_inject = f'[系统注：用户发送了图片，视觉模型分析如下]：{image_analysis}'
+            from voice_manager.transcription_jobs import prepare as prepare_voice_request
+            audio_input, voice_attachment, voice_prosody = await prepare_voice_request(
+                voice_attachment, voice_prosody,
+                getattr(behavior_scheduler, 'main_model_profile_id', '') if behavior_scheduler and behavior_scheduler.use_agent_tools else '',
+                user_message_id or '',
+            )
+            if (voice_attachment or {}).get('transcription_id') and voice_attachment.get('text') and final_message == '🔈 语音消息':
+                final_message = ws_persist_content = _ws_accepted_user_text = voice_attachment['text']
             voice_prosody_summary = voice_prosody.get('summary', '')
             voice_context_inject = None
             if voice_prosody_summary:
@@ -2589,7 +2684,7 @@ async def websocket_behavior_chat(websocket: WebSocket):
             ws_private_away_sec = (datetime.now() - ws_private_last).total_seconds() if ws_private_last else None
             away_info = None
             _ws_activity_interrupt_text = ''
-            if wander_manager and _ws_accepted_user_text:
+            if not accepted_regeneration and wander_manager and _ws_accepted_user_text:
                 wander_manager.on_user_reply()
                 await wander_manager.settle_runtime_interrupt()
                 away_info = wander_manager.get_away_info()
@@ -2597,12 +2692,13 @@ async def websocket_behavior_chat(websocket: WebSocket):
                     _ws_activity_interrupt_text = wander_manager.get_activity_interrupt_text()
                 except Exception:
                     _ws_activity_interrupt_text = ''
-            if _ws_accepted_user_text:
+            if not accepted_regeneration and _ws_accepted_user_text:
                 set_last_private_chat_time(datetime.now())
-            if _ws_accepted_user_text and TASK_SCHEDULER_AVAILABLE:
+            if not accepted_regeneration and _ws_accepted_user_text and TASK_SCHEDULER_AVAILABLE:
                 await get_global_task_manager().on_user_replied()
             from summary import Message as SummaryMessage
-            ws_user_msg = SummaryMessage(id=user_message_id or f'user_{now_iso()}', role='user', content=_ws_accepted_user_text, timestamp=now_iso())
+            user_message_id = user_message_id or f'user_{now_iso()}'
+            ws_user_msg = None if accepted_regeneration else SummaryMessage(id=user_message_id, role='user', content=_ws_accepted_user_text, timestamp=now_iso())
             ws_topic_result = None
             if ws_user_msg:
                 ws_topic_status = await topic_state_machine.get_topic_status(session_id)
@@ -2612,7 +2708,10 @@ async def websocket_behavior_chat(websocket: WebSocket):
                 _recently_active_sessions.add(session_id)
                 if ws_topic_result.get('topic_ended'):
                     asyncio.create_task(_on_topic_ended(session_id, 'manual', ws_pre_start))
-            await _persist_user_msg_early(session_id, user_message_id, ws_persist_content, images=ws_saved_image_meta if ws_saved_image_meta else None, voice_attachment=voice_attachment, long_text_card=long_text_card, user_event=None)
+            if not accepted_regeneration:
+                await _persist_user_msg_early(session_id, user_message_id, ws_persist_content, images=ws_saved_image_meta if ws_saved_image_meta else None, voice_attachment=voice_attachment, long_text_card=long_text_card, user_event=None)
+            from voice_manager.transcription_jobs import flush_ready as flush_voice_transcriptions
+            await flush_voice_transcriptions(session_id)
             conversation_history = []
             if session_id and get_context_scheduler() is not None:
                 try:
@@ -2631,7 +2730,7 @@ async def websocket_behavior_chat(websocket: WebSocket):
                         if voice_prosody:
                             from voice_manager.voice_cochlea import set_current_prosody as _set_vp
                             _set_vp(voice_prosody)
-                        context_result = await asyncio.wait_for(get_context_scheduler().schedule_context(user_message=final_message, private_chat_turn=True, persona=system_prompt or '', user_profile=user_profile, force_retrieve=False, session_id=session_id or '', is_new_topic=is_new_topic, inject_yesterday=inject_ws_yesterday, away_duration_seconds=ws_private_away_sec, away_reason=(away_info['away_reason'] if away_info else '') + _ws_activity_interrupt_text or None, phone_browse_mode=phone_browse_mode, music_cochlea=music_mode, time_awareness_hint=ws_time_hint, current_message_id=user_message_id, is_wander_active=False), timeout=30.0)
+                        context_result = await wait_for_chat_context(get_context_scheduler().schedule_context(user_message=final_message, private_chat_turn=True, persona=system_prompt or '', user_profile=user_profile, force_retrieve=False, session_id=session_id or '', is_new_topic=is_new_topic, inject_yesterday=inject_ws_yesterday, away_duration_seconds=ws_private_away_sec, away_reason=(away_info['away_reason'] if away_info else '') + _ws_activity_interrupt_text or None, phone_browse_mode=phone_browse_mode, music_cochlea=music_mode, time_awareness_hint=ws_time_hint, current_message_id=user_message_id, is_wander_active=False), timeout=30.0)
                     except asyncio.TimeoutError:
                         logger.warning('WebSocket 上下文调度超时，使用降级上下文')
                         if system_prompt:
@@ -2707,7 +2806,9 @@ async def websocket_behavior_chat(websocket: WebSocket):
                 await _sop_lock.acquire()
                 scheduler_message_id = user_message_id or getattr(ws_user_msg, 'id', '') or f'user_{now_iso()}'
                 try:
-                    result = await behavior_scheduler.process_message(user_message=user_msg_for_llm, conversation_history=conversation_history, system_prompt=system_prompt, platform=_request_platform.get(), session_id=session_id, images=ws_image_data_urls if ws_image_data_urls else None, retained_images=getattr(context_result, "recalled_images", ()), message_id=scheduler_message_id, turn_id=scheduler_message_id, inspection_call_id=getattr(context_result, 'call_id', ''), raw_user_message=final_message)
+                    from chat_image_retention import images_for_turn
+                    _ws_retained = await images_for_turn(session_id, scheduler_message_id, getattr(context_result, 'recalled_images', ()))
+                    result = await behavior_scheduler.process_message(user_message=user_msg_for_llm, conversation_history=conversation_history, system_prompt=system_prompt, platform=_request_platform.get(), session_id=session_id, images=ws_image_data_urls if ws_image_data_urls else None, retained_images=_ws_retained, audio_input=audio_input, message_id=scheduler_message_id, turn_id=scheduler_message_id, inspection_call_id=getattr(context_result, 'call_id', ''), raw_user_message=final_message)
                     try:
                         await status_callback('reply_finalizing', {'session_id': session_id, 'user_message_id': user_message_id})
                     except Exception:
@@ -2717,14 +2818,14 @@ async def websocket_behavior_chat(websocket: WebSocket):
                         result.ui_hide_sensory_tools = True
                     ws_active_date = await _get_active_date(session_id) if session_id else None
                     push_id = getattr(behavior_scheduler, '_last_push_message_id', '')
-                    user_msg, assistant_msg = await _persist_chat_result(session_id=session_id, result=result, user_message_id=user_message_id, assistant_message_id=assistant_message_id, user_content=ws_persist_content, active_date=ws_active_date, voice_attachment=voice_attachment, images=ws_saved_image_meta if ws_saved_image_meta else None, push_message_id=push_id, user_event=None)
+                    user_msg, assistant_msg = await _persist_chat_result(session_id=session_id, result=result, user_message_id=user_message_id, assistant_message_id=assistant_message_id, user_content=ws_persist_content, active_date=ws_active_date, voice_attachment=voice_attachment, images=ws_saved_image_meta if ws_saved_image_meta else None, push_message_id=push_id, preserve_user=accepted_regeneration, user_event=None)
                     if assistant_msg and str(getattr(result, 'final_response', '') or '').strip():
                         try:
                             from context_builder import commit_context_result
                             commit_context_result(context_result, reply_persisted=True, assistant_message_id=str(getattr(assistant_msg, 'id', '') or ''))
                         except (NameError, Exception):
                             pass
-                    if ws_image_data_urls and session_id and user_message_id:
+                    if not accepted_regeneration and ws_image_data_urls and session_id and user_message_id:
                         _spawn_async_task(_fill_image_description_async(session_id, user_message_id, ws_persist_content, ws_image_data_urls, final_message, description=getattr(result, 'image_description', None)))
                     topic_ended = False
                     divider_index = -1
@@ -3347,7 +3448,7 @@ async def _persist_user_msg_early(session_id: str, user_message_id: str, user_co
     except Exception as e:
         logger.error(f'用户消息提前写入失败: {e}', exc_info=True)
 
-async def _persist_chat_result(session_id: str, result, user_message_id: str, assistant_message_id: str, user_content: str, *, active_date: str=None, voice_attachment: Dict[str, Any]=None, images: List[Dict[str, Any]]=None, push_message_id: str='', user_event: Dict[str, Any]=None):
+async def _persist_chat_result(session_id: str, result, user_message_id: str, assistant_message_id: str, user_content: str, *, active_date: str=None, voice_attachment: Dict[str, Any]=None, images: List[Dict[str, Any]]=None, push_message_id: str='', user_event: Dict[str, Any]=None, preserve_user: bool=False):
     """统一持久化聊天结果到三层存储 (session_manager + conversation_manager V2 + SQLite)。
 
     处理: 用户消息(已提前写) + 中间轮次消息 + 最终助手消息 + toolCalls/voice 剥离 + thinkingChain
@@ -3422,13 +3523,18 @@ async def _persist_chat_result(session_id: str, result, user_message_id: str, as
     try:
         if active_date is None:
             active_date = await _get_active_date(session_id)
-        user_msg = await conversation_manager.add_message(session_id, 'user', user_content, user_message_id, is_wander=False, is_sentinel=False, is_reminder=False, active_date=active_date, event_type=user_event['event_type'] if user_event else _rift_event_type, tool_calls=_safe_json_dumps(user_event['tool_calls']) if user_event else None, images=_safe_json_dumps(images) if images else None, voice_attachment=_safe_json_dumps(voice_attachment) if voice_attachment else None)
-        if user_event:
+        if preserve_user:
             from event_chronicle import get_global_chronicle
-            stored_user = get_global_chronicle().get_message_by_msg_id(user_message_id) or {}
-            await conversation_manager.v2_manager.upsert_message(session_id, 'user', user_content, user_message_id, is_wander=False, is_sentinel=False, is_reminder=False, active_date=active_date, event_type=user_event['event_type'], tool_calls=_safe_json_dumps(user_event['tool_calls']), images=_safe_json_dumps(images) if images else None, voice_attachment=_safe_json_dumps(voice_attachment) if voice_attachment else None, timestamp_override=stored_user.get('timestamp'), require_persistence=True)
-        if _rift_event_type and (not user_event):
-            await conversation_manager.v2_manager.upsert_message(session_id, 'user', user_content, user_message_id, is_wander=False, is_sentinel=False, is_reminder=False, active_date=active_date, event_type=_rift_event_type, images=_safe_json_dumps(images) if images else None, voice_attachment=_safe_json_dumps(voice_attachment) if voice_attachment else None)
+            from summary import Message as SummaryMessage
+            _orig = await asyncio.to_thread(get_global_chronicle().get_message_by_msg_id, user_message_id)
+            if not _orig or _orig.get('session_id') != session_id or _orig.get('role') != 'user':
+                return (None, None)
+            user_content = _orig['content']
+            user_msg = SummaryMessage(id=user_message_id, role='user', content=user_content, timestamp=_orig['timestamp'])
+        else:
+            user_msg = await conversation_manager.add_message(session_id, 'user', user_content, user_message_id, is_wander=False, is_sentinel=False, is_reminder=False, active_date=active_date, event_type=user_event['event_type'] if user_event else _rift_event_type, tool_calls=_safe_json_dumps(user_event['tool_calls']) if user_event else None, images=_safe_json_dumps(images) if images else None, voice_attachment=_safe_json_dumps(voice_attachment) if voice_attachment else None)
+            if _rift_event_type and (not user_event):
+                await conversation_manager.v2_manager.upsert_message(session_id, 'user', user_content, user_message_id, is_wander=False, is_sentinel=False, is_reminder=False, active_date=active_date, event_type=_rift_event_type, images=_safe_json_dumps(images) if images else None, voice_attachment=_safe_json_dumps(voice_attachment) if voice_attachment else None)
         _user_committed = False
         _tool_summary = None
         if tool_calls:
@@ -3501,7 +3607,7 @@ async def _persist_chat_result(session_id: str, result, user_message_id: str, as
         ts = now_iso()
         if user_event and user_message_id in existing_ids:
             messages = [{**m, 'eventType': user_event['event_type'], 'toolCalls': user_event['tool_calls']} if isinstance(m, dict) and m.get('id') == user_message_id else type(m).model_validate({**m.model_dump(), 'eventType': user_event['event_type'], 'toolCalls': user_event['tool_calls']}) if getattr(m, 'id', None) == user_message_id and hasattr(m, 'model_dump') else m for m in messages]
-        if user_message_id and user_message_id not in existing_ids:
+        if user_message_id and user_message_id not in existing_ids and not preserve_user:
             msg_dict = {'id': user_message_id, 'role': 'user', 'content': user_content, 'timestamp': ts}
             if voice_attachment:
                 msg_dict['voiceAttachment'] = voice_attachment
@@ -3755,7 +3861,6 @@ async def _push_wander_message(payload: dict) -> bool:
     tool_calls = payload.get('tool_calls', [])
     event_type = payload.get('event_type', '')
     source = payload.get('activity_source')
-    plain_lounge_followup = bool(payload.get('plain_assistant') is True and event_type == 'visit_lounge_followup' and (source in {'ui_action', 'visitor', 'autonomy'}) and str(payload.get('event_id') or '').startswith('lounge_followup_'))
     plain_workshop_followup = bool(payload.get('plain_assistant') is True and event_type == 'workshop_share_followup' and (source == 'workshop') and str(payload.get('event_id') or '').startswith('workshop_share_'))
     plain_followup = plain_workshop_followup
     from wander_manager.message_classification import classify_message
@@ -3765,9 +3870,8 @@ async def _push_wander_message(payload: dict) -> bool:
         message = clean_visible_reply(message)
         if not message.strip() and (not tool_calls):
             return False
-    replace_lounge_followup = bool(payload.get('replace_existing') is True and plain_lounge_followup)
     replace_authoritative = plain_workshop_followup and payload.get('replace_existing') is True
-    is_wander = not (event_type == 'visit_lounge' and source in {'ui_action', 'visitor'} or event_type in {'lounge_board', 'lounge_board_incoming'} or plain_followup)
+    is_wander = not plain_followup
     record_is_wander = is_wander and record_role == 'assistant'
     if is_wander:
         from shared_state import should_suppress_proactive
@@ -3781,7 +3885,7 @@ async def _push_wander_message(payload: dict) -> bool:
     except Exception:
         images = []
     connection_count = len(wander_connections)
-    log_preview = '<board event>' if event_type in {'lounge_board', 'lounge_board_incoming'} else message[:80]
+    log_preview = message[:80]
     print(f'[PUSH_WANDER] 开始推送消息, 连接数={connection_count}, event_id={event_id}, message={log_preview}', flush=True)
     if tool_calls:
         print(f"[PUSH_WANDER] 工具调用: {[tc['tool'] for tc in tool_calls]}", flush=True)

@@ -1,7 +1,7 @@
 """Shared execution receipts for existing tools; no selection or scheduling."""
 from typing import Any
 
-CHECKUP_TOOLS = frozenset({'eyes', 'check_phone', 'take_screenshot', 'band'})
+from .checkup_sources import CHECKUP_TOOLS
 
 
 async def execute_tool_with_receipt(tools: dict[str, Any], name: str, params: dict) -> tuple[str, dict]:

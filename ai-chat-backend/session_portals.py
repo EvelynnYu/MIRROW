@@ -1,6 +1,5 @@
 """Non-chat portals and retired entry metadata; no domain runtime imports."""
 
-
 RETIRED_PORTAL_SESSION_IDS = frozenset({"parallel_timeline"})
 
 

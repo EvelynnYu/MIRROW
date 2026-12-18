@@ -19,7 +19,11 @@ _EXPLICIT_DATE_RE = re.compile(
     r"(?P<month>\d{1,2})[月./-](?P<day>\d{1,2})日?(?!\d)"
 )
 _VERSION_PREFIX_RE = re.compile(r"(?:v(?:er(?:sion)?)?|版本)\s*$", re.I)
-_RELATIVE_DAY_RE = re.compile(r"大前天|前天|昨天|昨日|今天|今日")
+_MEASURE_UNIT_RE = re.compile(
+    r"\s*(?:元|块|角|斤|两|克|千克|米|厘米|毫米|公里|升|毫升|小时|分钟|秒|倍|折|度|页|[%％]"
+    r"|分(?=钱|的|左右|[，。！；、\s]|$)|(?:kg|mg|g|km|cm|mm|m|ml|l)(?![a-z]))", re.I)
+_QUANTITY_PREFIX = re.compile(r"(?:[¥￥$€£]|(?:单价|原价|售价|价格|评分)\s*(?:是|为)?)[\s:：]*$")
+_RELATIVE_DAY_RE = re.compile(r"大前天|前天|昨天|昨日|昨晚|昨夜|今天|今日")
 _DATE_RANGE_SEPARATOR_RE = re.compile(r"(?:到|至|~|～|—|–|-)")
 _LATEST_RE = re.compile(r"最近(?:的)?一次|上一次|上次|最后一次|最新(?:的)?一次")
 _EARLIEST_RE = re.compile(r"第一次|最早(?:的)?一次|最开始(?:那次)?")
@@ -85,6 +89,8 @@ def _extract_window(
         "今日": 0,
         "昨天": -1,
         "昨日": -1,
+        "昨晚": -1,
+        "昨夜": -1,
         "前天": -2,
         "大前天": -3,
     }
@@ -111,6 +117,8 @@ def _extract_window(
                 _VERSION_PREFIX_RE.search(prefix)
                 or preceding == "."
                 or following == "."
+                or _QUANTITY_PREFIX.search(prefix)
+                or _MEASURE_UNIT_RE.match(text[match.end():])
             ):
                 continue
         year = int(match.group("year") or reference_date.year)

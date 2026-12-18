@@ -1,11 +1,12 @@
 import type { ApiConfig } from './apiSourcesApi';
+import { credentialReady } from './sourceCredentials';
 
 export type SwitchRow = { group: string; node: string; independent: boolean; changed: boolean; before: string[]; after: string[] };
 
 export function planGroupSwitch(config: ApiConfig, groupIds: string[], sourceId: string, includeOverrides = false) {
   const station = config.stations.find(item => item.models.some(model => model.id === sourceId));
   const model = station?.models.find(item => item.id === sourceId);
-  if (!station?.enabled || !station.key_configured || !model?.enabled) throw new Error('请选择已启用并配置密钥的模型来源');
+  if (!station?.enabled || !credentialReady(station) || !model?.enabled) throw new Error('请选择已启用并配置凭证的模型来源');
   if (!groupIds.length || groupIds.some(id => !config.groups.some(group => group.id === id))) throw new Error('请选择有效任务组');
   const prepend = (chain: string[]) => {
     const next = [sourceId, ...chain.filter(id => id !== sourceId)];

@@ -7,26 +7,28 @@ export type MessageEditDraft = {messageId: string; content: string; replacementI
 
 type MessageEditAreaProps = {
   initialContent: string;
+  canRegenerateReply?: boolean;
   draft?: MessageEditDraft;
   message: Message;
   isLoading: boolean;
   onSave: (messageId: string, content: string) => void;
-  onResend: (messageId: string, content: string, replacementId: string) => void | Promise<void>;
+  onResend: (messageId: string, content: string, replacementId: string, regenerate?: boolean) => void | Promise<void>;
   onCancel: () => void;
 };
 
-export default function MessageEditArea({ initialContent, draft: suppliedDraft, message, isLoading, onSave, onResend, onCancel }: MessageEditAreaProps) {
+export default function MessageEditArea({ initialContent, canRegenerateReply = false, draft: suppliedDraft, message, isLoading, onSave, onResend, onCancel }: MessageEditAreaProps) {
   const fallback = useRef<MessageEditDraft>({messageId: message.id, content: initialContent});
   const draft = suppliedDraft || fallback.current;
   const [, setVersion] = useState(0);
   const render = () => setVersion(value => value + 1);
   const {content, pending, unconfirmed, error} = draft;
+  const regenerating = canRegenerateReply && content.trim() === initialContent.trim();
   const submitting = useRef(false);
   const resend = async () => {
     if (submitting.current || draft.pending || isLoading || !content.trim()) return;
     submitting.current = true; draft.pending = true; draft.error = ''; render();
     draft.replacementId ||= `${Date.now()}-resend-${globalThis.crypto?.randomUUID?.() || Math.random().toString(36).slice(2)}`;
-    try { await onResend(message.id, content, draft.replacementId); }
+    try { await onResend(message.id, content, draft.replacementId, regenerating); }
     catch (cause) {
       const unknown = cause instanceof ResendRequestError && cause.unconfirmed;
       draft.unconfirmed = unknown;
@@ -50,9 +52,9 @@ export default function MessageEditArea({ initialContent, draft: suppliedDraft, 
             className="message-edit-resend"
             onClick={() => void resend()}
             disabled={isLoading || pending || !content.trim()}
-            title="修改后重新发送，覆盖之后的AI回复"
+            title={regenerating ? '保留这条消息，重新生成 AI 的回复' : '修改后重新发送，覆盖之后的聊天'}
           >
-            {pending ? '正在确认…' : unconfirmed ? '确认重发结果' : '重发'}
+            {pending ? '正在确认…' : unconfirmed ? '确认重发结果' : regenerating ? '重新生成' : '重发'}
           </button>
         )}
         <button

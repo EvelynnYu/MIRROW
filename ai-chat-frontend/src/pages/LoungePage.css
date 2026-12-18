@@ -10,3 +10,36 @@
 .lounge-host iframe{width:100%;min-height:0;flex:1;border:0}
 .lounge-visit-card{display:block;max-width:100%;text-align:left;border:1px solid #bb997977;background:#bb997911;color:inherit;border-radius:18px;padding:14px;margin:10px 0;cursor:pointer;overflow-wrap:anywhere;min-height:44px}
 .lounge-visit-card small{display:block;margin-top:6px;opacity:.75}
+
+.app:not(.night-mode) .lounge-host:not([data-theme=dark]) {
+  background-color: var(--ms-base, #f5f8fc);
+  background-image:
+    radial-gradient(50% 34% at 10% 4%, rgba(127, 225, 238, 0.18), transparent 72%),
+    radial-gradient(46% 32% at 92% 10%, rgba(198, 176, 255, 0.18), transparent 72%),
+    linear-gradient(180deg, #f8fbfe, #eef3fa 70%, #f4f7fc);
+  color: var(--ms-ink, #1d2738);
+}
+.app:not(.night-mode) .lounge-host:not([data-theme=dark]) > header {
+  background:
+    radial-gradient(50% 140% at 8% 0%, rgba(127, 225, 238, 0.18), transparent 70%),
+    linear-gradient(180deg, rgba(252, 254, 255, 0.94), rgba(244, 248, 253, 0.88));
+  border-bottom: 1px solid transparent;
+  border-image: linear-gradient(90deg, transparent, rgba(18, 169, 196, 0.34), rgba(125, 88, 224, 0.32), transparent) 1;
+}
+.app:not(.night-mode) .lounge-host:not([data-theme=dark]) button {
+  border-color: var(--ms-hair-2, rgba(70, 110, 160, 0.22));
+  background: rgba(255, 255, 255, 0.88);
+  color: var(--ms-ink-2, #2e3a4e);
+  box-shadow: var(--ms-bevel);
+}
+.app:not(.night-mode) .lounge-host:not([data-theme=dark]) .lounge-tabs button.active {
+  border-color: transparent;
+  background: var(--ms-btn-iris, linear-gradient(120deg, #0e9eb8, #4d7fe6 52%, #754ee0));
+  color: #ffffff;
+  box-shadow: 0 8px 20px -10px var(--ms-violet-glow, rgba(125, 88, 224, 0.28));
+}
+.app:not(.night-mode) .lounge-visit-card {
+  border-color: rgba(255, 255, 255, 0.92);
+  background: var(--ms-glass, linear-gradient(160deg, rgba(255, 255, 255, 0.92), rgba(255, 255, 255, 0.66)));
+  box-shadow: var(--ms-bevel), var(--ms-shadow-sm);
+}

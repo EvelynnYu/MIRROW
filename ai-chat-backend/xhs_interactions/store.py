@@ -28,8 +28,13 @@ def validate_target(target, incoming):
     if not isinstance(target, dict) or target.get('source_verified') is not True:
         raise ValueError('comment_target_unverified')
     post = incoming.get('kind') == 'post'
-    required = ('identity', 'actor_name', 'note_title', 'note_author') + (() if post else ('comment_text',))
+    required = ('identity', 'actor_name', 'note_author') + (('note_body',) if post else ('note_title', 'comment_text'))
     if any(not isinstance(target.get(k), str) or not target[k].strip() for k in required):
+        raise ValueError('comment_target_incomplete')
+    if post and (
+        not isinstance(target.get('note_title'), str)
+        or (not target['note_title'].strip() and not (target.get('note_body') or '').strip())
+    ):
         raise ValueError('comment_target_incomplete')
     if target.get('source_ref') != incoming['source_ref']:
         raise ValueError('comment_source_changed')
@@ -128,6 +133,8 @@ class InteractionStore:
         decisions = {}
         for row in attempts:
             batch = json.loads(row[0])
+            if batch['state'] in {'invalid_model_result', 'budget_reached'}:
+                continue
             for identity in batch['interaction_ids']:
                 decisions[identity] = 'claimed'
             for action in batch.get('action_results') or []:
@@ -141,7 +148,7 @@ class InteractionStore:
         result = []
         for row in records:
             item = json.loads(row[0])
-            if item['attention_state'] in {'history','not_applicable','left'}:
+            if item['attention_state'] in {'history','not_applicable','left','unreadable','attention_failed'}:
                 continue
             decision = decisions.get(item['id'], item['attention_state'])
             reply = sends.get(item['id'], {})
@@ -211,6 +218,27 @@ class InteractionStore:
             if item['target'] and item['target'] != target:
                 raise ValueError('frozen_comment_material_changed')
             item.update(target=target, read_at=item['read_at'] or now(), state='read')
+            db.execute('UPDATE interactions SET record=? WHERE id=?',
+                       (json.dumps(item, ensure_ascii=False), interaction_id))
+        return item
+
+    def record_read_failure(self, interaction_id, session_id, code, *, max_failures=3):
+        """Track consecutive read failures and isolate permanently unreadable items."""
+        with self.connect() as db:
+            db.execute('BEGIN IMMEDIATE')
+            row = db.execute('SELECT record FROM interactions WHERE id=? AND session_id=?',
+                             (interaction_id, session_id)).fetchone()
+            if not row:
+                raise ValueError('interaction_not_found')
+            item = json.loads(row[0])
+            if item.get('state') != 'unread':
+                return item
+            failures = int(item.get('read_failures') or 0) + 1
+            item['read_failures'] = failures
+            item['last_read_error'] = str(code)
+            item['last_read_failed_at'] = now()
+            if failures >= max_failures and item.get('attention_state') == 'pending':
+                item['attention_state'] = 'unreadable'
             db.execute('UPDATE interactions SET record=? WHERE id=?',
                        (json.dumps(item, ensure_ascii=False), interaction_id))
         return item
@@ -333,6 +361,42 @@ class InteractionStore:
             db.execute('UPDATE attention SET state=?,record=? WHERE batch_id=?',
                        (updated['state'], json.dumps(updated, ensure_ascii=False), value['batch_id']))
         value['revision'] = updated['revision']
+
+    def release_failed_attention(self, batch_id, session_id, *, reason='', max_attempts=2):
+        """Release items from a terminal failed batch or isolate repeated failures."""
+        with self.connect() as db:
+            db.execute('BEGIN IMMEDIATE')
+            row = db.execute('SELECT record FROM attention WHERE batch_id=? AND session_id=?',
+                             (batch_id, session_id)).fetchone()
+            if not row:
+                return []
+            batch = json.loads(row[0])
+            published_ids = {
+                r[0] for r in db.execute(
+                    "SELECT interaction_id FROM replies WHERE session_id=? AND state='published'",
+                    (session_id,),
+                ).fetchall()
+            }
+            released = []
+            for identity in batch.get('interaction_ids') or []:
+                if identity in published_ids:
+                    continue
+                item_row = db.execute('SELECT record FROM interactions WHERE id=? AND session_id=?',
+                                      (identity, session_id)).fetchone()
+                if not item_row:
+                    continue
+                item = json.loads(item_row[0])
+                if item.get('attention_state') in {'history', 'not_applicable', 'left', 'unreadable', 'attention_failed'}:
+                    continue
+                failures = int(item.get('attention_failures') or 0) + 1
+                item['attention_failures'] = failures
+                item['last_attention_error'] = str(reason or batch.get('state') or '')
+                item['last_attention_failed_at'] = now()
+                item['attention_state'] = 'pending' if failures < max_attempts else 'attention_failed'
+                db.execute('UPDATE interactions SET record=? WHERE id=?',
+                           (json.dumps(item, ensure_ascii=False), identity))
+                released.append(item)
+            return released
 
 
 def material(item):

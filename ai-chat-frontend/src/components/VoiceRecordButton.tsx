@@ -1,6 +1,7 @@
-import React, { useState, useRef, useCallback } from 'react';
+import React, { useState, useRef, useCallback, useEffect } from 'react';
 import { getApiBase } from '../config';
 import { showToast } from './Toast';
+import './VoiceRecordButton.css';
 
 export interface VoiceResult {
   text: string;
@@ -9,6 +10,8 @@ export interface VoiceResult {
   prosody: Record<string, any>;
   cochleaJson: Record<string, any>;
   tone: string;
+  transcriptionId?: string;
+  transcriptionStatus?: 'pending' | 'ready' | 'empty' | 'failed';
 }
 
 interface VoiceRecordButtonProps {
@@ -79,6 +82,15 @@ const VoiceRecordButton: React.FC<VoiceRecordButtonProps> = ({ onVoiceResult, di
   const [processing, setProcessing] = useState(false);
   const [cancelling, setCancelling] = useState(false);
   const [duration, setDuration] = useState(0);
+  const [directAudio, setDirectAudio] = useState<boolean | null>(null);
+  useEffect(() => {
+    let active = true;
+    fetch(`${getApiBase()}/api/config/main-chat-model`)
+      .then(r => r.ok ? r.json() : Promise.reject())
+      .then(data => { if (active) setDirectAudio(!!data.profiles?.find((p: any) => p.id === data.active_profile_id)?.supports_audio); })
+      .catch(() => {});
+    return () => { active = false; };
+  }, []);
 
   // Native bridge refs
   const floatFramesRef = useRef<Float32Array[]>([]);
@@ -92,6 +104,8 @@ const VoiceRecordButton: React.FC<VoiceRecordButtonProps> = ({ onVoiceResult, di
   const startTimeRef = useRef(0);
   const startYRef = useRef(0);
   const hasMovedRef = useRef(false);
+  const stoppedRef = useRef(false);
+  const stopRef = useRef<(cancel: boolean) => void>(() => {});
 
   const cleanup = useCallback(() => {
     if (timerRef.current) { clearInterval(timerRef.current); timerRef.current = null; }
@@ -102,55 +116,48 @@ const VoiceRecordButton: React.FC<VoiceRecordButtonProps> = ({ onVoiceResult, di
     isNativeRef.current = false;
   }, []);
 
-  // ── 核心：发送 WAV → /api/voice/stt ──
-  const processFrames = useCallback(async (forceCancel: boolean) => {
-    const elapsed = (Date.now() - startTimeRef.current) / 1000;
-    if (forceCancel || elapsed < MIN_DURATION) { cleanup(); setRecording(false); return; }
-
-    if (!floatFramesRef.current.length) { cleanup(); setRecording(false); return; }
-
+  // Upload first on enabled direct-audio routes; legacy routes still return text.
+  const uploadRecording = useCallback(async (blob: Blob, elapsed: number) => {
     setRecording(false);
     setProcessing(true);
     onProcessingChange?.(true);
-
     try {
-      const frames = floatFramesRef.current.slice();
-      const totalSamples = frames.reduce((s, f) => s + f.length, 0);
-      const wav = encodeWav(frames, SAMPLE_RATE, totalSamples);
       const form = new FormData();
-      form.append('file', new Blob([wav], { type: 'audio/wav' }), 'voice.wav');
-
-      const resp = await fetch(`${getApiBase()}/api/voice/stt`, { method: 'POST', body: form });
-      if (!resp.ok) throw new Error(`STT ${resp.status}`);
-
+      form.append('file', blob, blob.type.includes('wav') ? 'voice.wav' : 'voice.webm');
+      const resp = await fetch(`${getApiBase()}/api/voice/stt?async_native=true&duration=${elapsed.toFixed(1)}`, { method: 'POST', body: form });
+      if (!resp.ok) throw new Error(`HTTP ${resp.status}`);
       const data = await resp.json();
       const text = (data.text || '').trim();
-      if (!text) { showToast('没有听清，再说一次'); cleanup(); setProcessing(false); onProcessingChange?.(false); return; }
-
+      const pending = data.transcription_status === 'pending' && !!data.transcription_id;
+      if (!text && !pending) { showToast('没有听清，再说一次'); return; }
       onVoiceResult({
-        text,
-        voicePath: data.voice_path || '',
-        voiceDuration: data.voice_duration || parseFloat(elapsed.toFixed(1)),
-        prosody: data.prosody || {},
-        cochleaJson: (data.cochlea || {}).summary_json || data.cochlea_json || {},
-        tone: data.tone_label || '',
+        text, voicePath: data.voice_path || '', voiceDuration: data.voice_duration || elapsed,
+        prosody: data.prosody || {}, cochleaJson: (data.cochlea || {}).summary_json || {},
+        tone: data.tone_label || '', transcriptionId: data.transcription_id,
+        transcriptionStatus: data.transcription_status,
       });
-      cleanup();
-      setProcessing(false);
-      onProcessingChange?.(false);
       onVoiceModeChange(false);
-
     } catch (err: any) {
-      showToast(`识别失败: ${err.message?.slice(0, 50)}`);
-      cleanup();
-      setProcessing(false);
-      onProcessingChange?.(false);
+      showToast(`语音发送准备失败: ${err.message?.slice(0, 50)}`);
+    } finally {
+      cleanup(); setProcessing(false); onProcessingChange?.(false);
     }
   }, [cleanup, onVoiceResult, onVoiceModeChange, onProcessingChange]);
+
+  const processFrames = useCallback(async (forceCancel: boolean) => {
+    const elapsed = (Date.now() - startTimeRef.current) / 1000;
+    if (forceCancel || elapsed < MIN_DURATION || !floatFramesRef.current.length) {
+      cleanup(); setRecording(false); return;
+    }
+    const frames = floatFramesRef.current.slice();
+    const totalSamples = frames.reduce((sum, frame) => sum + frame.length, 0);
+    await uploadRecording(new Blob([encodeWav(frames, SAMPLE_RATE, totalSamples)], { type: 'audio/wav' }), elapsed);
+  }, [cleanup, uploadRecording]);
 
   // ── 开始录音 ──
   const beginRecording = useCallback(async (startY: number) => {
     if (disabled || recording || processing) return;
+    stoppedRef.current = false;
     startYRef.current = startY;
     hasMovedRef.current = false;
     setCancelling(false);
@@ -179,7 +186,7 @@ const VoiceRecordButton: React.FC<VoiceRecordButtonProps> = ({ onVoiceResult, di
       timerRef.current = setInterval(() => {
         const elapsed = (Date.now() - startTimeRef.current) / 1000;
         setDuration(elapsed);
-        if (elapsed >= MAX_DURATION) processFrames(false);
+        if (elapsed >= MAX_DURATION) stopRef.current(false);
       }, 100);
       return;
     }
@@ -202,16 +209,18 @@ const VoiceRecordButton: React.FC<VoiceRecordButtonProps> = ({ onVoiceResult, di
       timerRef.current = setInterval(() => {
         const elapsed = (Date.now() - startTimeRef.current) / 1000;
         setDuration(elapsed);
-        if (elapsed >= MAX_DURATION) processFrames(false);
+        if (elapsed >= MAX_DURATION) stopRef.current(false);
       }, 100);
     } catch (err: any) {
       showToast(`录音失败: ${err.message?.slice(0, 50)}`);
       cleanup();
     }
-  }, [recording, processing, cleanup, processFrames]);
+  }, [disabled, recording, processing, cleanup]);
 
   // ── 停止录音 ──
   const stopRecording = useCallback((forceCancel: boolean) => {
+    if (stoppedRef.current) return;
+    stoppedRef.current = true;
     if (timerRef.current) { clearInterval(timerRef.current); timerRef.current = null; }
     if (isNativeRef.current) {
       window.MirrowAudio?.stop();
@@ -222,35 +231,15 @@ const VoiceRecordButton: React.FC<VoiceRecordButtonProps> = ({ onVoiceResult, di
     const recorder = mediaRecorderRef.current;
     if (!recorder || recorder.state !== 'recording') { cleanup(); setRecording(false); return; }
     setRecording(false);
-    setProcessing(true);
-    onProcessingChange?.(true);
+    const elapsed = (Date.now() - startTimeRef.current) / 1000;
     recorder.onstop = () => {
-      // Web 兜底：用 MediaRecorder 的 webm blob
+      if (forceCancel || elapsed < MIN_DURATION) { cleanup(); return; }
       const blob = new Blob(webChunksRef.current, { type: recorder.mimeType || 'audio/webm' });
-      const reader = new FileReader();
-      reader.onload = () => {
-        // webm 没法用 encodeWav，但 faster-whisper 也支持 webm
-        // 走 REST endpoint 试试
-        const form = new FormData();
-        form.append('file', blob, 'voice.webm');
-        fetch(`${getApiBase()}/api/voice/stt`, { method: 'POST', body: form })
-          .then(r => { if (!r.ok) throw new Error(`STT ${r.status}`); return r.json(); })
-          .then(data => {
-            const text = (data.text || '').trim();
-            if (!text) { showToast('没有听清'); cleanup(); setProcessing(false); onProcessingChange?.(false); return; }
-            onVoiceResult({
-              text, voicePath: data.voice_path || '', voiceDuration: data.voice_duration || 0,
-              prosody: data.prosody || {}, cochleaJson: (data.cochlea || {}).summary_json || {},
-              tone: data.tone_label || '',
-            });
-            cleanup(); setProcessing(false); onProcessingChange?.(false); onVoiceModeChange(false);
-          })
-          .catch(err => { showToast(`识别失败: ${err.message?.slice(0, 50)}`); cleanup(); setProcessing(false); onProcessingChange?.(false); });
-      };
-      reader.readAsDataURL(blob);
+      void uploadRecording(blob, elapsed);
     };
     recorder.stop();
-  }, [cleanup, processFrames, onVoiceResult, onVoiceModeChange, onProcessingChange]);
+  }, [cleanup, processFrames, uploadRecording]);
+  stopRef.current = stopRecording;
 
   // ── Touch ──
   const handleTouchStart = useCallback((e: React.TouchEvent) => { e.preventDefault(); e.stopPropagation(); beginRecording(e.touches[0].clientY); }, [beginRecording]);
@@ -267,6 +256,7 @@ const VoiceRecordButton: React.FC<VoiceRecordButtonProps> = ({ onVoiceResult, di
 
   return (
     <div className="voice-record-wrap voice-bar-only">
+      {directAudio !== null && <small className="voice-route-note">{directAudio ? '原音直传 · 后台转写' : '当前线路使用转写文字'}</small>}
       <div className={`voice-hold-bar ${(recording || processing) ? 'active' : ''} ${cancelling ? 'cancelling' : ''}`}>
         {/* 录音中：全屏浮层 */}
         {recording && (
@@ -283,16 +273,16 @@ const VoiceRecordButton: React.FC<VoiceRecordButtonProps> = ({ onVoiceResult, di
         {processing && (
           <div className="voice-processing-bar">
             <div className="voice-record-spinner" />
-            <span>识别中...</span>
+            <span>{directAudio ? '上传录音…' : '上传并转写中…'}</span>
           </div>
         )}
         <button className={`voice-hold-btn ${recording ? 'recording' : ''} ${processing ? 'processing' : ''}`}
           onTouchStart={handleTouchStart} onTouchMove={handleTouchMove} onTouchEnd={handleTouchEnd} onTouchCancel={handleTouchCancel}
           onMouseDown={handleMouseDown} onMouseUp={handleMouseUp}
-          onContextMenu={e => e.preventDefault()} disabled={processing}>
+          onContextMenu={e => e.preventDefault()} disabled={processing || disabled}>
           {!recording && !processing && '按住 说话'}
           {recording && <span className={`voice-hold-label ${cancelling ? 'cancel' : ''}`}>{cancelling ? '松开 取消' : `录音中 ${durDisplay}`}</span>}
-          {processing && '识别中...'}
+          {processing && (directAudio ? '上传录音…' : '转写中…')}
         </button>
       </div>
     </div>

@@ -39,13 +39,12 @@ def require_complete(response):
 
 def require_json_object(response, *, empty_array_key=None):
     """Check transport syntax only; each domain still validates its own evidence."""
+    from structured_json_text import extract_json_object
     content = response.get('content', '').strip()
-    if content.startswith('```'):
-        content = content.split('\n', 1)[-1].rsplit('```', 1)[0].strip()
-    value = json.loads(content)
-    if value == [] and empty_array_key is not None:
-        content = json.dumps({empty_array_key: []})
-        value = {empty_array_key: []}
-    if not isinstance(value, dict):
-        raise json.JSONDecodeError('Expected a JSON object', content, 0)
-    return {**response, 'content': content}
+    value = extract_json_object(
+        content,
+        allow_empty_list_key=empty_array_key,
+        allow_leading_prose=False,
+        allow_trailing_prose=False,
+    )
+    return {**response, 'content': json.dumps(value, ensure_ascii=False)}

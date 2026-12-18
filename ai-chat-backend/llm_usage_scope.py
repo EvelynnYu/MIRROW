@@ -14,8 +14,9 @@ _FIELDS = {
     'cognition_material_hash': r'[0-9a-f]{64}',
     'cognition_attempt_id': r'[0-9a-f]{32}',
     'cognition_call_id': r'[0-9a-f]{32}',
-    'cognition_lane': r'(world|self|interest|other)',
-    'cognition_stage': r'((world|maintenance|self|interest|other|subjective)_(extract|review)|habit_extract|habit_report_repair|reference_review|brief_projection|brief_review)',
+    'cognition_recovery_generation': r'[a-zA-Z0-9_-]{1,80}',
+    'cognition_lane': r'(world|self|interest|other|scp)',
+    'cognition_stage': r'((world|maintenance|self|interest|other|scp|subjective)_(extract|review)|habit_extract|habit_report_repair|habit_claim_review|reference_review|brief_projection|brief_review)',
     'material_prompt_mode': r'(baseline|materials_v1)',
 }
 

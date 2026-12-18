@@ -19,7 +19,8 @@ from pathlib import Path
 from typing import Any
 
 from xhs_interactions.native import InteractionBlocked, box
-from .dm_navigation import DirectChatNavigation
+from xhs_interactions.blocked import BLOCKED_REASONS
+from .forward_native import ForwardPhone
 from xhs_publish.store import ROOT, account_config, now
 from wander_manager.xhs_profile_navigation import identity, normalized
 
@@ -123,8 +124,10 @@ def record_visible_unread(root, session, account, *, store=None) -> int:
     return count
 
 
-def message_rows(root, *, width: int = 1080) -> list[dict[str, Any]]:
+def message_rows(root, *, width: int | None = None) -> list[dict[str, Any]]:
     """Return text-only bubbles, retaining direction and a stable visible order."""
+    if width is None:
+        width = max([1080, *(box(n)[2] for n in root.iter('node'))])
     values = []
     for recycler in root.iter('node'):
         if recycler.get('class') != 'androidx.recyclerview.widget.RecyclerView':
@@ -150,6 +153,20 @@ def message_rows(root, *, width: int = 1080) -> list[dict[str, Any]]:
             wording = texts[0]['text'] if len(texts)==1 and not images else ''
             values.append({'direction':direction,'text':wording,'clock':clock,'avatar':avatar['box']})
     return values
+
+
+def delivered_reply(rows, source, text):
+    """Bind the outgoing bubble to one occurrence of the frozen incoming batch."""
+    batch = source.get('incoming_messages') or [{'text': source['incoming_text']}]
+    ends = []
+    for start in range(len(rows) - len(batch) + 1):
+        candidate = rows[start:start + len(batch)]
+        if all(row['direction'] == 'incoming' and row['text'] == saved['text']
+               and (not saved.get('clock') or row.get('clock') == saved['clock'])
+               for row, saved in zip(candidate, batch)):
+            ends.append(start + len(batch))
+    return (len(ends) == 1 and ends[0] < len(rows)
+            and rows[ends[0]]['direction'] == 'outgoing' and rows[ends[0]]['text'] == text)
 
 
 class DirectMessageStore:
@@ -319,7 +336,7 @@ class DirectMessageStore:
             contact_row = db.execute('SELECT record FROM dm_contacts WHERE profile_id=?', (profile_id,)).fetchone()
             contact = json.loads(contact_row[0]) if contact_row else {}
             from xhs_interactions.native import config as interaction_config
-            owner = bool(profile_id and profile_id == interaction_config().get('owner_account_id'))
+            owner = bool(profile_id and profile_id == interaction_config().get('human_account_id'))
             if contact.get('state') == 'blocked':
                 raise ValueError('dm_contact_blocked')
             batch.update(state='reading', source=source, updated_at=now())
@@ -333,6 +350,39 @@ class DirectMessageStore:
             value.pop('owner_preview', None); value.pop('previewed_at', None)
             db.execute('UPDATE dm_sources SET record=? WHERE id=?', (json.dumps(value, ensure_ascii=False), source))
         return value
+
+    def replace_changed_batch(self, session, old, latest):
+        """Retire the exact approved batch. A stranger's replacement needs its own approval."""
+        thread = old.get('inbox_thread') or old['thread']
+        profile = latest['thread']
+        if old['thread'] != profile or latest['account'] != old['account']:
+            raise InteractionBlocked('dm_account_changed')
+        from xhs_interactions.native import config
+        owner = config().get('human_account_id')
+        with self.connect() as db:
+            db.execute('BEGIN IMMEDIATE')
+            row = db.execute('SELECT record FROM dm_pending WHERE session=? AND thread=?', (session, thread)).fetchone()
+            pending = json.loads(row[0]) if row else {}
+            if (pending.get('source') != old['source'] or pending.get('admission') != 'approved'
+                    or pending.get('state') not in {'reading', 'completed'}):
+                raise InteractionBlocked('dm_batch_changed')
+            contact = db.execute('SELECT record FROM dm_contacts WHERE profile_id=?', (profile,)).fetchone()
+            state = json.loads(contact[0]).get('state') if contact else None
+            if state == 'blocked':
+                raise InteractionBlocked('dm_contact_blocked')
+            approved = profile == owner or state == 'bound'
+            record = dict(latest, inbox_thread=thread, owner_preview=True, previewed_at=now(), identity_checked=True)
+            db.execute('INSERT OR IGNORE INTO dm_sources VALUES (?,?,?)',
+                       (latest['source'], session, json.dumps(record, ensure_ascii=False)))
+            token = secrets.token_urlsafe(18)
+            deferred = max(0, pending.get('deferred_unread_count', 0) - len(latest.get('incoming_messages') or [1]))
+            pending.update(state='pending', admission='approved' if approved else 'review',
+                           source='', review_source=latest['source'], profile_id=profile, batch_token=token,
+                           unread_count=latest.get('unread_count', 1), deferred_unread_count=deferred,
+                           observed_at=now(), updated_at=now(), previewed_at=now())
+            db.execute('UPDATE dm_pending SET record=? WHERE session=? AND thread=?',
+                       (json.dumps(pending, ensure_ascii=False), session, thread))
+        return approved, token
 
     def reject_batch(self, session, thread, batch_token):
         with self.connect() as db:
@@ -362,7 +412,7 @@ class DirectMessageStore:
         with self.connect() as db:
             rows = db.execute('SELECT profile_id,record FROM dm_contacts ORDER BY profile_id').fetchall()
         from xhs_interactions.native import config
-        owner = config().get('owner_account_id')
+        owner = config().get('human_account_id')
         return [{'profile_id': row[0], **json.loads(row[1]), 'is_owner': bool(owner and row[0] == owner)} for row in rows]
 
     def contact(self, profile_id):
@@ -451,8 +501,6 @@ class DirectMessageStore:
         return json.loads(row[0]) if row else None
 
     def claim(self, session, source, text):
-        if not isinstance(text, str) or not text.strip() or len(text)>10000:
-            raise ValueError('dm_reply_text_invalid')
         source_record = self.source(session, source)
         if not source_record:
             raise ValueError('dm_source_not_read')
@@ -468,7 +516,24 @@ class DirectMessageStore:
             row = db.execute('SELECT record FROM dm_replies WHERE source=?', (source,)).fetchone()
             if row:
                 existing = json.loads(row[0])
-                if existing['session'] != session or existing['text'] != text:
+                if existing['session'] != session:
+                    raise ValueError('dm_reply_already_claimed')
+                # Only a pre-submit failure may start a new attempt. Keep the same
+                # source/claim, including when AI writes new wording on the next visit.
+                if existing['state'] == 'blocked':
+                    if existing['text'] != text:
+                        thread = source_record.get('inbox_thread') or source_record['thread']
+                        pending = db.execute('SELECT record FROM dm_pending WHERE session=? AND thread=?',
+                                             (session, thread)).fetchone()
+                        batch = json.loads(pending[0]) if pending else {}
+                        if (batch.get('admission') != 'approved' or batch.get('state') != 'reading'
+                                or batch.get('source') != source):
+                            raise ValueError('dm_batch_changed')
+                        existing['previous_draft'] = {k:existing.get(k) for k in ('text','error','updated_at')}
+                    existing.update(text=text, state='preparing', error='', updated_at=now())
+                    db.execute('UPDATE dm_replies SET state=?,record=? WHERE source=? AND session=?',
+                               ('preparing',json.dumps(existing,ensure_ascii=False),source,session))
+                elif existing['text'] != text:
                     raise ValueError('dm_reply_already_claimed')
                 return existing
             db.execute('INSERT INTO dm_replies VALUES (?,?,?,?)', (source, session, 'preparing', json.dumps(value, ensure_ascii=False)))
@@ -488,7 +553,13 @@ class DirectMessageStore:
         return value
 
 
-class DirectMessagesPhone(DirectChatNavigation):
+class LatestInboundChanged(InteractionBlocked):
+    def __init__(self, incoming):
+        super().__init__('dm_latest_inbound_changed')
+        self.incoming = incoming
+
+
+class DirectMessagesPhone(ForwardPhone):
     """Native layout adapter. Every profile and newest-message check is repeated."""
     def _chat_header(self, name):
         return (len([r for r in self.rows if 0 < r['box'][1]<250 and normalized(r['text'])==normalized(name)])==1
@@ -567,13 +638,15 @@ class DirectMessagesPhone(DirectChatNavigation):
                 raise InteractionBlocked('dm_chat_unverified')
             # Tapping the inbox avatar opens the conversation. The left bubble's
             # avatar opens the actual author's profile, which owns the account ID.
+            w = max([1080, *(r['box'][2] for r in self.rows)])
+            h = max([2290, *(r['box'][3] for r in self.rows)])
             avatars = []
             for view in self.root.iter('node'):
-                if view.get('class')!='androidx.recyclerview.widget.RecyclerView' or box(view)[1]>500:
+                if view.get('class')!='androidx.recyclerview.widget.RecyclerView' or box(view)[1]>round(h*0.25):
                     continue
                 avatars.extend(n for n in view.iter('node') if n.get('class')=='android.widget.ImageView'
-                               and n.get('clickable')=='true' and 0 < box(n)[0]<90
-                               and 75 < box(n)[2]-box(n)[0]<155)
+                               and n.get('clickable')=='true' and 0 < box(n)[0]<w*0.10
+                               and w*0.065 < box(n)[2]-box(n)[0]<w*0.16)
             if not avatars:
                 raise InteractionBlocked('dm_no_inbound_avatar')
             await self.tap({'box':box(avatars[-1])})
@@ -599,6 +672,8 @@ class DirectMessagesPhone(DirectChatNavigation):
             if row['direction'] != 'incoming':
                 break
             if not row['text']:
+                if run:
+                    break
                 raise InteractionBlocked('dm_inbound_run_incomplete')
             run.append(row)
         run.reverse()
@@ -615,6 +690,8 @@ class DirectMessagesPhone(DirectChatNavigation):
                 if row['direction'] != 'incoming':
                     break
                 if not row['text']:
+                    if run:
+                        break
                     raise InteractionBlocked('dm_inbound_run_incomplete')
                 run.append(row)
             run.reverse()
@@ -642,33 +719,58 @@ class DirectMessagesPhone(DirectChatNavigation):
             raise InteractionBlocked('dm_account_changed')
         material = await self.read_direct(account, source['thread'], source['name'], source.get('unread_count', 1))
         if material['source'] != source['source']:
-            raise InteractionBlocked('dm_latest_inbound_changed')
+            raise LatestInboundChanged(material)
         await self._return_to_tail(source['incoming_text'])
         edits = [row for row in self.rows if row['class'] == 'android.widget.EditText']
-        if any(row.get('text') not in ('', '发消息…', '发消息...') and row.get('hint') != row.get('text') for row in edits):
-            raise InteractionBlocked('dm_existing_editor_requires_attention')
         if len(edits)!=1:
             raise InteractionBlocked('dm_editor_unverified')
+        from xhs_interactions.native import dm_editor_state
+        state = dm_editor_state(self.rows, verified_chat=True)
+        if state != 'empty':
+            raise InteractionBlocked('dm_existing_editor_requires_attention' if state == 'draft' else 'dm_editor_unverified')
         await self.tap(edits[0])
         edits = [r for r in self.rows if r['class']=='android.widget.EditText' and r.get('focused')=='true']
-        if len(edits) != 1 or not await self.device.set_text(edits[0]['box'], text, require_empty=True):
+        if len(edits) != 1 or not await self.device.compose_message(edits[0]['box'], text):
             raise InteractionBlocked('dm_editor_unverified')
         await self.observe()
-        if not any(row['class'] == 'android.widget.EditText' and row['text'] == text for row in self.rows):
-            raise InteractionBlocked('dm_text_readback_mismatch')
-        self._prepared_text = text
+        self._prepared_peer = source['name']
+        if not self._chat_header(self._prepared_peer):
+            raise InteractionBlocked('dm_chat_unverified')
         self.send_button()
         return material
 
     def send_button(self):
-        editors = [r for r in self.rows if r['class']=='android.widget.EditText'
-                   and r['text']==self._prepared_text and r.get('focused')=='true']
+        editors = [r for r in self.rows if r['class']=='android.widget.EditText' and r.get('focused')=='true']
         if len(editors)!=1:
             raise InteractionBlocked('dm_editor_changed')
         left,top,right,bottom=editors[0]['box']
-        buttons = [r for r in self.rows if r['text']=='发送' and r.get('clickable')=='true'
-                   and r.get('enabled')=='true' and r['box'][0]>=right
-                   and top<=(r['box'][1]+r['box'][3])//2<=bottom]
+        buttons = [r for r in self.rows if r['class']!='android.widget.EditText' and r['text']=='发送'
+                   and r.get('clickable')=='true' and r.get('enabled')=='true'
+                   and r.get('package','com.xingin.xhs')=='com.xingin.xhs']
+        if self.root is not None:
+            # A chat bubble or a card can have its own Send button. Only consider
+            # controls in the composer's branch, outside the conversation history.
+            parents = {child: parent for parent in self.root.iter() for child in parent}
+            editor_nodes = [n for n in self.root.iter('node') if n.get('class')=='android.widget.EditText'
+                            and n.get('focused')=='true']
+            if len(editor_nodes)!=1:
+                raise InteractionBlocked('dm_editor_changed')
+            history = {tuple(box(n)) for view in self.root.iter('node')
+                       if view.get('class')=='androidx.recyclerview.widget.RecyclerView'
+                       for n in view.iter('node') if n.get('text')=='发送'}
+            buttons = [b for b in buttons if tuple(b['box']) not in history]
+            ancestor = parents.get(editor_nodes[0])
+            while ancestor is not None:
+                if any(n.get('class')=='androidx.recyclerview.widget.RecyclerView' for n in ancestor.iter('node')):
+                    break
+                group = {tuple(box(n)) for n in ancestor.iter('node') if n.get('text')=='发送'}
+                local = [b for b in buttons if tuple(b['box']) in group]
+                if len(local)==1:
+                    return local[0]
+                if local:
+                    break
+                ancestor = parents.get(ancestor)
+        buttons = [b for b in buttons if b['box'][0]>=right and top<=(b['box'][1]+b['box'][3])//2<=bottom]
         if len(buttons)!=1:
             raise InteractionBlocked('dm_send_control_unverified')
         return buttons[0]
@@ -702,6 +804,8 @@ class DirectMessagesPhone(DirectChatNavigation):
 
     async def submit_direct_reply(self):
         await self.observe()
+        if not self._chat_header(self._prepared_peer):
+            raise InteractionBlocked('dm_chat_unverified')
         await self.tap(self.send_button())
 
     async def verify_direct_reply(self, source, text):
@@ -709,15 +813,10 @@ class DirectMessagesPhone(DirectChatNavigation):
             return False
         await self.recipient_chat(source['account'], {'profile_id':source['thread'],'note_author':source['name']})
         values = message_rows(self.root)
-        verified = (len(values)>=2 and values[-2]['direction']=='incoming'
-                and values[-2]['text']==source['incoming_text'] and values[-1]['direction']=='outgoing'
-                and values[-1]['text']==text and not any(self.matching_rows(x) for x in ('发送失败','重新发送','重发')))
+        verified = (delivered_reply(values, source, text)
+                    and not any(self.matching_rows(x) for x in ('发送失败','重新发送','重发')))
         await self.leave_verified_chat()
         return verified
-
-
-def _receipt(value):
-    return {'state': value['state'], 'source': value['source'], 'error': value.get('error', '')}
 
 
 def same_account(source, account):
@@ -726,12 +825,16 @@ def same_account(source, account):
                 and (source.get('account') or {}).get('account_id') == account['account_id'])
 
 
+def _receipt(value):
+    return {'state': value['state'], 'source': value['source'], 'error': value.get('error', '')}
+
+
 async def resolve_pending_identities(session, *, phone, account, store):
     """Privately resolve visible inbox rows before deciding whether AI may see them.
 
     This is deliberately a package-internal pass: it records a native,
     stable profile ID and frozen source locally, but never returns unknown
-    text to AI.  A bound contact (including the configured owner account) is
+    text to AI.  A bound contact (including the configured 人类伙伴 account) is
     admitted only after this verification; every other source remains a
     token-bound owner-review batch.
     """
@@ -746,7 +849,7 @@ async def resolve_pending_identities(session, *, phone, account, store):
                     continue
                 profile = pending.get('profile_id')
                 from xhs_interactions.native import config as interaction_config
-                if profile and not store.is_blocked(profile) and (profile == interaction_config().get('owner_account_id')
+                if profile and not store.is_blocked(profile) and (profile == interaction_config().get('human_account_id')
                         or (store.contact(profile) or {}).get('state') == 'bound'):
                     store.approve_batch(session, thread, pending['batch_token'])
                 continue
@@ -755,7 +858,7 @@ async def resolve_pending_identities(session, *, phone, account, store):
             profile_id = material.get('thread', '')
             contact = store.contact(profile_id)
             from xhs_interactions.native import config as interaction_config
-            is_owner = bool(profile_id and profile_id == interaction_config().get('owner_account_id'))
+            is_owner = bool(profile_id and profile_id == interaction_config().get('human_account_id'))
             source_value = {**material, 'inbox_thread': thread, 'owner_preview': True,
                             'previewed_at': now(), 'identity_checked': True}
             stored = store.put_source(session, source_value)
@@ -780,6 +883,22 @@ async def resolve_pending_identities(session, *, phone, account, store):
                     await phone.leave_verified_chat()
                 except InteractionBlocked:
                     pass
+
+
+def _changed_receipt(store, session, old, latest):
+    approved, token = store.replace_changed_batch(session, old, latest)
+    if not approved:
+        return {'status': 'awaiting_review'}
+    fresh = store.promote_preview(session, old.get('inbox_thread') or old['thread'], token, latest['source'])
+    return dict(_read_receipt(fresh), refreshed=True)
+
+
+def _read_receipt(stored):
+    return {'status': 'read', 'source': stored['source'], 'thread': stored['thread'], 'name': stored['name'],
+            'text': stored['incoming_text'], 'messages': stored.get('incoming_messages') or [{'text': stored['incoming_text']}],
+            'truncated': bool(stored.get('truncated')), 'unread_remaining': stored.get('unread_remaining', 0),
+            'recognition': _recognition(stored),
+            'prior_messages': stored.get('prior_messages', []) if stored['identity_binding']['binding_status'] == 'bound' else []}
 
 
 async def dm_request(session, action, thread='', source='', text='', scope='new', batch_token='', device=None, store=None):
@@ -855,11 +974,14 @@ async def dm_request(session, action, thread='', source='', text='', scope='new'
             raise ValueError('dm_owner_approval_required')
         if action == 'read' and pending.get('review_source'):
             stored = store.promote_preview(session, thread, pending.get('batch_token'), pending['review_source'])
-            return {'status': 'read', 'source': stored['source'], 'thread': stored['thread'], 'name': stored['name'],
-                    'text': stored['incoming_text'], 'messages': stored.get('incoming_messages') or [{'text': stored['incoming_text'], 'clock': ''}],
-                    'truncated': bool(stored.get('truncated')), 'unread_remaining': stored.get('unread_remaining', 0),
-                    'recognition': _recognition(stored),
-                    'prior_messages': stored.get('prior_messages', []) if stored['identity_binding']['binding_status'] == 'bound' else []}
+            previous = store.reply(session, stored['source']) or {}
+            if previous.get('state') == 'blocked' and previous.get('error') == 'dm_latest_inbound_changed':
+                with await phone.device.lease_async('xhs_dm_reread'):
+                    latest = await phone.read_direct(account, stored['thread'], stored['name'],
+                                                     pending.get('deferred_unread_count') or stored.get('unread_count', 1))
+                    if latest['source'] != stored['source']:
+                        return _changed_receipt(store, session, stored, latest)
+            return _read_receipt(stored)
         if action == 'read':
             raise ValueError('dm_preview_required')
         with await phone.device.lease_async('xhs_dm_read'):
@@ -898,19 +1020,18 @@ async def dm_request(session, action, thread='', source='', text='', scope='new'
             prior = store.transition(session, source, {prior['state']}, 'published', error='')
             store.complete_source(session, source)
         return {'status': prior['state'], 'dm_reply': _receipt(prior)}
-    item = prior or store.claim(session, source, text)
-    if prior and prior['text'] != text:
-        raise ValueError('dm_reply_already_claimed')
-    if item['state'] in {'published','submitting','submitted_unverified'}:
-        return {'status': item['state'], 'dm_reply': _receipt(item)}
-    material = store.source(session, source)
+    if not isinstance(text, str) or not text.strip() or len(text)>10000:
+        raise ValueError('dm_reply_text_invalid')
+    if prior and prior['state'] in {'published','submitting','submitted_unverified'}:
+        if prior['text'] != text:
+            raise ValueError('dm_reply_already_claimed')
+        return {'status': prior['state'], 'dm_reply': _receipt(prior)}
     with await phone.device.lease_async('xhs_dm_reply'):
-        item = store.reply(session,source)
-        if item['state']=='blocked':
-            # Only failures before the durable submitting transition are blocked.
-            if item.get('error')=='dm_send_control_unverified' and isinstance(phone,DirectMessagesPhone):
-                await phone.clear_owned_draft(material,item['text'])
-            item = store.transition(session,source,{'blocked'},'preparing')
+        prior = store.reply(session, source)
+        if (prior and prior['state']=='blocked' and prior.get('error')=='dm_send_control_unverified'
+                and isinstance(phone,DirectMessagesPhone)):
+            await phone.clear_owned_draft(material,prior['text'])
+        item = store.claim(session, source, text)
         if item['state']!='preparing':
             return {'status':item['state'],'dm_reply':_receipt(item)}
         try:
@@ -924,10 +1045,14 @@ async def dm_request(session, action, thread='', source='', text='', scope='new'
             if await phone.verify_direct_reply(material, item['text']):
                 item = store.transition(session, source, {'submitted_unverified'}, 'published', error='')
                 store.complete_source(session, source)
+        except LatestInboundChanged as changed:
+            store.transition(session, source, {'preparing'}, 'blocked', error=str(changed))
+            return _changed_receipt(store, session, material, changed.incoming)
         except Exception as exc:
             current = store.reply(session, source)
             state = 'submitted_unverified' if current and current['state'] in {'submitting', 'submitted_unverified'} else 'blocked'
+            fallback = 'dm_prepare_incomplete' if state == 'blocked' else 'dm_submit_unconfirmed'
+            code = str(exc)
             item = store.transition(session, source, {current['state']}, state,
-                                    error=str(exc) if isinstance(exc, (InteractionBlocked, ValueError))
-                                    and str(exc) in {'dm_contact_blocked'} else 'dm_execution_error')
+                                    error=code if code in BLOCKED_REASONS else fallback)
     return {'status': item['state'], 'dm_reply': _receipt(item)}

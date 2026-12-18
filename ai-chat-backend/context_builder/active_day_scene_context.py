@@ -59,13 +59,13 @@ def _raw_text(message, source_ref, *, speaker):
     return "\n".join(part for part in (provenance, f"[{clock}｜{label}] {message['content']}") if part)
 
 
-def render_active_day_scene_context(material, *, speaker="AI", exclude_message_ids=(),
+def render_active_day_scene_context(material, *, speaker="K", exclude_message_ids=(),
                                     source_rows=None, source_db_path=None, wander_db_path=None,
                                     evidence_index=None):
     """Chronological summaries/raw, preserving AI's communication and uncovered acts.
 
     Summary source IDs describe actual impressions, not the box's full source
-    partition. AI-only rows may be non-events in the mainline memory encoder;
+    partition. K-only rows may be non-events in the mainline memory encoder;
     those receipts still belong to the short-term background of AI's life.
     """
     from memory_v2.scene_material import render_scene_material
@@ -83,8 +83,9 @@ def render_active_day_scene_context(material, *, speaker="AI", exclude_message_i
             if use_summary and segment.get('summary'):
                 stage = "日结印象" if segment["stage"] == "settled" else "初步印象"
                 text = render_scene_material({"boxes": [{"segments": [segment]}]}, include_communications=False)
+                heading = '半日短记' if segment['stage'] == 'half_day' else f'已关闭盒·{stage}，派生摘要'
                 units.append(_Unit(segment["start_ts"], len(units), "summary",
-                                   f"[已关闭盒·{stage}，派生摘要]\n{text}"))
+                                   f"[{heading}]\n{text}"))
             label = ("开放盒原文" if box["state"] == "open" else
                      "已关闭盒保留来源" if use_summary else
                      "已关闭盒原文兜底·摘要缺失、待消化、已失效或当前活动另行提供")
@@ -95,7 +96,8 @@ def render_active_day_scene_context(material, *, speaker="AI", exclude_message_i
                 if mid in excluded or not str(message.get("content") or "").strip():
                     continue
                 from memory_v2.formal_box_policy import VERSION as FORMAL_VERSION
-                if use_summary and segment.get('summary_contract') == FORMAL_VERSION and mid in summary_ids:
+                if use_summary and mid in summary_ids and (segment.get('summary_contract') == FORMAL_VERSION
+                                                          or segment['stage'] == 'half_day'):
                     continue
                 ref = refs.get(mid, {})
                 communication = (message['role'] in {'user', 'assistant'}
@@ -115,11 +117,11 @@ def render_active_day_scene_context(material, *, speaker="AI", exclude_message_i
                                       and mid not in summary_ids)
                 if use_summary and not (communication or uncovered_activity):
                     continue
-                raw_label = label
+                raw_label = '当日原话' if segment['stage'] == 'half_day' else label
                 if (evidence_index is not None and message['role'] in {'user', 'assistant'}
                         and (not ref.get('source_event_type') or communication)):
                     short_id = 'H' + str(len(evidence_index) + 1)
-                    author = '人类伙伴' if message['role'] == 'user' else 'AI'
+                    author = '人类伙伴' if message['role'] == 'user' else 'K'
                     evidence_index[short_id] = {
                         'message_id': mid, 'role': message['role'], 'speaker': author,
                         'timestamp': message['timestamp'], 'content': message['content'],
@@ -133,7 +135,7 @@ def render_active_day_scene_context(material, *, speaker="AI", exclude_message_i
     units.sort(key=lambda unit: (parse_ts(unit.timestamp), unit.ordinal))
     # Only raw records actually selected above can cover another projection.
     # Closed-box summaries, exclusions, and missing sources never count.
-    if any(ref.get('source_event_type') == 'wander_activity'
+    if any(ref.get('source_event_type') in {'wander_activity', 'qq_group_summary'}
            for _, ref, _ in raw_units.values()):
         from pathlib import Path
         ordered = [raw_units[unit.ordinal][0] for unit in units if unit.kind == 'raw']
@@ -193,6 +195,8 @@ def render_active_day_scene_context(material, *, speaker="AI", exclude_message_i
         return ""
     raw_count = sum(unit.kind == "raw" for unit in units)
     summary_count = sum(unit.kind in {"summary", "communication_summary"} for unit in units)
+    if material.get('reconstruction') == 'daytime':
+        return "\n\n".join([f"当前活跃日 {material['active_date']} 的经过：", *(u.text for u in units)])
     coverage = (f"[材料覆盖：来源记录 {raw_count} 条；关闭盒摘要 {summary_count} 段。"
                 "上述投影未按长度裁剪。]")
     return "\n\n".join([f"当前活跃日 {material['active_date']} 的盒子材料（按来源时间排序）：",

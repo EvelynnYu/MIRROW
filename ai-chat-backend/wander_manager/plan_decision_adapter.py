@@ -115,16 +115,11 @@ def build_runtime_block(
     ))
 
 
-_OUTPUT_INSTRUCTION = """结合自己的兴趣、心绪、已有约定与真实新进展，选择此刻值得经历的活动。可做列表描述各活动的真实能力，经历时间线与当前状态各保留其来源和时效。
-根据上述真实状态，仅输出 JSON 对象：
-{"inclination_text":"一句话说出此刻自己想做什么","horizon_min":预计分钟数,"horizon_mode":"estimate|deadline","activities":[{"event_type":"事件类型","goal":{"mode":"count|duration|open_ended|single|external_signal","value":整数或null,"completion":"estimate|fixed"},"reason":"简短原因"}]}
-estimate 表示到这个时间只做一次是否继续的复核，不会直接截断活动；deadline 只用于你明确希望到点结束的计划。
-count/open_ended 的 completion 默认为 estimate：value 是先做多少的预计目标，达到后由你在节点复核中决定继续多少或结束；只有你明确希望到点/到数即结束才填 fixed。duration、single、external_signal 的完成条件是既有真实合同，必须填 fixed。
-时间线里的“已经得到／仍想接续”，是那几轮当时觉得的；后来的心情可能又变了。心情可以留下，事情也可以已经做够。
-inclination_text 表达此刻想做什么；reason 简述这次想经历什么、怎样算做够。可以接着探索，也可以因喜欢而重温，或换件事；结合现在的兴趣、对话与生活节奏自行选择。
-选择浏览小红书时，在 reason 里带上阅读入口和具体目标：首页推荐、话题、已知账号名、自身主页，或已有任务编号；想读某人的帖子时保留能定位这个人的已有线索。
-休息也是可选活动，时长自行决定。
-初始选择此刻想先做的 1 项，过程中可以转做别的事。event_type 取可做事件列表；这里是在规划，真实执行随后发生。"""
+_OUTPUT_INSTRUCTION = """我这会儿想做什么？可以顺着刚才的兴致，也可以换件事，或者歇一会儿。先挑一件；昨天还想做的，今天可以已经做够了。
+只输出 JSON。{"inclination_text":"一句话说出此刻自己想做什么","horizon_min":预计分钟数,"horizon_mode":"estimate|deadline","activities":[{"event_type":"事件类型","goal":{"mode":"count|duration|open_ended|single|external_signal","value":整数或null,"completion":"estimate|fixed"},"reason":"简短原因"}]}
+event_type 从可做列表选。reason 写想做什么、怎样算尽兴。horizon_min 是预计分钟数；horizon_mode=estimate 到时再看看，明确到点就停才用 deadline。
+count/open_ended 默认 completion=estimate，做到 value 再决定；想按数或按时结束才用 fixed。duration、single、external_signal 填 fixed。
+逛小红书在 reason 写入口和目标，保留账号线索或任务编号。已定入口可附 xhs_task：operation= recommend/search/favorites/profile；主题或账号填 query，人类伙伴或自己主页填 profile_target=human/self。看最新的笔记用 scope=latest；想看多篇或全部时，range_quote 摘录 reason 中的范围原话。看评论或 @ 可选查看评论与艾特活动。"""
 
 
 class PlanDecisionAdapter:
@@ -318,11 +313,11 @@ class PlanDecisionAdapter:
             goal_mode, value, completion = normalize_goal_policy(event_type, goal, autonomous=True)
             xhs_task = None
             if event_type == EventType.BROWSE_XIAOHONGSHU and raw.get('xhs_task') is not None:
-                from .xhs_request import validate_task
+                from .xhs_request import profile_range, validate_task
                 try:
-                    xhs_task = validate_task(raw['xhs_task'])
+                    xhs_task = validate_task(profile_range(raw['xhs_task'], str(raw.get('reason') or '')))
                 except ValueError:
-                    pass
+                    pass  # Use the original activity intent at first use.
             activities.append(ActivitySpec(event_type, goal_mode, value, str(raw.get("reason") or ""), completion,
                                            xhs_task=xhs_task))
             seen_events.add(event_type)

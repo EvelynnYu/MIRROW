@@ -31,7 +31,7 @@ _batch_depth = ContextVar('cognition_brief_batch_depth', default=0)
 _batch_attempted = ContextVar('cognition_brief_batch_attempted', default=False)
 # These formats share identities/capsules; new contracts still require a new
 # compilation. A verified, unchanged prior view can bridge that compilation.
-_READABLE_VERSIONS = {'cognition-brief-v7', 'cognition-brief-v8', 'cognition-brief-v9', 'cognition-brief-v10', 'cognition-brief-v11', 'cognition-brief-v12', 'cognition-brief-v13', 'cognition-brief-v14', 'cognition-brief-v15', 'cognition-brief-v16', 'cognition-brief-v17', 'cognition-brief-v18', 'cognition-brief-v19', 'cognition-brief-v20', 'cognition-brief-v21', 'cognition-brief-v22', VERSION}
+_READABLE_VERSIONS = {'cognition-brief-v7', 'cognition-brief-v8', 'cognition-brief-v9', 'cognition-brief-v10', 'cognition-brief-v11', 'cognition-brief-v12', 'cognition-brief-v13', 'cognition-brief-v14', 'cognition-brief-v15', 'cognition-brief-v16', 'cognition-brief-v17', 'cognition-brief-v18', 'cognition-brief-v19', 'cognition-brief-v20', 'cognition-brief-v21', 'cognition-brief-v22', 'cognition-brief-v23', VERSION}
 
 
 def source_refs(rows):

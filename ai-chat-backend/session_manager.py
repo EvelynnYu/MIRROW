@@ -109,6 +109,9 @@ class SessionManager:
         self._preserve_updated_at_flush: set[str] = set()
         # debounce 延迟（秒）
         self._flush_delay: float = 1.5
+        # Keep one recently flushed session for the next reply or message.
+        self._recent_flush = None
+        self._recent_flush_timer = None
 
     def _ensure_index_file(self) -> None:
         """确保索引文件存在"""
@@ -243,7 +246,7 @@ class SessionManager:
         return self._session_locks[session_id]
 
     async def _save_session_file(self, session_id: str, session_data: Dict[str, Any],
-                                 preserve_updated_at: bool = False) -> None:
+                                 preserve_updated_at: bool = False) -> os.stat_result:
         """异步保存会话文件（注意：调用方需自行加锁 _get_session_lock）
 
         使用原子写入：先写 .tmp 再 os.replace，防止写入中断导致文件截断为 0 字节。
@@ -259,11 +262,13 @@ class SessionManager:
             payload = await asyncio.to_thread(json.dumps, session_data, ensure_ascii=False, indent=2)
             async with aiofiles.open(tmp_path, 'w', encoding='utf-8') as f:
                 await f.write(payload)
+            written = os.stat(tmp_path)
             os.replace(tmp_path, filepath)
             try:
                 self._write_metadata_snapshot(session_id, session_data)
             except OSError as exc:
                 logger.warning("会话元数据快照写入失败 %s: %s", session_id, exc)
+            return written
         except Exception as e:
             logger.error(f"保存会话文件失败 {session_id}: {e}")
             raise
@@ -506,20 +511,47 @@ class SessionManager:
             data = self._write_buffers.get(session_id)
             if not data:
                 return
-            existing_data = await self._load_session_file(session_id)
+            existing_data = await self._saved_message_base(session_id)
             merged_data = {**(existing_data or {}), **data}
             merged_data["id"] = session_id
             preserve_updated_at = session_id in self._preserve_updated_at_flush
             if not preserve_updated_at:
                 merged_data["updatedAt"] = now_iso()
             merged_data = await asyncio.to_thread(self._normalize_session_data, session_id, merged_data)
-            await self._save_session_file(
+            written = await self._save_session_file(
                 session_id,
                 merged_data,
                 preserve_updated_at=preserve_updated_at,
             )
             self._write_buffers.pop(session_id, None)
             self._preserve_updated_at_flush.discard(session_id)
+            if self._recent_flush_timer:
+                self._recent_flush_timer.cancel()
+            self._recent_flush = (session_id, written, merged_data)
+            self._recent_flush_timer = asyncio.get_running_loop().call_later(300, self._forget_recent_flush)
+
+    def _forget_recent_flush(self):
+        self._recent_flush = None
+        self._recent_flush_timer = None
+
+    async def _message_mutation_base(self, session_id):
+        buffered = self._write_buffers.get(session_id)
+        if buffered is not None:
+            return buffered
+        return await self._saved_message_base(session_id)
+
+    async def _saved_message_base(self, session_id):
+        recent = self._recent_flush
+        if recent and recent[0] == session_id and recent[1]:
+            try:
+                current = os.stat(self._get_session_file_path(session_id))
+            except FileNotFoundError:
+                return {}
+            written = recent[1]
+            if (os.path.samestat(current, written) and current.st_mtime_ns == written.st_mtime_ns
+                    and current.st_size == written.st_size):
+                return recent[2]
+        return await self._load_session_file(session_id)
 
     async def _flush_session_buffer(self, session_id: str):
         """延迟刷盘：等待 debounce 间隔后将缓冲数据写入磁盘。失败时数据保留在缓冲区。"""
@@ -550,61 +582,41 @@ class SessionManager:
             await self._do_flush(session_id)
 
     async def append_message(self, session_id: str, message: Dict[str, Any]) -> bool:
-        """Atomically append one validated message without rebuilding Session.
+        return bool(await self.append_messages(session_id, [message]))
 
-        Main chat only needs an idempotent append before the provider call.
-        Routing that operation through ``get_session`` + ``update_session``
-        constructs Pydantic models for the entire history twice, which becomes
-        costly for long-lived sessions.  Full normalization still happens in
-        the debounced flush, outside the response-critical path.
-        """
-        if not session_id or not isinstance(message, dict):
-            return False
-
-        validated = Message(**message)
-        if hasattr(validated, "model_dump"):
-            message_data = validated.model_dump(exclude_none=True)
-        else:
-            message_data = validated.dict(exclude_none=True)
-        message_id = str(message_data.get("id") or "")
-        if not message_id:
-            return False
-
+    async def append_messages(self, session_id: str, additions: List[Dict[str, Any]]) -> int:
+        """Mirror this turn by ID under one lock, preserving existing rows and late arrivals."""
+        if not session_id or not additions:
+            return 0
         async with await self._get_session_lock(session_id):
-            if session_id in self._write_buffers:
-                existing_data = self._write_buffers[session_id]
-            else:
-                existing_data = await self._load_session_file(session_id)
-            if not existing_data:
-                return False
-
-            messages = list(existing_data.get("messages", []) or [])
-            for existing in reversed(messages):
-                existing_id = (
-                    existing.get("id", "")
-                    if isinstance(existing, dict)
-                    else getattr(existing, "id", "")
-                )
-                if str(existing_id) == message_id:
-                    return False
-
-            messages.append(message_data)
-            buffered = {
-                **existing_data,
-                "id": session_id,
-                "messages": messages,
-                "updatedAt": now_iso(),
+            data = await self._message_mutation_base(session_id)
+            if not data:
+                return 0
+            messages = data.get("messages") or []
+            pending = {row["id"]: row for row in additions if isinstance(row, dict) and row.get("id")}
+            for row in reversed(messages):
+                pending.pop(row.get("id") if isinstance(row, dict) else row.id, None)
+                if not pending:
+                    return 0
+            new_rows = []
+            for row in pending.values():
+                validated = Message(**row).model_dump(exclude_none=True)
+                # Tool receipts carry domain fields (e.g. event_id and completed_at)
+                # in addition to the typed UI fields. Keep the original receipt.
+                if isinstance(row.get("toolCalls"), list):
+                    validated["toolCalls"] = row["toolCalls"]
+                new_rows.append(validated)
+            if not new_rows:
+                return 0
+            self._write_buffers[session_id] = {
+                **data, "id": session_id, "messages": [*messages, *new_rows], "updatedAt": now_iso(),
             }
-            self._write_buffers[session_id] = buffered
             self._preserve_updated_at_flush.discard(session_id)
-
-        previous_flush = self._flush_tasks.pop(session_id, None)
-        if previous_flush:
-            previous_flush.cancel()
-        self._flush_tasks[session_id] = asyncio.create_task(
-            self._flush_session_buffer(session_id)
-        )
-        return True
+        previous = self._flush_tasks.pop(session_id, None)
+        if previous:
+            previous.cancel()
+        self._flush_tasks[session_id] = asyncio.create_task(self._flush_session_buffer(session_id))
+        return len(new_rows)
 
     async def update_session(self, session_id: str, session_data: Dict[str, Any], merge: bool = True,
                              preserve_updated_at: bool = False) -> Optional[Session]:
@@ -720,25 +732,30 @@ class SessionManager:
 
         return Session(**merged_data)
 
-    async def replace_messages(self, session_id: str, removed_ids: list[str], replacement: dict) -> None:
-        """Align only affected cache rows after an authoritative resend transaction."""
-        message = Message(**replacement).model_dump(exclude_none=True)
+    async def replace_messages(self, session_id: str, removed_ids: list[str], replacement: dict | None = None,
+                               *, preserve_existing: bool = False) -> list:
+        """Remove the confirmed IDs from the latest mirror, optionally keeping a replacement."""
+        message = Message(**replacement).model_dump(exclude_none=True) if replacement is not None else None
         removed = set(removed_ids)
         async with await self._get_session_lock(session_id):
-            data = self._write_buffers.get(session_id)
-            if data is None:
-                data = await self._load_session_file(session_id)
+            data = await self._message_mutation_base(session_id)
             if not data:
                 raise ValueError('session missing')
-            remaining = [row for row in data.get('messages', [])
-                         if (row.get('id') if isinstance(row, dict) else row.id) not in removed]
+            remaining, deleted = [], []
             replaced = False
-            for index, row in enumerate(remaining):
-                if (row.get('id') if isinstance(row, dict) else row.id) == message['id']:
-                    remaining[index] = message
+            for row in data.get('messages', []):
+                mid = row.get('id') if isinstance(row, dict) else row.id
+                if mid in removed:
+                    deleted.append(row)
+                    continue
+                if message and mid == message['id']:
                     replaced = True
-                    break
-            if not replaced:
+                    if not preserve_existing:
+                        row = message
+                remaining.append(row)
+            if not deleted and not message:
+                return []
+            if message and not replaced:
                 remaining.append(message)
             self._write_buffers[session_id] = {**data, 'messages': remaining, 'updatedAt': now_iso()}
             self._preserve_updated_at_flush.discard(session_id)
@@ -746,6 +763,31 @@ class SessionManager:
         if previous:
             previous.cancel()
         self._flush_tasks[session_id] = asyncio.create_task(self._flush_session_buffer(session_id))
+        return deleted
+
+    async def complete_voice_transcription(self, session_id, message_id, job_id, expected_content, content, attachment):
+        """Patch a mirrored message under its lock, preserving concurrent appends."""
+        async with await self._get_session_lock(session_id):
+            data = self._write_buffers.get(session_id)
+            if data is None:
+                data = await self._load_session_file(session_id)
+            if not data:
+                return False
+            for index, item in enumerate(data.get('messages', [])):
+                row = item if isinstance(item, dict) else item.model_dump()
+                if row.get('id') != message_id:
+                    continue
+                voice = row.get('voiceAttachment') or {}
+                if voice.get('transcription_id') != job_id or row.get('content') not in {expected_content, content}:
+                    return False
+                data['messages'][index] = {**row, 'content': content, 'voiceAttachment': attachment}
+                data['updatedAt'] = now_iso()
+                self._write_buffers[session_id] = data
+                break
+            else:
+                return False
+        await self.flush_session(session_id)
+        return True
 
     async def update_message_tool_calls(self, session_id: str, message_id: str, tool_calls: list) -> bool:
         """锁内定点更新单条消息的 toolCalls（语音注入 voice_path 后同步 session JSON 用）。
@@ -800,10 +842,20 @@ class SessionManager:
                     continue
                 raw_calls = message.get("toolCalls") if isinstance(message, dict) else getattr(message, "toolCalls", None)
                 calls = [dict(call) if isinstance(call, dict) else call.model_dump() for call in raw_calls or []]
+                legacy_keys = {}
+                if identity_key == "legacy_key":
+                    from behavior_scheduler.image_versions import legacy_receipt_keys
+                    legacy_keys = legacy_receipt_keys(calls)
                 for index, call in enumerate(calls):
-                    extra = call.get("extra_data") if isinstance(call, dict) else None
-                    if (call.get("tool") == tool_name and isinstance(extra, dict)
-                            and str(extra.get(identity_key) or "") == identity_value):
+                    extra = call.get("extra_data")
+                    extra = extra if isinstance(extra, dict) else {}
+                    if identity_key == "legacy_key":
+                        matches_identity = legacy_keys.get(index) == identity_value
+                    elif identity_key == "event_id":
+                        matches_identity = call.get("event_id") == identity_value and not extra.get("generation_id")
+                    else:
+                        matches_identity = str(extra.get(identity_key) or "") == identity_value
+                    if call.get("tool") == tool_name and matches_identity:
                         calls[index] = replacement
                         if isinstance(message, dict):
                             message["toolCalls"] = calls

@@ -15,6 +15,9 @@ logger = logging.getLogger(__name__)
 _lock = threading.Lock()
 _defaults = {
     "longTextCardFullContext": False,
+    # Number of later user turns that retain the pixels of a chat attachment.
+    # Text and the stored description remain available through normal history.
+    "imageRetentionTurns": 1,
     "aiPersona": None,
     "userAvatar": None,
     # 环境监听：关闭 | 智能管理（默认）| 打开。隐私/工作时段始终优先。
@@ -66,6 +69,21 @@ _defaults = {
     "scene_gap_minutes": 15,      # 用户消息断档阈值（分钟）
     "scene_long_message_threshold": 50,
     "active_anchor_limit": 50,    # 日常语义检索参与的活跃锚点池容量
+    # ── 场景上下文范围（前端「上下文边界」共用配置）──
+    # 对外社交（QQ 群聊 / 跨家群聊 / 会客室）共用：本家私聊衔接方式与条数
+    "social_private_history_mode": "hybrid",   # "hybrid"(场景摘要+最近N条) | "recent"(仅最近N条) | "full"(当日完整) | "off"(不携带)
+    "social_private_history_count": 12,        # 0–30，默认 12 条（hybrid/recent 模式生效）
+    # 对外社交（QQ / 跨家 / 会客）共用：Memory V2 长期记忆召回条数
+    "social_memory_recall_limit": 5,           # 0–8，默认 5 条
+    # 主聊天：事件卡去重合并与较早漫想卡归并
+    "chat_merge_duplicate_events": True,       # bool，默认 True
+    "chat_wander_fold_hours": 2,               # 0(全部展开) | 1 | 2 | 4（保留近 N 小时普通/弱档原始卡，更早按时段归并；强感想不变）
+    # 主聊天：背景知识注入范围
+    "chat_ledger_scope": "recent_7d",          # "recent_7d"(近7天+总数) | "all"(全部未销账前5笔) | "off"(关闭自动注入)
+    "chat_scp_top_k": 1,                       # 0–2，默认 1（0=不自动注入）
+    # 漫想内部：游戏历史范围与书柜分页档位
+    "wander_game_history_scope": "current_playthrough",  # "current_playthrough" | "current_game" | "all"
+    "wander_bookshelf_page_size": "compact",   # "compact"(收藏40/其余25) | "standard"(80/50) | "full"(200/100)
     # ── 对话约定：约定词为空时禁用，时间支持跨午夜 ──
     "conversation_covenant": {
         "word": "",

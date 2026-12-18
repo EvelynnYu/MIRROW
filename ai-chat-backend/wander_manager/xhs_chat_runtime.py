@@ -1,12 +1,13 @@
 """Bounded foreground batches over the same persistent nodes as Wander."""
 from copy import deepcopy
 import hashlib
+import json
 
 from .event_types import EventType
 from .runtime_models import (WanderRun, WanderActivity, RunState, ActivityState,
                              GoalMode, SettlementReason)
 from .node_execution_adapter import NodeExecutionStatus
-from .xhs_request import compile_task, latest_cursor, material_for_ai, resolve_profile_resume
+from .xhs_request import compile_task, latest_cursor, material_for_k, resolve_profile_resume, validate_task
 
 
 def run_model(row):
@@ -61,23 +62,44 @@ def post_receipt(payload, node_id, index):
         'source_id': payload.get('source_id', ''), 'title': payload.get('title', ''),
         'summary': payload.get('content_summary', ''), 'evidence_excerpt': payload.get('evidence_excerpt', ''),
         'source_provider': payload.get('source_provider', ''), 'source_url': payload.get('source_url', ''),
-        'material': material_for_ai(payload)}
+        'material': material_for_k(payload), **({'unread_notice':payload['unread_notice']} if payload.get('unread_notice') else {})}
 
 
-async def execute_chat_task(runner, *, session_id, instruction, source_turn_id='', compiler=None):
+async def execute_chat_task(runner, *, session_id, instruction, source_turn_id='', compiler=None, prepared_task=None):
     if not session_id:
         return {'status': 'invalid_request', 'error': 'session_id_required'}
     # Same delivered action is never replayed after a client retry/restart.
-    key = hashlib.sha256((session_id+'\n'+source_turn_id+'\n'+instruction).encode()).hexdigest()
+    identity = session_id+'\n'+source_turn_id+'\n'+instruction
+    if prepared_task is not None:
+        try:
+            prepared_task = validate_task(prepared_task)
+        except ValueError as exc:
+            from .xhs_request import TASK_ERRORS
+            return {'status':'invalid_request', 'error':str(exc), 'failure_stage':'task_compilation',
+                    'feedback':TASK_ERRORS[str(exc)]}
+        identity += '\n' + json.dumps(prepared_task, ensure_ascii=False, sort_keys=True)
+    key = hashlib.sha256(identity.encode()).hexdigest()
     run_id = 'xhs_chat_'+key if source_turn_id else None
     async with runner._tick_lock:
         previous = runner.store.get_run(run_id) if run_id else None
         if previous:
             return recover_receipt(runner, previous)
         try:
-            task = await compile_task(instruction, compiler=compiler)
+            from .xhs_task_context import chat_context
+            context = None
+            if prepared_task is not None:
+                task = prepared_task
+            else:
+                context = await chat_context(runner, session_id) if compiler is None else None
+                task = await compile_task(instruction, compiler=compiler, context=context, route_inbox=True)
         except ValueError as exc:
-            return {'status': 'invalid_request', 'error': str(exc)}
+            from .xhs_request import TASK_ERRORS
+            code = str(exc) if str(exc) in TASK_ERRORS else 'invalid_xhs_task'
+            return {'status': 'invalid_request', 'error': code, 'failure_stage': 'task_compilation',
+                    'feedback': TASK_ERRORS[code]}
+        if task['operation'] == 'received_interaction':
+            return {'status':'redirect', 'error':'received_interaction',
+                    'feedback':'目标来自收到的通知，进入评论和艾特即可从原楼层读取原帖。'}
         cursor = {}
         parent_run = None
         parent_activity_id = ''
@@ -93,7 +115,7 @@ async def execute_chat_task(runner, *, session_id, instruction, source_turn_id='
             parent_run = old_run
             parent_activity_id = activity['activity_id']
         target = task['count']
-        if task['operation'] == 'profile' and task['scope'] == 'count':
+        if task['operation'] == 'profile' and task['scope'] != 'all':
             remaining = task['goal_count']-cursor.get('read_count', 0)
             if remaining <= 0:
                 return {'status': 'invalid_request', 'error': 'task_already_complete', 'resumable': False}
@@ -121,7 +143,7 @@ async def execute_chat_task(runner, *, session_id, instruction, source_turn_id='
             try:
                 node = runner.controller.begin_node(activity.activity_id)
                 node_ids.append(node.node_id)
-                execution = await runner.executor.execute(node.node_id)
+                execution = await runner.executor.execute(node.node_id, **({'decision_context':context} if context else {}))
             except Exception:
                 return recover_receipt(runner, runner.store.get_run(run.run_id))
             payload = execution.payload or {}
@@ -134,6 +156,9 @@ async def execute_chat_task(runner, *, session_id, instruction, source_turn_id='
                 execution_failed=not success)
             if not success:
                 break
+            if getattr(execution, 'gallery_pages', None):
+                from xhs_actions.chat_gallery import handoff
+                handoff(node.node_id, payload.get('title', ''), execution.gallery_pages)
             posts.append(post_receipt(payload, node.node_id, index+1))
             if runner.store.get_activity(activity.activity_id).get('interrupt_requested'):
                 barrier = 'user_interrupt'

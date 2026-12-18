@@ -9,12 +9,13 @@ from .scope import routing_scope, phase_status
 @routing_scope
 async def call_managed(route: str, messages: list, *, enable_thinking=False, temperature=None,
                        max_tokens=None, json_mode=False, request_timeout=None,
-                       response_format=None, max_attempts=None, result_validator=None, request_projector=None, inspect_provider=False,
-                       image_batch=None):
+                       response_format=None, max_attempts=None, result_validator=None, request_projector=None,
+                       inspect_provider=False, retry_on_refusal=False, image_batch=None):
     from .config import load_config, resolve_chain
+    from .persona_expression import is_covered
     from .scope import current_snapshot
     config, _, _ = current_snapshot() or await asyncio.to_thread(load_config)
-    if category_for(route, config.assignments) not in config.policies and route not in config.overrides:
+    if not is_covered(config, route) and category_for(route, config.assignments) not in config.policies and route not in config.overrides:
         return None
     sources, timeout = await asyncio.to_thread(resolve_chain, route)
     sources = copy.deepcopy(sources)
@@ -31,7 +32,7 @@ async def call_managed(route: str, messages: list, *, enable_thinking=False, tem
         timeout_seconds=timeout, request_timeout=request_timeout, json_mode=json_mode,
         response_format=response_format, result_validator=result_validator,
         max_rounds=max_attempts, request_projector=request_projector, inspect_provider=inspect_provider,
-        **({'image_batch': image_batch} if image_batch else {}))
+        retry_on_refusal=retry_on_refusal, **({'image_batch':image_batch} if image_batch else {}))
     phase_status(route, result.status, getattr(result,"phase_id",None))
     return result
 
@@ -55,8 +56,6 @@ def flash_route(usage_tag: str) -> str:
         return "sentinel_first_layer"
     if "wander" in tag:
         return "wander_message"
-    if "lounge" in tag or "visit" in tag:
-        return "lounge_expression"
     if "workshop" in tag:
         return "workshop_expression"
     if any(word in tag for word in ("sentinel", "reminder", "push", "music")):

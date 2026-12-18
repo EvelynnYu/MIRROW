@@ -7,7 +7,7 @@ from memory_v2.source_projection import (
     SOURCE_PROJECTION_START_ACTIVE_DATE, RICH_DOMAIN_EVENT_START_ACTIVE_DATE,
 )
 
-ATTACHMENTS = {'generate_image': ('image', 'generation_id'), 'send_voice': ('voice', 'voice_id')}
+ATTACHMENTS = {'send_voice': ('voice', 'voice_id')}
 
 
 def receipts(row):

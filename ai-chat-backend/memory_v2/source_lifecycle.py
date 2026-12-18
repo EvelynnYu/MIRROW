@@ -133,16 +133,16 @@ def reconcile_memory_v2_source_mutation(
     active_dates: set[str] = set()
     try:
         authority_path = _authority_path()
-        try:
-            surviving_message_ids = (
-                ConversationSource(authority_path).list_message_ids()
-                if authority_path.is_file()
-                else ()
-            )
-        except Exception:
-            # Duplicate protection is optional.  If the read-only authority
-            # scan fails, fall back to conservative event invalidation.
-            surviving_message_ids = ()
+
+        def live_candidates(candidates):
+            if not authority_path.is_file():
+                return ()
+            try:
+                return ConversationSource(authority_path).list_message_ids(candidates=candidates)
+            except Exception:
+                # An unverified alternative cannot preserve an event.
+                return ()
+
         for path in memory_paths:
             if not path.is_file():
                 raise FileNotFoundError("configured Memory V2 database is missing")
@@ -150,7 +150,7 @@ def reconcile_memory_v2_source_mutation(
                 normalized,
                 reason_code=_REASON_CODES[mutation],
                 source_revision=revision,
-                surviving_message_ids=surviving_message_ids,
+                resolve_surviving_ids=live_candidates,
             )
             event_ids.update(str(item) for item in result["event_ids"])
             preserved_event_ids.update(

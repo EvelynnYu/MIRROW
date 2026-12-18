@@ -1,4 +1,5 @@
 import React, { useState, useEffect } from 'react';
+import { wanderPresence } from '../lib/wanderDisplay';
 import { getApiBase, getPlatform } from '../config';
 
 /**
@@ -192,7 +193,7 @@ export const SettingsInteractionTab: React.FC<Props> = ({
         </div>
         {wanderStatus && (
           <div className="wander-debug-info" style={{ marginTop: '0.5rem', fontSize: '0.85em', color: '#888' }}>
-            <div>漫想模式: {wanderStatus.mode === 'offline' ? '关闭' : wanderStatus.mode === 'idle' ? '发呆中' : '头脑风暴中'}</div>
+            <div>漫想状态：{wanderPresence(wanderStatus).label}</div>
             <div>创建循环: {wanderStatus.creator_running ? '运行中' : '已停止'}</div>
             <div>空闲: {Math.floor((wanderStatus.idle_seconds || 0) / 60)}分钟</div>
             <div>阈值: {Math.floor((wanderStatus.idle_threshold || 0) / 60)}分钟</div>

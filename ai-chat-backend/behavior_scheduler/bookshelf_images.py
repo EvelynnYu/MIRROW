@@ -12,11 +12,13 @@ import json
 import sqlite3
 import stat
 from contextlib import closing
+from contextvars import ContextVar
 from pathlib import Path
 
 
 _STATIC = Path(__file__).resolve().parents[1] / 'static'
 _MAX_FILE_BYTES = 20 * 1024 * 1024
+source_image_links_only = ContextVar("bookshelf_source_image_links_only", default=False)
 
 
 def _items(value):
@@ -31,14 +33,6 @@ def _items(value):
 def _attachments(row):
     for index, item in enumerate(_items(row['images']), 1):
         yield item.get('url'), 'upload', str(item.get('id') or index), index
-    for index, call in enumerate(_items(row['tool_calls']), 1):
-        extra = call.get('extra_data')
-        if call.get('tool') == 'generate_image' and isinstance(extra, dict):
-            from .image_versions import retained_picture
-            picture = extra if extra.get('attachment_status') == 'ready' else retained_picture(extra)
-            if picture:
-                yield picture.get('image_url'), 'generated', str(picture.get('generation_id') or ''), index
-
 
 def _pixels(url, directory, prefix):
     if not isinstance(url, str) or not url.startswith(prefix):
@@ -64,6 +58,9 @@ def _pixels(url, directory, prefix):
                 raise ValueError('unsupported_image')
             if image.width * image.height > 40_000_000:
                 raise ValueError('image_dimensions')
+            if source_image_links_only.get():
+                image.verify()
+                return '', ''
             image.load()
     except Image.DecompressionBombError as exc:
         raise ValueError('image_dimensions') from exc
@@ -128,7 +125,7 @@ def load_source_images(message_ids, *, db_path=None, chat_root=None, generated_r
                     continue
                 source_key = 'recalled_image_' + hashlib.sha256(
                     json.dumps(identity, ensure_ascii=False).encode()).hexdigest()[:20]
-                origin = '人类伙伴发送' if kind == 'upload' and row['role'] == 'user' else 'AI生成' if kind == 'generated' else '消息附件'
+                origin = '人类伙伴发送' if kind == 'upload' and row['role'] == 'user' else 'K生成' if kind == 'generated' else '消息附件'
                 images.append({
                     'source_key': source_key, 'image_url': data_url,
                     'label': f'历史图片｜{row["timestamp"]}｜{origin}｜原消息 {mid}｜附件{ordinal}（本轮检索取回，非新发图片；读取当前挂载版本）',
@@ -145,6 +142,8 @@ def load_source_images(message_ids, *, db_path=None, chat_root=None, generated_r
     result['recalled_images'] = [
         {'source': item['source_key'], 'label': item['label'], 'attachment': item['attachment']}
         for item in images]
+    if source_image_links_only.get():
+        result['images'] = []
     return result
 
 
@@ -179,7 +178,7 @@ async def attach_source_images(result, message_ids):
         logging.getLogger(__name__).warning('Historical attachment read failed (%s)', type(exc).__name__)
         extra['image_recall'] = {'status': 'unavailable'}
         note = '本次未能读取来源消息的附件，文字检索结果仍可使用。'
-    if note:
+    if note and not source_image_links_only.get():
         result.content += '\n\n[历史图片取回]\n' + note
     result.extra_data = extra
     return result

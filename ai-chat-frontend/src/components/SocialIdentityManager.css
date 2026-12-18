@@ -9,3 +9,30 @@
 .social-identity-editor{display:grid;gap:12px}.social-identity-picture{display:grid;place-items:center;width:90px;height:90px;border-radius:18px;object-fit:cover;background:var(--bg-secondary,#eee);font-size:32px}
 .social-identity-editor label{display:grid;gap:6px;font-size:12px}.social-identity-editor input{min-width:0;border:1px solid var(--border-color,#ddd);border-radius:10px;padding:10px;background:var(--bg-secondary,#faf7f4);color:inherit;font-size:14px}
 @media(max-width:480px){.social-identity-entry-label{display:none}.social-identity-entry{width:40px;height:40px;padding:3px;box-sizing:border-box;justify-content:center}.social-identity-entry>span:first-child{width:32px;height:32px}}
+
+.app:not(.night-mode) .social-identity-entry {
+  border-color: var(--ms-hair-2, rgba(70, 110, 160, 0.22));
+  background: rgba(255, 255, 255, 0.88);
+  box-shadow: var(--ms-bevel);
+}
+.app:not(.night-mode) .social-identity-entry:focus-visible {
+  outline-color: var(--ms-cyan, #12a9c4);
+}
+.app:not(.night-mode) .social-identity-dialog {
+  border-color: rgba(255, 255, 255, 0.92);
+  background: var(--ms-glass-panel, linear-gradient(165deg, rgba(252, 254, 255, 0.97), rgba(241, 246, 253, 0.95)));
+  box-shadow: var(--ms-bevel), var(--ms-shadow-lg);
+}
+.app:not(.night-mode) .social-identity-dialog button {
+  border-color: var(--ms-hair-2, rgba(70, 110, 160, 0.22));
+  background: rgba(255, 255, 255, 0.9);
+}
+.app:not(.night-mode) .social-identity-tabs [aria-selected=true] {
+  border-color: var(--ms-cyan, #12a9c4);
+  background: rgba(236, 251, 253, 0.94);
+  color: var(--ms-cyan-deep, #0e8ba3);
+}
+.app:not(.night-mode) .social-identity-editor input {
+  border-color: var(--ms-hair-2, rgba(70, 110, 160, 0.22));
+  background: rgba(255, 255, 255, 0.94);
+}

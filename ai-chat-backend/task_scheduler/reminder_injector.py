@@ -164,7 +164,7 @@ class ReminderInjector:
         try:
             from behavior_scheduler.tools import push_mobile_notification
 
-            await push_mobile_notification("AI⏰", message[:120])
+            await push_mobile_notification("K⏰", message, assistant_body=True)
         except Exception:
             logger.debug("[REMINDER_INJECT] 手机通知不可用", exc_info=True)
 

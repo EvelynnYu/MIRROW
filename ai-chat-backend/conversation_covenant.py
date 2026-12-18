@@ -15,6 +15,7 @@ import math
 import os
 from datetime import datetime, timedelta
 from typing import Awaitable, Callable, Optional
+from covenant_sleep import set_covenant_status
 
 logger = logging.getLogger(__name__)
 
@@ -141,11 +142,15 @@ class ConversationCovenantService:
         word = str(settings.get("word") or "").strip()
         if not word or word not in message:
             return False
+        now = datetime.now()
         if not is_within_window(
-            datetime.now(),
+            now,
             str(settings.get("start_time") or "00:00"),
             str(settings.get("end_time") or "23:59"),
         ):
+            return False
+        from daily_close import overnight_already_closed
+        if await asyncio.to_thread(overnight_already_closed, session_id, now):
             return False
         duration_minutes = normalize_duration_minutes(settings.get("duration_minutes"))
         return await self.activate(
@@ -205,6 +210,7 @@ class ConversationCovenantService:
                 "last_error": "",
             })
             self._save_state()
+            set_covenant_status("sleeping", "covenant_start")
             self._schedule_locked()
             logger.info(
                 "对话约定倒计时已启动: session=%s duration=%ss",
@@ -231,13 +237,15 @@ class ConversationCovenantService:
             if task and task is not asyncio.current_task():
                 task.cancel()
             self._save_state()
+            if was_active:
+                set_covenant_status("idle", "covenant_cancel")
             return was_active
 
     async def reserve_end(self, session_id: str) -> bool:
         """手动"聊到这里"深夜预约：写入预约，deadline=次日 00:00，不立即结束。
 
         22:00 后点"聊到这里"时由 topic_router.end_topic 调用。
-        00:00 前话题保持活跃（AI 推送归当天话题），00:00 后执行 end_topic，
+        00:00 前话题保持活跃（K 推送归当天话题），00:00 后执行 end_topic，
         保证"一天一话题"（不产生当天第二个话题）。
         """
         if not session_id:
@@ -262,6 +270,7 @@ class ConversationCovenantService:
                 "last_error": "",
             })
             self._save_state()
+            set_covenant_status("sleeping", "covenant_start")
             self._schedule_locked()
             logger.info(
                 "深夜'聊到这里'已预约: session=%s deadline=%s",
@@ -295,6 +304,7 @@ class ConversationCovenantService:
             if task and task is not asyncio.current_task():
                 task.cancel()
             self._save_state()
+            set_covenant_status("idle", "covenant_cancel")
             logger.info("用户发消息，取消话题结束预约 (kind=%s, session=%s)", kind, session_id[:20])
             return True
 

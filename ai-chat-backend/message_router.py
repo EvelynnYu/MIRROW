@@ -109,7 +109,7 @@ async def push_autonomous_message(
     # 手机通知
     if _mobile_notify:
         try:
-            label = {"sentinel": "AI🛡️", "wander": "AI💭", "reminder": "AI⏰"}.get(msg_type, "AI")
+            label = {"sentinel": "K🛡️", "wander": "K💭", "reminder": "K⏰"}.get(msg_type, "K")
             await _mobile_notify(label, content[:120])
         except Exception:
             pass

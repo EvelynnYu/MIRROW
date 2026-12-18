@@ -12,7 +12,8 @@ import httpx
 
 BASE_URL = "https://toy.cedarstar.org"
 GAMES = {"detroit": "底特律：变人", "moonlit": "月幕万象",
-         "mbti": "MBTI 人格", "sins_virtues": "七宗罪 VS 七美德", "fishing": "AI钓鱼"}
+         "mbti": "MBTI 人格", "sins_virtues": "七宗罪 VS 七美德", "fishing": "AI钓鱼",
+         "delve": "下矿", "burger": "午间汉堡铺", "garden_cat": "花园与猫咪"}
 
 
 class CedarToyError(RuntimeError):

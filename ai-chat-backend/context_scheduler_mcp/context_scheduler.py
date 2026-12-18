@@ -675,7 +675,7 @@ class ContextScheduler:
         return ''
 
     @staticmethod
-    def _build_away_info_section(away_duration_seconds: float, away_reason: str, group_chat_active_seconds_ago: Optional[float]=None) -> str:
+    def _build_away_info_section(away_duration_seconds: float, away_reason: str) -> str:
         """构建用户离开回来后的上下文提示（仅首条消息注入）"""
         if away_duration_seconds < 60:
             return ''
@@ -799,7 +799,7 @@ class ContextScheduler:
             lines.append(f'- {time_str} {text}')
         return '\n'.join(lines) + '\n\n'
 
-    async def build_context(self, user_message: str, memories: List[MemoryItem], persona: str='', user_profile: str='', yesterday_compact: Optional[str]=None, yesterday_conversation: Optional[str]=None, yesterday_diary_fallback: Optional[str]=None, day_before_diary: Optional[str]=None, gap_diaries_text: Optional[str]=None, yesterday_date: str='', day_before_date: str='', important_events_section: str='', referenced_diary: Optional[str]=None, referenced_diary_date: str='', away_duration_seconds: Optional[float]=None, away_reason: Optional[str]=None, group_chat_active_seconds_ago: Optional[float]=None, phone_browse_mode: bool=False, music_cochlea: bool=False, world_book_entries: Optional[List]=None, self_book_entries: Optional[List]=None, time_awareness_hint: Optional[str]=None, is_wander_active: bool=False, conversation_memories: Optional[List[MemoryItem]]=None, session_id: str='') -> ContextResult:
+    async def build_context(self, user_message: str, memories: List[MemoryItem], persona: str='', user_profile: str='', yesterday_compact: Optional[str]=None, yesterday_conversation: Optional[str]=None, yesterday_diary_fallback: Optional[str]=None, day_before_diary: Optional[str]=None, gap_diaries_text: Optional[str]=None, yesterday_date: str='', day_before_date: str='', important_events_section: str='', referenced_diary: Optional[str]=None, referenced_diary_date: str='', away_duration_seconds: Optional[float]=None, away_reason: Optional[str]=None, phone_browse_mode: bool=False, music_cochlea: bool=False, world_book_entries: Optional[List]=None, self_book_entries: Optional[List]=None, time_awareness_hint: Optional[str]=None, is_wander_active: bool=False, conversation_memories: Optional[List[MemoryItem]]=None, session_id: str='') -> ContextResult:
         """
         上下文构建：组合人设、记忆、日记和用户输入
 
@@ -971,7 +971,7 @@ class ContextScheduler:
         except Exception:
             pass
         if away_duration_seconds is not None and away_reason:
-            _tracked['away'] = self._build_away_info_section(away_duration_seconds, away_reason, group_chat_active_seconds_ago) or ''
+            _tracked['away'] = self._build_away_info_section(away_duration_seconds, away_reason) or ''
             if _tracked['away']:
                 system_content += _tracked['away'] + '\n\n'
         try:
@@ -1142,7 +1142,7 @@ class ContextScheduler:
             pass
         return ContextResult(user_message=user_message, persona=persona, user_profile=user_profile, memories=memories[:max_memories], formatted_context=formatted_context, formatted_messages=formatted_messages, stats=stats)
 
-    async def schedule_context(self, user_message: str, persona: str='', user_profile: str='', force_retrieve: bool=False, session_id: str='', is_new_topic: bool=False, inject_yesterday: bool=False, away_duration_seconds: Optional[float]=None, away_reason: Optional[str]=None, group_chat_active_seconds_ago: Optional[float]=None, phone_browse_mode: bool=False, music_cochlea: bool=False, time_awareness_hint: Optional[str]=None, current_message_id: Optional[str]=None, is_wander_active: bool=False, private_chat_turn: bool=False) -> ContextResult:
+    async def schedule_context(self, user_message: str, persona: str='', user_profile: str='', force_retrieve: bool=False, session_id: str='', is_new_topic: bool=False, inject_yesterday: bool=False, away_duration_seconds: Optional[float]=None, away_reason: Optional[str]=None, phone_browse_mode: bool=False, music_cochlea: bool=False, time_awareness_hint: Optional[str]=None, current_message_id: Optional[str]=None, is_wander_active: bool=False, private_chat_turn: bool=False) -> ContextResult:
         """
         一站式上下文调度：执行完整的调度流程
 
@@ -1474,7 +1474,7 @@ class ContextScheduler:
                 from context_builder.ingredients import build_phone_browse_text, build_wander_mode_text
                 _phone_text = build_phone_browse_text() if phone_browse_mode else ''
                 _wander_text = build_wander_mode_text('full') if is_wander_active else ''
-                _away_info = self._build_away_info_section(away_duration_seconds, away_reason, group_chat_active_seconds_ago) if away_duration_seconds and away_duration_seconds >= 60 and away_reason else ''
+                _away_info = self._build_away_info_section(away_duration_seconds, away_reason) if away_duration_seconds and away_duration_seconds >= 60 and away_reason else ''
                 _raw_status = []
                 try:
                     from wander_manager.user_status import get_status_history
@@ -1486,7 +1486,6 @@ class ContextScheduler:
                 _recent_activity = ''
                 try:
                     _priv_sec = None
-                    _grp_sec = group_chat_active_seconds_ago
                     from shared_state import get_last_private_chat_time as _gpc
                     _pl = _gpc()
                     if _pl:
@@ -1496,7 +1495,7 @@ class ContextScheduler:
                             from event_chronicle import get_global_chronicle as _gc_recent
                             from time_utils import parse_ts as _pts_recent
                             _recent_msgs = _gc_recent().get_messages_by_session_id(session_id, 100, desc=True) if session_id else []
-                            _recent_msgs = [m for m in _recent_msgs if m.get('role') == 'user' and m.get('event_type') not in {'ui_action:visit_lounge', 'ui_action:play_game', 'ui_action:visit_workshop'} and (not is_ui_only_role(m.get('role'))) and (not any((m.get(flag) for flag in ('is_wander', 'is_sentinel', 'is_reminder')))) and str(m.get('content') or '').strip()]
+                            _recent_msgs = [m for m in _recent_msgs if m.get('role') == 'user' and m.get('event_type') not in {'ui_action:play_game', 'ui_action:visit_workshop'} and (not is_ui_only_role(m.get('role'))) and (not any((m.get(flag) for flag in ('is_wander', 'is_sentinel', 'is_reminder')))) and str(m.get('content') or '').strip()]
                             if _recent_msgs:
                                 _rts = (_recent_msgs[-1] or {}).get('timestamp', '')
                                 if _rts:
@@ -1504,7 +1503,7 @@ class ContextScheduler:
                         except Exception:
                             pass
                     from context_builder.ingredients import build_recent_activity_section
-                    _recent_activity = build_recent_activity_section(_priv_sec, _grp_sec)
+                    _recent_activity = build_recent_activity_section(_priv_sec)
                 except Exception:
                     pass
                 _rift_recipe = 'FULL_CHAT'

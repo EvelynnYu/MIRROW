@@ -38,3 +38,13 @@
 从公开源码构建 Web、Capacitor Android 主应用与小组件测试 APK，并用新生成的本地调试签名构建小红书输入与通知辅助程序。后端回归使用临时数据库、模拟设备和模拟模型，覆盖账号切换、待审私信、未知提交不重发、图集逐页回执和小组件状态字段。发布检查看的是 Git 源码归档，构建产物留在验收目录。
 
 本轮测试没有登录真实小红书账号或发送平台消息。Android 模拟器未能完成启动，启动器上的摆放、点击和刷新尚待真机验收。
+
+## 2026-12-17 已发布模块同步更新
+
+在独立公开暂存副本与干净导出目录内执行了以下静态与合成验证（未连接私人数据库、真实模型供应商、实机 Android 或推送远端）：
+
+- 后端全量 Python 文件 AST 语法检查通过（0 错误）。
+- 后端单元测试：公开范围与核心行为回归 `test_public_*.py` 76 项通过、`power_manager.test_power_manager` 11 项通过、`windows_power_mcp/tests` 22 项通过。
+- Web 前端：`npm ci --ignore-scripts` 后，公开范围合成测试 `tests/public-scope.test.mjs` 5 项通过、漫想图标注册表测试 `tests/wander-display.test.mjs` 3 项通过，`tsc -b && vite build` 零错误完成生产构建；新增主题与组件样式未引入 Chrome 103 不支持选择器/函数回归。
+- 隐私与范围扫描：`privacy_scan.py` 全仓扫描仅在既有 `ai-chat-frontend/tests/public-scope.test.mjs`（第 29–30、34–35 行负向断言）存在 4 处既有测试匹配，其余文件零命中；补充全仓正则扫描（私有 IP、密钥形态、宿主机路径、个人称呼、私有渠道名）零命中。
+

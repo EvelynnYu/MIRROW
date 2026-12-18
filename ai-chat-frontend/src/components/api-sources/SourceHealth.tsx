@@ -1,9 +1,14 @@
-import {useEffect,useState} from 'react';
-import {apiRequest} from './apiSourcesApi';
-type Health={updated_at:string;stations:{id:string;name:string;enabled:boolean;key_configured:boolean;models:{id:string;label:string;availability?:{eligible:boolean;reason:string;retry_at:string|null};last_call:null|{status:string;error_code:string;started_at:string;duration_ms:number|null}}[]}[]};
-export default function SourceHealth({revision}:{revision:string}){
-  const [data,setData]=useState<Health|null>(null),[error,setError]=useState(''),[refresh,setRefresh]=useState(0);
-  const reasonLabels:Record<string,string>={source_disabled:'来源已停用',api_key_not_configured:'未配置密钥',source_incomplete:'接口或型号未填齐',source_auth_or_model_unavailable:'鉴权或型号异常，冷却五分钟',source_connection_cooldown:'连接异常，冷却一分钟'};
-  useEffect(()=>{const controller=new AbortController();void apiRequest<Health>('health',{signal:controller.signal}).then(result=>{setData(result);setError('')}).catch(e=>{if(!controller.signal.aborted)setError(e instanceof Error?e.message:'状态读取失败')});return()=>controller.abort()},[revision,refresh]);
-  return <details className="api-task-category" open><summary><strong>API 连接状态</strong></summary><p className="api-footnote">显示最近真实业务调用，不自动发送模型请求。历史成功不等于当前在线；更换密钥后仍需验证。余额／额度未接入时保持未知。配置不完整的来源直接跳过，连接失败有限冷却后可再次尝试。</p><button type="button" onClick={()=>setRefresh(value=>value+1)}>刷新连接状态</button>{error&&<p className="api-error">{error}</p>}{data?.stations.map(station=><div className="api-model" key={station.id}><strong>{station.name} · {!station.enabled?'已停用':station.key_configured?'密钥已配置':'未配置密钥'}</strong>{station.models.map(model=><p className="api-footnote" key={model.id}>{model.label} · {model.last_call?`${model.last_call.status==='ok'?'最近调用成功':model.last_call.status==='refusal'?'最近明确拒绝':model.last_call.status==='empty_content'?'最近空返回':'最近调用异常'} · ${model.last_call.started_at.slice(5,16).replace('T',' ')}${model.last_call.error_code?` · ${model.last_call.error_code}`:''}`:'调用状态未知'}{model.availability&&!model.availability.eligible&&<><br/>自动跳过：{reasonLabels[model.availability.reason]??model.availability.reason}{model.availability.retry_at?` · ${model.availability.retry_at.slice(11,19)} 后重试`:''}</>}</p>)}</div>)}</details>;
+import { useEffect, useState } from 'react';
+import { apiRequest } from './apiSourcesApi';
+
+type SourceRow = { source_id: string; station_id: string; station_name: string; model: string; available: boolean; reason?: string; last_ok_at: string | null; last_error_at: string | null; last_error_code: string };
+
+export default function SourceHealth({ revision }: { revision: string }) {
+  const [rows, setRows] = useState<SourceRow[]>([]);
+  useEffect(() => { void apiRequest<{ sources: SourceRow[] }>('health').then(result => setRows(result.sources)).catch(() => {}); }, [revision]);
+  const unavailable = rows.filter(row => !row.available);
+  const reasonLabels:Record<string,string>={source_disabled:'来源已停用',api_key_not_configured:'未配置密钥',source_incomplete:'来源配置不完整'};
+  if (!rows.length) return null;
+  return <details className="api-task-category" open><summary><strong>API 连接状态</strong></summary><p className="api-footnote">显示最近真实业务调用，不自动发送模型请求。历史成功不等于当前在线；凭证只在后端 .env 或对应登录文件中核对。</p>
+    {unavailable.length > 0 && <p className="api-footnote">当前有 {unavailable.length} 个来源未就绪：{unavailable.map(row => `${row.station_name} · ${row.model}（${reasonLabels[row.reason||'']||'配置待补齐'}）`).join('；')}</p>}</details>;
 }

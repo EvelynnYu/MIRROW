@@ -218,13 +218,13 @@ class WanderManager:
             return {"status": "runtime_error", "error": type(exc).__name__}
 
     async def browse_xhs_from_chat(self, *, session_id: str, instruction: str,
-                                   source_turn_id: str = "", source: str = "chat_tool") -> dict:
+                                   source_turn_id: str = "", source: str = "chat_tool", task=None) -> dict:
         if source != "chat_tool":
             return {"status": "invalid_request", "error": "chat_source_required"}
         runner = self._wander_creator._ensure_runtime_runner()
         runner.initialize()
         return await runner.execute_chat_xhs(
-            session_id=session_id, instruction=instruction, source_turn_id=source_turn_id
+            session_id=session_id, instruction=instruction, source_turn_id=source_turn_id, task=task
         )
 
     def get_activity_interrupt_text(self) -> str:

@@ -1,9 +1,11 @@
+import { useRestoredChatTurn } from './lib/useRestoredChatTurn';
 import { wanderPresence } from './lib/wanderDisplay';
 import { useWanderWidgetPanel } from './lib/useWanderWidgetPanel';
 import { useWanderWidgetAvatar } from './lib/useWanderWidgetAvatar';
 import { useState, useEffect, useRef, useMemo, useCallback, lazy, Suspense } from 'react';
 import './App.css';
 import { TaskProgressPanel, TASK_LABELS } from './components/TaskProgressPanel';
+import './theme/mirrorshadow.css';
 import './desktop.css';
 import './night-mode.css';
 import SettingsNavigation, { type SettingsTab } from './components/SettingsNavigation';
@@ -18,7 +20,8 @@ import { createChatTurnRecovery, type ChatTurnRecovery } from './lib/chatTurnRec
 import { createChatTurnFeedback, type ChatTurnPhase } from './lib/chatTurnFeedback';
 import { captureDisplayRows, protectNewerDisplayRows } from './lib/chatDisplayRefresh';
 import ChatActivityStatus from './components/ChatActivityStatus';
-import {requestMessageResend} from './lib/messageResend';
+import {requestMessageResend, requestReplyRegeneration, ResendRequestError, type ResendReceipt} from './lib/messageResend';
+import {forgetMobileResend, rememberMobileResend, watchMobileResend} from './lib/mobileResendIntent';
 import type {MessageEditDraft} from './components/MessageEditArea';
 import { getCachedHistoryPage, getFullHistoryProgress, invalidateFullHistoryCache,
   prefetchFullHistory, type FullHistoryProgress } from './lib/fullHistoryCache';
@@ -90,6 +93,7 @@ import MobileHubMenu from './components/MobileHubMenu';
 import PersonaPage from './components/PersonaPage';
 
 import { prepareAvatarImage } from './lib/avatarImage';
+import { MirrorIcon } from './theme/MirrorIcon';
 
 
 function App() {
@@ -107,12 +111,6 @@ function App() {
   
   
   
-  
-  // ── 后宫群聊 ──
-  
-  
-  
-  // 后宫活跃时轮询兜底：WS 漏掉的慢回复（如 Codex 长延迟）从 API 补拉
   
   const [model] = useState<ModelType>('deepseek');
   const [imageModel, setImageModel] = useState<ImageModelType>('flash-vision');
@@ -227,6 +225,8 @@ function App() {
 
   const [settingsOpen, setSettingsOpen] = useState(false);
   const [longTextCardFullContext, setLongTextCardFullContext] = useState(false);
+  const [imageRetentionTurns, setImageRetentionTurns] = useState(1);
+  const [imageRetentionSaving, setImageRetentionSaving] = useState(false);
   const [settingsTab, setSettingsTab] = useState<SettingsTab>('general');
   const [view, setView] = useState<'chat' | 'persona' | 'monitor' | 'memory' | 'events' | 'social' | 'machineLife' | 'workshop' | 'lounge' | 'worldbook' | 'selfbook'>('chat');
   const [workshopJobId, setWorkshopJobId] = useState('');
@@ -461,6 +461,7 @@ function App() {
         setUserStatusMode('manual');
       }
       setLongTextCardFullContext(Boolean(data.longTextCardFullContext));
+      setImageRetentionTurns(Number.isInteger(data.imageRetentionTurns) && data.imageRetentionTurns >= 0 && data.imageRetentionTurns <= 20 ? data.imageRetentionTurns : 1);
     } catch { /* ignore */ }
   };
   const fetchMood = async () => {
@@ -632,6 +633,15 @@ function App() {
     pendingLocateIdRef.current = null;
     pendingScrollAnchorRef.current = null;
   }, [currentSessionId]);
+
+  const sessionMessages = getCurrentSession()?.messages;
+  const latestUserInTopic = useMemo(() => {
+    for (let index = (sessionMessages?.length || 0) - 1; index >= 0; index--) {
+      const row = sessionMessages![index];
+      if (row.role === 'divider') break;
+      if (row.role === 'user') return row.id;
+    }
+  }, [sessionMessages]);
 
   const dedupedMessages = useMemo(() => {
     const all = getCurrentMessages();
@@ -1538,6 +1548,11 @@ function App() {
     };
   }, []);
 
+  useRestoredChatTurn({
+    sessionId: isLoadingSessions ? '' : currentSessionId || '',
+    localSending: mainSendInFlightRef, beginInputActivity, endInputActivity, reloadSessionRef,
+  });
+
   // ── 页面加载/刷新后检测未回复消息 ──
   useEffect(() => {
     // 仍在加载会话列表时跳过；已有活跃聊天时跳过
@@ -2113,7 +2128,7 @@ function App() {
 
   
 
-  const handleSend = (messageText: string, imageFiles: File[], voiceData?: { voiceAttachment: VoiceAttachment; voiceProsody: Record<string, any> }, longTextCard?: import('./types').LongTextCard, sessionOverride?: Session, preparedUserMessage?: Message): Promise<void> | false => {
+  const handleSend = (messageText: string, imageFiles: File[], voiceData?: { voiceAttachment: VoiceAttachment; voiceProsody: Record<string, any> }, longTextCard?: import('./types').LongTextCard, sessionOverride?: Session, preparedUserMessage?: Message, regenerationId?: string): Promise<void> | false => {
     if (mainSendInFlightRef.current || isLoadingRef.current) return false;
     if (resendInFlightRef.current.size && !preparedUserMessage) return false;
     if (!messageText && imageFiles.length === 0 && !voiceData && !longTextCard) return false;
@@ -2166,7 +2181,6 @@ function App() {
       sessionsRef.current.find(session => session.id === currentSession.id)?.messages || currentSession.messages,
       userMessage,
     );
-    covenant.tryActivate(messageText, currentSession.id);
 
     // 预生成助手消息ID，发送给后端用于V2存储，保证ID与前端一致
     const pendingAssistantId = (Date.now() + 2000).toString();
@@ -2199,6 +2213,7 @@ function App() {
           type: img.type,
           data: img.url
         })) : undefined;
+        if (preparedUserMessage) forgetMobileResend(regenerationId || preparedUserMessage.id);
         const fallbackResponse = await fetch(`${getApiBase()}/chat`, {
           method: 'POST',
           headers: { 'Content-Type': 'application/json' },
@@ -2210,7 +2225,9 @@ function App() {
             session_id: currentSessionId,
             is_after_divider: isAfterDivider,
             user_message_id: userMessage.id,
-            accepted_resend: Boolean(preparedUserMessage),
+            accepted_resend: Boolean(preparedUserMessage && !regenerationId),
+            accepted_regeneration: Boolean(regenerationId),
+            generation_id: regenerationId,
             assistant_message_id: pendingAssistantId,
             images: fallbackImageData,
             image_model: imageModel,
@@ -2256,7 +2273,7 @@ function App() {
         try {
           // A lost socket may follow a persisted failed turn. Resume its
           // receipt instead of generating (and executing tools) a second time.
-          const status = await sessionApi.getChatTurnStatus(currentSessionId, userMessage.id);
+          const status = await sessionApi.getChatTurnStatus(currentSessionId, regenerationId || userMessage.id);
           if (status !== 'unknown') {
             await waitForTurnCompletion?.();
             return;
@@ -2286,7 +2303,7 @@ function App() {
           resolve();
         };
         const recovery: ChatTurnRecovery = createChatTurnRecovery({
-          readStatus: () => sessionApi.getChatTurnStatus(currentSessionId, userMessage.id),
+          readStatus: () => sessionApi.getChatTurnStatus(currentSessionId, regenerationId || userMessage.id),
           isVisible: () => document.visibilityState === 'visible',
           onTerminal: status => {
             
@@ -2317,13 +2334,16 @@ function App() {
             images: imageData,
             image_model: imageModel,
             user_message_id: userMessage.id,
-            accepted_resend: Boolean(preparedUserMessage),
+            accepted_resend: Boolean(preparedUserMessage && !regenerationId),
+            accepted_regeneration: Boolean(regenerationId),
+            generation_id: regenerationId,
             assistant_message_id: pendingAssistantId,
             music_mode: musicMode,
             voice_prosody: voiceData?.voiceProsody,
             voice_attachment: voiceData?.voiceAttachment,
             long_text_card: longTextCard,
           }));
+          if (preparedUserMessage) forgetMobileResend(regenerationId || preparedUserMessage.id);
           // The socket may remain open while its final frame is lost. Follow
           // this exact turn independently until its real terminal receipt.
           void recovery.check();
@@ -3174,7 +3194,49 @@ function App() {
   };
 
   // The backend confirms the replacement before the editor or timeline changes.
-  const resendEditedMessage = async (messageId: string, content: string, replacementId: string) => {
+  const sendAcceptedResend = (sourceSession: Session, receipt: ResendReceipt) => {
+    const sessionId = sourceSession.id;
+    const original = receipt.operation_id ? sourceSession.messages.find(row => row.id === receipt.message.id) : undefined;
+    const accepted: Message = {...original, ...receipt.message, timestamp: new Date(receipt.message.timestamp)};
+    const removed = new Set(receipt.deleted_message_ids);
+    const replace = (messages: Message[]) => upsertOutgoingMessage(messages.filter(row => !removed.has(row.id)), accepted)
+      .sort((a, b) => a.timestamp.getTime() - b.timestamp.getTime());
+    const editFinished = (id: string) => removed.has(id) || id === accepted.id;
+    invalidateLocalHistory(sessionId);
+    recordRemovedMessages(sessionId, receipt.deleted_message_ids);
+    setSessions(previous => previous.map(session => session.id === sessionId
+      ? {...session, messages: replace(session.messages), updatedAt: new Date()} : session));
+    setEditingMessageId(current => current && editFinished(current) ? null : current);
+    if (editingDraftRef.current && editFinished(editingDraftRef.current.messageId)) editingDraftRef.current = null;
+    return handleSend(accepted.content, [], undefined, undefined, {...sourceSession, messages: replace(sourceSession.messages)}, accepted, receipt.operation_id);
+  };
+
+  const resumeMobileSend = useRef(sendAcceptedResend);
+  resumeMobileSend.current = sendAcceptedResend;
+  useEffect(() => {
+    if (isLoadingSessions || view !== 'chat' || chatView !== 'normal') return;
+    const available = () => currentSessionIdRef.current === currentSessionId && !isLoadingRef.current
+      && !mainSendInFlightRef.current && !resendInFlightRef.current.size && !messageMutationInFlightRef.current.size;
+    return watchMobileResend(currentSessionId, available, receipt => {
+      const session = sessionsRef.current.find(item => item.id === currentSessionId);
+      if (!session) return;
+      // A newer local turn can reach this window while the receipt GET is in flight.
+      const replaced = new Set(receipt.deleted_message_ids);
+      if (session.messages.some(row => (row.role === 'user' || row.role === 'assistant')
+        && !replaced.has(row.id) && row.id !== receipt.message.id
+        && row.timestamp.getTime() > Date.parse(receipt.message.timestamp))) {
+        forgetMobileResend(receipt.operation_id || receipt.message.id);
+        return;
+      }
+      const sending = resumeMobileSend.current(session, receipt);
+      if (sending) void sending.catch(() => {
+        forgetMobileResend(receipt.operation_id || receipt.message.id);
+        showToast('error', '修改已保存，恢复发送未完成，请核对记录');
+      });
+    });
+  }, [currentSessionId, isLoadingSessions, view, chatView]);
+
+  const resendEditedMessage = async (messageId: string, content: string, replacementId: string, regenerate = false) => {
     if (mainSendInFlightRef.current || isLoadingRef.current || resendInFlightRef.current.size || !content.trim()) {
       throw new Error('当前仍在处理消息，编辑稿已保留');
     }
@@ -3183,34 +3245,28 @@ function App() {
       throw new Error('原消息暂时不可用，编辑稿已保留');
     }
     const sessionId = sourceSession.id;
+    const source = sourceSession.messages.find(message => message.id === messageId);
+    const semanticRows = sourceSession.messages.filter(message => message.role === 'user' || message.role === 'assistant');
+    const tail = semanticRows[semanticRows.length - 1];
+    if (regenerate && (!source || source.content.trim() !== content.trim() || !tail)) {
+      throw new Error('原消息已变化，请刷新后再重新生成');
+    }
     if (messageMutationInFlightRef.current.has(messageId)) throw new Error('这条消息正在修改，编辑稿已保留');
     resendInFlightRef.current.add(messageId);
     messageMutationInFlightRef.current.add(messageId);
     setResendingMessageIds(previous => new Set(previous).add(messageId));
-    const activity = beginInputActivity('send_preparation', '正在确认重发…');
+    const activity = beginInputActivity('send_preparation', regenerate ? '正在准备重新生成…' : '正在确认重发…');
     try {
-      const receipt = await requestMessageResend(sessionId, messageId, content, replacementId);
-      const acceptedMessage: Message = {...receipt.message, timestamp: new Date(receipt.message.timestamp)};
-      const removed = new Set(receipt.deleted_message_ids);
-      invalidateLocalHistory(sessionId);
-      recordRemovedMessages(sessionId, receipt.deleted_message_ids);
-      setSessions(previous => previous.map(session => session.id === sessionId ? {
-        ...session,
-        messages: upsertOutgoingMessage(session.messages.filter(message => !removed.has(message.id)), acceptedMessage)
-          .sort((a, b) => a.timestamp.getTime() - b.timestamp.getTime()),
-        updatedAt: new Date(),
-      } : session));
-      setEditingMessageId(current => current === messageId ? null : current);
-      if (editingDraftRef.current?.messageId === messageId) editingDraftRef.current = null;
-      // Generation uses this exact accepted ID; no second delete or full reload.
-      const savedSession = {...sourceSession, messages: upsertOutgoingMessage(
-        sourceSession.messages.filter(message => !removed.has(message.id)), acceptedMessage)};
+      rememberMobileResend(sessionId, messageId, replacementId, regenerate);
+      const receipt = regenerate
+        ? await requestReplyRegeneration(sessionId, messageId, source!.content, replacementId, tail.id)
+        : await requestMessageResend(sessionId, messageId, content, replacementId);
       endInputActivity(activity);
-      const send = handleSend(acceptedMessage.content, [], undefined, undefined, savedSession, acceptedMessage);
+      const send = sendAcceptedResend(sourceSession, receipt);
       if (send === false) {
-        showToast('error', '修改后的消息已保存，回复尚未开始，可以稍后重试');
+        showToast('error', regenerate ? '原消息已保留，可以再点一次重新生成' : '修改后的消息已保存，回复尚未开始，可以稍后重试');
       } else {
-        await send.catch(() => showToast('error', '修改后的消息已保存，回复未完成，可以重试'));
+        await send.catch(() => showToast('error', regenerate ? '回复未完成，可以再点一次重新生成' : '修改后的消息已保存，回复未完成，可以重试'));
       }
       // Display-only status refresh cannot delay admission or the provider call.
       void fetchTopicStatus(sessionId).then(status => {
@@ -3219,11 +3275,15 @@ function App() {
       void fetchSummarizedStatus(sessionId).then(status => {
         if (status && currentSessionIdRef.current === sessionId) setSummarizedStatus(status);
       }).catch(() => {});
+    } catch (error) {
+      if (!(error instanceof ResendRequestError) || !error.unconfirmed) forgetMobileResend(replacementId);
+      throw error;
     } finally {
       endInputActivity(activity);
       resendInFlightRef.current.delete(messageId);
       messageMutationInFlightRef.current.delete(messageId);
       setResendingMessageIds(previous => { const next = new Set(previous); next.delete(messageId); return next; });
+      window.dispatchEvent(new Event('mirrow-resend-settled'));
     }
   };
 
@@ -3352,6 +3412,7 @@ function App() {
         </div>
         <div className="header-controls" style={(undefined)}>
           {<SocialInbox onOpenFeed={()=>{setLifeChild(false);setView('social');}}/>}
+          {view === 'chat' && <ConversationQuickTools inHeader revealToken={highlightedMsgId} onSearch={() => setShowMsgSearch(s => !s)} />}
           {getPlatform() === 'mobile'
             ? <div className="header-mood-peek">
                 <button type="button" className="header-mood-badge" aria-label={`查看 AI 当前主心情：${moodDisplay.label}`} aria-expanded={showMoodPeek} onClick={() => setShowMoodPeek(value => !value)} onBlur={() => window.setTimeout(() => setShowMoodPeek(false), 100)}>{moodDisplay.emoji}</button>
@@ -3429,6 +3490,9 @@ function App() {
                 saveCovenantSettings={covenant.saveSettings}
                 longTextCardFullContext={longTextCardFullContext}
                 onLongTextCardFullContextChange={async value => { const previous = longTextCardFullContext; setLongTextCardFullContext(value); try { const response = await fetch(`${getApiBase()}/api/settings`, { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ key: 'longTextCardFullContext', value }) }); if (!response.ok) throw new Error(`HTTP ${response.status}`); } catch { setLongTextCardFullContext(previous); } }}
+                imageRetentionTurns={imageRetentionTurns}
+                imageRetentionSaving={imageRetentionSaving}
+                onImageRetentionTurnsChange={async value => { const normalized = Number.isInteger(value) ? Math.min(20, Math.max(0, value)) : imageRetentionTurns; if (normalized === imageRetentionTurns || imageRetentionSaving) return; const previous = imageRetentionTurns; setImageRetentionTurns(normalized); setImageRetentionSaving(true); try { const response = await fetch(`${getApiBase()}/api/settings`, { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ key: 'imageRetentionTurns', value: normalized }) }); if (!response.ok) throw new Error(`HTTP ${response.status}`); } catch { setImageRetentionTurns(previous); showToast('error', '图片保留轮数保存失败，已恢复原设置'); } finally { setImageRetentionSaving(false); } }}
               />
             )}
 
@@ -3503,26 +3567,37 @@ function App() {
 
             {/* 工具栏入口 — 独立于漫想状态 */}
             <div className="wander-status-display">
-              <div className="wander-status-indicator">
+              <div className="wander-status-indicator sidebar-tool-dock" role="toolbar" aria-label="快捷功能">
                 <button
+                  type="button"
+                  data-tool="ledger"
                   className={`ledger-toggle ${showLedger ? 'active' : ''}`}
                   onClick={() => setShowLedger(!showLedger)}
                   title="记账本"
-                >📒</button>
-                
+                  aria-label="记账本"
+                  aria-pressed={showLedger}
+                ><MirrorIcon name="ledger" size={16} /></button>
                 <button
+                  type="button"
+                  data-tool="wander"
                   className={`ledger-toggle ${showWanderLog ? 'active' : ''}`}
                   onClick={() => setShowWanderLog(!showWanderLog)}
                   title="漫想日志"
-                  style={{marginLeft:4}}
-                >💭</button>
+                  aria-label="漫想日志"
+                  aria-pressed={showWanderLog}
+                ><MirrorIcon name="wander" size={16} /></button>
                 <button
+                  type="button"
+                  data-tool="sentinel"
                   className={`ledger-toggle ${showSentinel ? 'active' : ''}`}
                   onClick={() => setShowSentinel(!showSentinel)}
                   title="哨兵"
-                  style={{marginLeft:4}}
-                >🛡️</button>
+                  aria-label="哨兵"
+                  aria-pressed={showSentinel}
+                ><MirrorIcon name="shield" size={16} /></button>
                 <button
+                  type="button"
+                  data-tool="bookmark"
                   className={`ledger-toggle ${showBookmark ? 'active' : ''}`}
                   onClick={() => {
                     const next = !showBookmark;
@@ -3530,13 +3605,12 @@ function App() {
                     if (next) bookmark.openPanel();
                   }}
                   title="收藏夹"
-                  style={{marginLeft:4}}
-                >⭐</button>
-                
+                  aria-label="收藏夹"
+                  aria-pressed={showBookmark}
+                ><MirrorIcon name="star" size={16} /></button>
               </div>
               {showLedger && <LedgerPanel onClose={() => setShowLedger(false)} />}
-              
-              <PerceptionPanel show={showSentinel} onClose={() => setShowSentinel(false)} onTriggerSleepPrompt={() => setShowSleepPrompt(true)} />
+              <PerceptionPanel show={showSentinel} onClose={() => setShowSentinel(false)} />
               {showImport && <ImportPanel onClose={() => setShowImport(false)} />}
               {showBookmark && <BookmarkPanel bookmark={bookmark} onClose={() => setShowBookmark(false)} />}
             </div>
@@ -3736,16 +3810,19 @@ function App() {
               {/* 会话信息栏（后宫模式隐藏） */}
               <div className={`session-title-bar session-title-bar-plain${getPlatform() === 'mobile' ? ' session-title-bar-mobile' : ''}`} style={(false || false) ? {display:'none'} : undefined}>
                 {getPlatform() !== 'mobile' && (
-                  <div className="session-actions">
-                    <span className="session-title-info">
-                      已加载 {getCurrentMessages().length} 条消息
-                    </span>
-                    <button className="export-btn" onClick={exportMessagesToMarkdown} title="导出当前已加载的消息为 Markdown" disabled={getCurrentMessages().length === 0}>
-                      📥 导出已加载
-                    </button>
-                    <button className="import-btn" onClick={() => setShowImport(true)} title="从 SQLite 文件导入消息">
-                      📤 导入
-                    </button>
+                  <div className="conversation-heading">
+                    <h2>{getCurrentSession()?.title || '聊天'}</h2>
+                    <div className="session-actions">
+                      <span className="session-title-info">
+                        已加载 {getCurrentMessages().length} 条消息
+                      </span>
+                      <button className="export-btn" onClick={exportMessagesToMarkdown} title="导出当前已加载的消息为 Markdown" disabled={getCurrentMessages().length === 0}>
+                        📥 导出已加载
+                      </button>
+                      <button className="import-btn" onClick={() => setShowImport(true)} title="从 SQLite 文件导入消息">
+                        📤 导入
+                      </button>
+                    </div>
                   </div>
                 )}
               </div>
@@ -3846,6 +3923,7 @@ function App() {
                         onLongTextCardUpdated={(messageId, card) => setSessions(previous => previous.map(session => session.id === currentSessionId ? { ...session, messages: session.messages.map(item => item.id === messageId ? { ...item, longTextCard: card } : item) } : session))}
                         onSaveEdit={saveEditedMessage}
                         onResendEdit={resendEditedMessage}
+                        canRegenerateReply={message.id === latestUserInTopic}
                         editDraft={editingDraftRef.current?.messageId === message.id ? editingDraftRef.current ?? undefined : undefined}
                         isResending={inputBlocked || resendingMessageIds.has(message.id) || mutatingMessageIds.has(message.id)}
                         onCancelEdit={cancelEditMessage}
@@ -3876,7 +3954,6 @@ function App() {
                     ↑
                   </button>
                 )}
-                {<ConversationQuickTools revealToken={highlightedMsgId} onSearch={() => setShowMsgSearch(s => !s)} />}
                 {showMsgSearch && (
                   <MessageSearchPanel
                     sessionId={currentSessionId}

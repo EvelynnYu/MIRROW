@@ -1,4 +1,10 @@
-"""Edge TTS、可选部署者 RVC 适配器与 EQ；不附私人音色或模型。"""
+"""AI 的语音入口：按 MIRROW_TTS_PROVIDER 选择引擎。
+
+- rvc（默认）：Edge TTS (Xiaoyi女声) → RVC (k_male_v2) → AI 男声 + EQ
+- elevenlabs：K1 克隆音色（仅英文），见 voice_manager/elevenlabs_tts.py
+
+两种引擎失败都如实抛出，不静默换回另一个声音。
+"""
 import os
 import asyncio
 import tempfile
@@ -8,6 +14,21 @@ import numpy as np
 from scipy import signal
 
 logger = logging.getLogger(__name__)
+
+_ELEVENLABS_PROVIDER = "elevenlabs"
+
+
+def tts_provider() -> str:
+    """当前语音引擎：elevenlabs / rvc。启动时从 .env 读取。"""
+    return (os.getenv("MIRROW_TTS_PROVIDER") or "").strip().lower() or "rvc"
+
+
+def cache_tag() -> str:
+    """语音缓存身份。换引擎/音色/模型后，旧音频不能被复用。"""
+    if tts_provider() == _ELEVENLABS_PROVIDER:
+        from .elevenlabs_tts import cache_tag as elevenlabs_tag
+        return elevenlabs_tag()
+    return "rvc:k_male_v2"
 
 _RVC_PYTHON = os.getenv('RVC_PYTHON', '').strip()
 _RVC_INFER = os.getenv('RVC_INFER_SCRIPT', '').strip()
@@ -63,17 +84,23 @@ async def _run_rvc(input_wav: str, output_wav: str, pitch: int) -> bool:
 
 
 async def text_to_voice(text: str, pitch: int = _DEFAULT_PITCH) -> tuple:
-    """文字 → AI 男声音频（Edge TTS + RVC + EQ 后处理）。
+    """文字 → AI 的语音音频，返回 (audio_bytes, ext)。
 
-    返回 (audio_bytes, ext)：RVC 成功 → "wav"；RVC 失败/超时回退原始 TTS（mp3）→ "mp3"。
+    引擎由 MIRROW_TTS_PROVIDER 决定：
+    - elevenlabs：K1 克隆音色（仅英文），失败直接抛出 ElevenLabsError；
+    - rvc：Edge TTS + RVC + EQ，RVC 失败回退原始 TTS（mp3）。
     2026-08-23：修复 RVC 回退时返回 mp3 字节却存 .wav 后缀导致无法播放的问题。
     """
+    if tts_provider() == _ELEVENLABS_PROVIDER:
+        from .elevenlabs_tts import synthesize
+        return await synthesize(text)
+
     import edge_tts
     import soundfile as sf
     import time as _time
 
     _t0 = _time.time()
-    logger.info(f"TTS: {text[:40]}...")
+    logger.info("TTS: %d 字",len(text))
 
     # Step 1: Edge TTS 合成
     rate = _DEFAULT_RATE
@@ -124,3 +151,6 @@ async def text_to_voice(text: str, pitch: int = _DEFAULT_PITCH) -> tuple:
 def text_to_voice_sync(text: str, pitch: int = _DEFAULT_PITCH) -> tuple:
     """同步包装：返回 (audio_bytes, ext)。"""
     return asyncio.run(text_to_voice(text, pitch))
+
+text_to_k_voice = text_to_voice
+text_to_k_voice_sync = text_to_voice_sync

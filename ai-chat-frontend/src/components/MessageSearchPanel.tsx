@@ -8,12 +8,7 @@ const MESSAGE_TYPES: { value: sessionApi.MessageSearchType; label: string }[] = 
   {value:'voice',label:'语音'}, {value:'card',label:'小卡片'},
   {value:'event',label:'事件／通知'}, {value:'tool',label:'工具记录'},
 ];
-const CARD_TYPES: { value: sessionApi.MessageCardSearchType; label: string }[] = [
-  {value:'card',label:'全部卡片'}, {value:'card_post',label:'帖子'}, {value:'card_music',label:'音乐'},
-  {value:'card_long_text',label:'长文'}, {value:'card_taobao',label:'淘宝'},
-  {value:'card_wardrobe',label:'衣橱'}, {value:'card_report',label:'分析报告'}, {value:'card_other',label:'其他卡片'},
-];
-const typeLabel = (type: sessionApi.MessageSearchType) => [...MESSAGE_TYPES, ...CARD_TYPES].find(item => item.value === type)?.label || type;
+const typeLabel = (type: sessionApi.MessageSearchType) => MESSAGE_TYPES.find(item => item.value === type)?.label || type;
 
 interface MessageSearchPanelProps {
   sessionId: string;
@@ -26,8 +21,7 @@ interface MessageSearchPanelProps {
 function MessageSearchPanel({ sessionId, personaName, formatTimestamp, onLocate, onClose }: MessageSearchPanelProps) {
   const [query, setQuery] = useState('');
   const [messageType, setMessageType] = useState<sessionApi.MessageSearchType>('all');
-  const [cardType, setCardType] = useState<sessionApi.MessageCardSearchType>('card');
-  const effectiveType = messageType === 'card' ? cardType : messageType;
+  const effectiveType = messageType;
   const [results, setResults] = useState<sessionApi.MessageSearchHit[]>([]);
   const [cursor, setCursor] = useState<sessionApi.MessageSearchCursor | null>(null);
   const [hasMore, setHasMore] = useState(false);
@@ -112,11 +106,6 @@ function MessageSearchPanel({ sessionId, personaName, formatTimestamp, onLocate,
         {MESSAGE_TYPES.map(type => <button key={type.value} type="button" aria-pressed={messageType === type.value}
           onClick={() => setMessageType(type.value)}>{type.label}</button>)}
       </div>
-      {messageType === 'card' && <label className="msg-search-card-filter">卡片类型
-        <select aria-label="卡片类型" value={cardType} onChange={e => setCardType(e.target.value as sessionApi.MessageCardSearchType)}>
-          {CARD_TYPES.map(type => <option key={type.value} value={type.value}>{type.label}</option>)}
-        </select>
-      </label>}
       {searching && <div className="msg-search-count" role="status">{loading ? '搜索中…' : `${results.length} 条已加载结果${hasMore ? '，可继续加载' : ''}`}</div>}
       <div className="msg-search-results">
         {!searching && <div className="msg-search-empty">输入关键词，或直接选择消息类型查找历史</div>}
@@ -133,7 +122,7 @@ function MessageSearchPanel({ sessionId, personaName, formatTimestamp, onLocate,
                 <span>{item.role === 'user' ? '人类伙伴' : item.role === 'assistant' ? personaName : '事件／通知'}</span>
                 <span>{formatTimestamp(new Date(item.timestamp))}</span>
               </div>
-              <div className="msg-search-item-types">{item.types?.filter(type => type !== 'card' || !item.types?.some(value => value.startsWith('card_'))).map(type => <span key={type}>{typeLabel(type)}</span>)}</div>
+              <div className="msg-search-item-types">{item.types?.map(type => <span key={type}>{typeLabel(type)}</span>)}</div>
               <div className="msg-search-item-snippet">
                 {hit < 0 ? item.snippet : <>{item.snippet.slice(0, hit)}<mark>{item.snippet.slice(hit, hit + q.length)}</mark>{item.snippet.slice(hit + q.length)}</>}
               </div>

@@ -21,7 +21,7 @@ class ContextAnnotator:
     # ── 快照行（统一数据过期模型：上次值 + 时间 + 连接状态）──
 
     def build_snapshot_line(self) -> str:
-        """生成哨兵快照行（纯健康传感器：心率 | 步数 | 生理期）。
+        """生成哨兵快照行（纯健康传感器：心率 | 步数）。
 
         行为状态/GPS/应用会话已移入 activity_summary。始终返回。
         """
@@ -71,18 +71,6 @@ class ContextAnnotator:
         except Exception:
             parts.append("哨兵步数源:—")
 
-
-        # 生理期
-        try:
-            from calendar_manager.database import get_period_info_today
-            info = get_period_info_today()
-            if info and info.get("active"):
-                day = info.get("day_number", "?")
-                parts.append(f"生理期第{day}天")
-            else:
-                parts.append("非生理期")
-        except Exception:
-            pass
 
         return f"[哨兵] {' | '.join(parts)}"
 

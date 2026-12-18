@@ -509,6 +509,7 @@ class PowerManagerIntegrationTests(unittest.TestCase):
         fake_tracker = SimpleNamespace(snapshot=lambda: stale_raw)
         with (
             patch("silicon_perception.collection.raw_input_origin.get_input_origin_tracker", return_value=fake_tracker),
+            patch("silicon_perception.collection.input_idle.get_system_input_idle_seconds", return_value=None),
             patch("windows_power_mcp.win_backend.windows_idle_seconds", return_value=1.2),
         ):
             self.assertEqual(current_input_idle_seconds(), 1.2)

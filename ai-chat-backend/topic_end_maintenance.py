@@ -52,33 +52,54 @@ def format_topic_digest_line(index: int, message: dict) -> str:
     invitation_label = ''
     return f'[MSG {index}] {speaker}{invitation_label}: {content}'
 
-async def backfill_missing_diaries(*, chronicle, generate_diary: Callable[..., Awaitable[object]], flash_llm_func, build_sentinel_summary: Optional[Callable[[str], Awaitable[str]]]=None, max_days: int=30, now: Optional[datetime]=None, logger=None, on_review_required: Optional[Callable[[list[str]], None]]=None, on_date_completed: Optional[Callable[[str], None]]=None) -> int:
+async def backfill_missing_diaries(
+    *,
+    chronicle,
+    generate_diary: Callable[..., Awaitable[object]],
+    flash_llm_func,
+    build_sentinel_summary: Optional[Callable[[str], Awaitable[str]]] = None,
+    max_days: int = 30,
+    now: Optional[datetime] = None,
+    logger=None,
+    on_review_required: Optional[Callable[[list[str]], None]] = None,
+    on_date_completed: Optional[Callable[[str], None]] = None,
+    closing_date: str = '',
+    verify_dates: set[str] | None = None,
+) -> int:
     """补全最近日期，并把模型失败作为真实失败抛给任务追踪层。"""
+
     current = now or datetime.now()
     cursor = current - timedelta(days=max_days)
-    end = datetime.strptime(current.strftime('%Y-%m-%d'), '%Y-%m-%d')
-    cursor = datetime.strptime(cursor.strftime('%Y-%m-%d'), '%Y-%m-%d')
+    end = datetime.strptime(current.strftime("%Y-%m-%d"), "%Y-%m-%d")
+    cursor = datetime.strptime(cursor.strftime("%Y-%m-%d"), "%Y-%m-%d")
     generated = 0
     failed_dates: list[str] = []
     stale_dates: list[str] = []
+
     while cursor < end:
-        date_str = cursor.strftime('%Y-%m-%d')
+        date_str = cursor.strftime("%Y-%m-%d")
+        cursor += timedelta(days=1)
+        if date_str == closing_date:
+            continue
         try:
             completed = False
-            existing = chronicle.get_diary_entry_by_date(date_str)
+            existing = await asyncio.to_thread(chronicle.get_diary_entry_by_date, date_str)
             if existing is not None:
                 from open_loops.day_review import resume_saved
-                resume_saved(existing)
+                await asyncio.to_thread(resume_saved, existing)
+                if verify_dates is not None and date_str not in verify_dates:
+                    continue
                 from event_chronicle import diary_source_status
-                if diary_source_status(existing, date_str) == 'stale':
+                if await asyncio.to_thread(diary_source_status, existing, date_str) == "stale":
                     stale_dates.append(date_str)
                 else:
                     completed = True
             else:
                 if logger:
-                    logger.info('补生成日记: %s', date_str)
+                    logger.info("补生成日记: %s", date_str)
                 from daily_close import ensure_diary
-                entry, created = await ensure_diary(date_str, chronicle, generate_diary, flash_llm_func, build_sentinel_summary)
+                entry, created = await ensure_diary(date_str, chronicle, generate_diary,
+                                                    flash_llm_func, build_sentinel_summary)
                 generated += int(created)
                 completed = entry is not None
             if completed and on_date_completed is not None:
@@ -86,13 +107,13 @@ async def backfill_missing_diaries(*, chronicle, generate_diary: Callable[..., A
         except Exception:
             failed_dates.append(date_str)
             if logger:
-                logger.exception('日记补全失败，继续处理其他日期: %s', date_str)
-        cursor += timedelta(days=1)
+                logger.exception("日记补全失败，继续处理其他日期: %s", date_str)
+
     if logger and generated:
-        logger.info('日记补全完成: 生成 %s 篇', generated)
+        logger.info("日记补全完成: 生成 %s 篇", generated)
     if stale_dates:
         if logger:
-            logger.warning('已有日记原料更新，保留原日记待复核: %s', ', '.join(stale_dates))
+            logger.warning("已有日记原料更新，保留原日记待复核: %s", ", ".join(stale_dates))
         if on_review_required is not None:
             on_review_required(stale_dates)
     if failed_dates:

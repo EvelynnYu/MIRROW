@@ -1,5 +1,6 @@
 import ChatMarkdown from './ChatMarkdown';
 import { getApiBase } from '../config';
+import { EventGlyph } from '../theme/MirrorIcon';
 import './EssayCard.css';
 
 type Illustration = { status: 'ready'; url: string; scene: string } | { status: 'failed' | 'interrupted' | 'requested' };
@@ -19,7 +20,7 @@ export function EssayIllustration({ picture }: { picture?: Illustration }) {
 }
 export default function EssayCard({ card }: { card: Essay }) {
   return <details className="essay-share-card">
-    <summary><span aria-hidden="true">✍️</span><span><strong>{card.title}</strong><small>{card.created_at.slice(0, 10)} · AI 的随笔</small></span><span aria-hidden="true" /></summary>
+    <summary><EventGlyph eventType="essay" /><span><strong>{card.title}</strong><small>{card.created_at.slice(0, 10)} · AI 的随笔</small></span><span aria-hidden="true" /></summary>
     <div className="essay-share-body"><ChatMarkdown content={card.content || ''} /><EssayIllustration picture={card.illustration} /></div>
   </details>;
 }

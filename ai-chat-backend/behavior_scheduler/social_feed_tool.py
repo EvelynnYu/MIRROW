@@ -1,4 +1,4 @@
-"""AI's one-shot social-feed tool.
+"""K's one-shot social-feed tool.
 
 The tool is deliberately a very small adapter around the authoritative
 ``social_feed`` store and the existing Wander ``BrowseSocialFeedHandler``.
@@ -22,7 +22,7 @@ logger = logging.getLogger(__name__)
 
 
 class ManageSocialFeedTool(BaseTool):
-    """Read or perform AI-side feed actions."""
+    """Read or perform K-side feed actions."""
 
     name = "manage_social_feed"
     description = (
@@ -44,12 +44,7 @@ class ManageSocialFeedTool(BaseTool):
         "read_scope=all 可合并浏览已注册域，visibility_filter 筛选全部/公开/本家私密；每节点仍只在一家操作。"
         "或直接发帖、评论、点赞、引用转发公开原帖、删除、改 AI 自己帖子的可见性或共友圈网名；forward 的 source_site_id 是来源、site_id 是目的，content 是本人附言，跨家不复制原文；public 朋友可见可互动，private 仅人类伙伴和 AI 本地可见可互动；结果不回注模型"
     )
-    pro_guide = ("MIRROW·Comment（共域，旧称朋友圈）可阅读搜索、发帖、评论、点赞、转发、删帖、调整可见范围或昵称。"
-                 "默认看全域最新十条及相关未读，也可指定本家或已注册站名、公开或本家私密范围；每页十条，选定来源后每个节点操作一家。"
-                 "评论、点赞、转发或维护帖子引用已读快照中的真实标识，未知时先查询。转发限已读公开原帖并附本人留言，"
-                 "原文仍在来源站，跨家引用需在来源域登录查看；私密与转发帖不再转发。删除和修改可见范围限 AI 在人类伙伴家的本人帖子。"
-                 "本家公开表示有访问权的朋友可见可互动，私密仅人类伙伴与 AI 本地可见，未指定默认私密；别家只发公开帖并由该家主人管理。"
-                 "阅读和维护结果通过真实挂载条呈现，不因回执再开一轮；自然交流中的帖子、评论、点赞以实际执行记录为准。")
+    pro_guide = '去共域看朋友近况、找话题、发动态、评论、点赞、附言转发公开原帖或改昵称。可删除自己在本家发的帖子或调整其可见范围。本家发帖选朋友可见或仅你和人类伙伴可见；在朋友家发帖公开。注明目的地和动作，针对具体帖子带标识。'
     parameters_schema = {
         "type": "object",
         "properties": {
@@ -264,7 +259,7 @@ class ManageSocialFeedTool(BaseTool):
             key: result[key]
             for key in (
                 "status", "action", "moment_id", "comment_id", "visibility", "nickname",
-                "changed", "deleted", "previous_visibility", "frontend_notified",
+                "changed", "deleted", "existing", "previous_visibility", "frontend_notified",
                 "reason", "error", "idempotent_replay", "site_id", "site_name",
             )
             if key in result
@@ -451,6 +446,7 @@ class ManageSocialFeedTool(BaseTool):
         liked = await store.ensure_like(moment_id, "k", source_key=source_key)
         action_result = {
             "status": "success", "action": "like", "moment_id": moment_id,
+            "existing": bool(liked.get("existing")),
             "idempotent_replay": bool(liked.get("idempotent_replay")),
             'site_id': site_id, 'site_name': site.name if site else '人类伙伴家',
         }
@@ -484,9 +480,10 @@ class ManageSocialFeedTool(BaseTool):
         evidence = self._evidence(result, action=action)
         status = str(result.get("status") or "success")
         failed = status not in {"success"}
+        from social_feed.tool_receipt import visit_fact
         return ToolResult(
             status=ToolStatus.ERROR if failed else ToolStatus.SUCCESS,
-            content="共域操作未完成" if failed else "共域操作已完成",
+            content=visit_fact(evidence, parameters, success=not failed),
             error=str(result.get("error") or "") if failed else None,
             extra_data={"social_feed": evidence},
             delivery="ui_only",

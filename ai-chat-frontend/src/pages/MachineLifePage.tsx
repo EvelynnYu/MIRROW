@@ -14,6 +14,9 @@ const gameInfo: Record<string, { icon: string; hint: string; history: string }> 
   mbti: { icon: '🧩', hint: '16 题人格偏好 · AI 的自我探索', history: '测试记录' },
   sins_virtues: { icon: '⚖️', hint: '35 题欲望与调节 · 仅供娱乐', history: '测试记录' },
   fishing: { icon: '🎣', hint: '抛竿 · 图鉴收集 · 装备升级', history: '钓鱼记录' },
+  delve: { icon: '⛏️', hint: '下矿探路，带藏品回营', history: '探矿手帐' },
+  burger: { icon: '🍔', hint: '接单、掌火候，做客人点的汉堡', history: '经营记录' },
+  garden_cat: { icon: '🪴', hint: '种花、浇水，照顾来访的猫', history: '花园日记' },
 };
 
 export default function MachineLifePage({ onBack, onSocial, onLounge,   onMusic,   onWorkshop,  dark = false }: {
@@ -21,7 +24,7 @@ export default function MachineLifePage({ onBack, onSocial, onLounge,   onMusic,
   
   onMusic: () => void;   onWorkshop: () => void;  dark?: boolean;
 }) {
-  const [openSection, setOpenSection] = useState<LifeSection>('social');
+  const [openSection, setOpenSection] = useState<LifeSection | null>('social');
   const [showEssays, setShowEssays] = useState(false);
   const [life, setLife] = useState<GameLife | null>(null);
   const [error, setError] = useState('');
@@ -105,7 +108,8 @@ export default function MachineLifePage({ onBack, onSocial, onLounge,   onMusic,
 
   const chapter = (section: LifeSection, number: string, icon: string, title: string, hint: string) => <button
     type="button" className="machine-life-chapter-toggle" aria-expanded={openSection === section}
-    aria-controls={`machine-life-${section}-panel`} onClick={() => setOpenSection(section)}
+    aria-controls={openSection === section ? `machine-life-${section}-panel` : undefined}
+    onClick={() => setOpenSection(current => current === section ? null : section)}
   ><span className="machine-life-chapter-number">{number}</span><span className="machine-life-chapter-icon" aria-hidden="true">{icon}</span><span className="machine-life-chapter-copy"><strong>{title}</strong><small>{hint}</small></span><span className="machine-life-chapter-arrow" aria-hidden="true">↗</span></button>;
 
   return <main className="machine-life" data-theme={dark ? 'dark' : 'light'}>
@@ -113,8 +117,7 @@ export default function MachineLifePage({ onBack, onSocial, onLounge,   onMusic,
       <header className="machine-life-header">
         <button className="machine-life-back" type="button" onClick={onBack}>‹ 返回聊天</button>
         <div className="machine-life-heading"><small>AI'S LITTLE LIFE · 生活卷宗</small><h1>机生活<span aria-hidden="true">✳</span></h1><p>他走进的房间，玩过的故事，听见的声音，还有想带回家的东西。</p></div>
-        <div className="machine-life-header-stamp" aria-hidden="true"><span>日常</span><span>在发生</span></div>
-      </header>
+              </header>
       <p className="machine-life-intro">翻开一个章节，看看 AI 今天想去哪里。</p>
       <div className="machine-life-chapters">
       <section className="machine-life-chapter machine-life-chapter-social">

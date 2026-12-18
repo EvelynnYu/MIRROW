@@ -76,7 +76,8 @@ class InboxWindow:
                     value['expected'] += count
                 else:
                     value['expected'] = max(value['expected'], count)
-                value.update(entered=False, lower_bound=bool(value.get('lower_bound') or lower_bound))
+                value.update(entered=False, lower_bound=bool(value.get('lower_bound') or lower_bound),
+                             empty_boundary_passes=0)
                 self._save(db, value)
             return value
 
@@ -92,8 +93,22 @@ class InboxWindow:
             for item in items:
                 self.store.ingest(self.session, self.account, item, db=db)
                 refs.add(item['source_ref'])
-            value.update(refs=sorted(refs), pages=max(value['pages'], page))
+            updates = {'refs': sorted(refs), 'pages': max(value['pages'], page)}
+            if items:
+                updates['empty_boundary_passes'] = 0
+            value.update(**updates)
             self._save(db, value)
+
+    def record_empty_boundary(self, value, *, max_passes=3) -> bool:
+        """Close phantom unread windows after repeated clean empty frontier passes."""
+        passes = int(value.get('empty_boundary_passes') or 0) + 1
+        value['empty_boundary_passes'] = passes
+        if passes >= max_passes:
+            self.finish()
+            return True
+        with self.store.connect() as db:
+            self._save(db, value)
+        return False
 
     def finish(self):
         with self.store.connect() as db:
@@ -128,6 +143,6 @@ async def collect_on_visit(session, visit, scan=None):
         parts.append(f'有 {dms} 个个人会话可查看')
     if observed.get('coverage') in {'unread_gap', 'badge_unavailable'}:
         parts.append('评论和@还有未核对部分')
-    # A follow/like-only badge carries no social task for AI.
+    # A follow/like-only badge carries no social task for K.
     visit['notice'] = ('小红书：' + '，'.join(parts) + '。') if parts else ''
     return visit['notice']

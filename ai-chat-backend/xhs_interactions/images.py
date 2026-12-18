@@ -56,6 +56,9 @@ def project(record):
     value['scope'] = 'external_post_media;frozen_first_read;visible_screenshot_pixels_only;small_or_clipped_text_may_be_unreadable;video_not_played'
     value['source_description'] = ('原帖图片的独立视觉观察；target.note_body_scope只描述原生文字采集，'
                                    '本字段逐图记录实际图像读取结果，截图内的状态是外部帖子内容。')
+    if value.get('version') == 'k-decision-gallery-v1':
+        value['source_description'] = ('AI 在本次判断中留下的逐页观察。' if all_analyzed else
+                                       '手机取得了图页，尚无已确认的逐页观察。')
     value.pop('session_id', None)
     return value
 

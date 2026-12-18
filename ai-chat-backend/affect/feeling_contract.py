@@ -16,6 +16,11 @@ def is_machine_state_label(value: Any) -> bool:
     )
 
 
+def feeling_words(label: str) -> list[str]:
+    """Only explicit list separators denote independently reported feelings."""
+    return list(dict.fromkeys(word.strip() for word in re.split(r"[,，、]", label) if word.strip()))
+
+
 def natural_feeling(value: Any, cap: int = 120) -> str:
     if not isinstance(value, str) or is_machine_state_label(value):
         return ''
@@ -41,7 +46,9 @@ def normalize_wander_feelings(raw: Any) -> dict | None:
         confidence = 0.0
     confidence = max(0.0, min(1.0, confidence)) if math.isfinite(confidence) else 0.0
     payload = {key: raw[key] for key in ('family', 'intensity', 'target', 'persistence') if key in raw}
-    payload.update(operation='add', feeling=feeling, reason=reason)
+    payload.update(operation=raw.get('operation', 'add'), feeling=feeling, reason=reason)
+    if raw.get('previous_feeling'):
+        payload['previous_feeling'] = raw['previous_feeling']
     try:
         parsed = parse_affect_sidecar(OPEN + json.dumps(payload, ensure_ascii=False) + CLOSE)
     except (TypeError, ValueError):
@@ -51,4 +58,5 @@ def normalize_wander_feelings(raw: Any) -> dict | None:
     clean = parsed.payload
     return {'from_emotion': previous.strip(), 'to_emotion': clean['feeling'],
             'delta': clean['reason'], 'confidence': confidence,
+            'operation': clean['operation'], 'previous_feeling': clean.get('previous_feeling', ''),
             **{key: clean[key] for key in ('family', 'intensity', 'target', 'persistence')}}

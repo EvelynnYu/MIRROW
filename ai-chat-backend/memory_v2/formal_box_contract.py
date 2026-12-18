@@ -5,6 +5,7 @@ import json
 from . import behavior_evidence
 from .encoding import (ParsedEncoding, EncodingContractError, _EVENT_TYPES,
                        _canonical_person_id, _is_human_action_source, _is_k_action_source)
+from .formal_box_sanitize import decode_json_object, optional_list
 from .models import EventDraft
 from .formal_box_policy import VERSION
 
@@ -31,7 +32,7 @@ GUIDANCE = '''你是 MIRROW 的记忆编码节点：将这段对话按“具体�
 - primary_subject_id（human/k，资源回执用自身身份）与 participant_ids 按实际行动者判定，区分说话人与行动者、第一人称与对方称呼。
 
 三、行为统计（behavior_evidence）
-- 仅记录改变现实、可重复的具体动作（吃、喝、睡、出门、买、玩、听歌、画图、写小红书、查岗、发纸条、翻找、催睡、催吃饭、催洗澡、提醒、答应、道歉等）；寒暄、提问、感受、观点留在摘要。
+- 仅记录改变现实、可重复的具体动作（吃、喝、睡、出门、买、玩、听歌、画图、写小红书、用玩具、查岗、发纸条、翻找、催睡、催吃饭、催洗澡、提醒、答应、道歉等）；寒暄、提问、感受、观点留在摘要。
 - 命名统一用普通可复用动词短语（不带“又/再次/听完”或歌名/菜名/次数），正在持续尝试照常记；说即行动（催睡/提醒/答应/道歉）出言即发生（仅明确催睡觉算催睡）。
 - 固定配对：occurred+result、planned+intent、recollection+statement；unknown 用于说不清。同一场合内反复催促/提醒只记首次，确已完成后再次发生另记；同次行为多次回应只记一条，无行为返 []。
 - subject_id 为实际执行者；evidence_ref 选直接证明该动作的段落编号；actor_refs 标明可用来源，资源回执按自身主体。
@@ -73,7 +74,7 @@ def messages(rows, *, preceding_context=None, whole_day=False):
                 'receipt_subject': row.resource_subject, 'technical_status': row.technical_status,
                 'paragraphs': paragraphs(f's{i}', row.content)}
                for i, row in enumerate(rows, 1)]
-    payload = {'conversation_participants': {'user': '人类伙伴', 'assistant': 'AI'},
+    payload = {'conversation_participants': {'user': '人类伙伴', 'assistant': 'K'},
                'sources': sources, 'actor_refs': actor_refs(rows),
                'preceding_context': preceding_context or {}, 'output_schema': schema()}
     instruction = GUIDANCE
@@ -83,17 +84,20 @@ def messages(rows, *, preceding_context=None, whole_day=False):
             {'role': 'user', 'content': json.dumps(payload, ensure_ascii=False, separators=(',', ':'))}]
 
 
-def _text(value):
+def _text(value, *, detail='必需文本字段不能为空'):
     if not isinstance(value, str) or not value.strip():
-        raise EncodingContractError('formal_box_text_required')
+        raise EncodingContractError('formal_box_text_required', repair_details=(detail,))
     return value.strip()
 
 
-def _refs(value, by_ref, *, empty=False):
+def _refs(value, by_ref, *, empty=False, detail=None):
     if (not isinstance(value, list) or (not value and not empty)
             or any(not isinstance(ref, str) or ref not in by_ref for ref in value)
             or len(set(value)) != len(value)):
-        raise EncodingContractError('formal_box_source_refs')
+        raise EncodingContractError(
+            'formal_box_source_refs',
+            repair_details=(detail or 'source_refs 引用无效、为空或存在重复',),
+        )
     return value
 
 
@@ -111,9 +115,26 @@ def deduplicate_boxes(events):
 
 
 def parse(raw, plan, rows, *, source_parts=False, owned_part_refs=None):
-    value = json.loads(raw) if isinstance(raw, str) else raw
-    if not isinstance(value, dict) or set(value) != {'boxes', 'non_event_source_refs'} or not isinstance(value['boxes'], list):
-        raise EncodingContractError('formal_box_root')
+    notes = []
+    value = decode_json_object(
+        raw,
+        root_error='formal_box_root',
+        required=('boxes',),
+        optional=('non_event_source_refs',),
+        notes=notes,
+    )
+    if not isinstance(value['boxes'], list):
+        raise EncodingContractError(
+            'formal_box_root',
+            repair_details=(f'root.boxes 必须是数组，实际类型：{type(value["boxes"]).__name__}',),
+        )
+    non_event_refs = optional_list(
+        value,
+        'non_event_source_refs',
+        error_code='formal_box_root',
+        path='root',
+        notes=notes,
+    )
     by_ref = {f's{i}': row for i, row in enumerate(rows, 1)}
     from .formal_box_parts import parts, locations, owns_record, VERSION as PARTS_VERSION
     locate = parts if source_parts else paragraphs
@@ -124,37 +145,63 @@ def parse(raw, plan, rows, *, source_parts=False, owned_part_refs=None):
     expected = tuple(row.as_batch_source_ref() for row in rows)
     if expected != plan.batch_sources:
         raise EncodingContractError('formal_box_source_manifest')
-    ignored = set(_refs(value['non_event_source_refs'], by_ref, empty=True))
-    events, behavior_errors = [], []
-    fields = set(schema()['properties']['boxes']['items']['properties'])
+    ignored = set(_refs(non_event_refs, by_ref, empty=True, detail='non_event_source_refs 存在无效或重复来源编号'))
+    events, behavior_errors, repair_details = [], [], []
     if source_parts and (owned_part_refs is None or len(owned_part_refs) != len(value['boxes'])):
         raise EncodingContractError('formal_box_owned_parts_required')
     for box_index, item in enumerate(value['boxes']):
-        if not isinstance(item, dict) or set(item) != fields:
-            raise EncodingContractError('formal_box_fields')
-        refs = _refs(item['source_refs'], by_ref)
-        evidence = item['behavior_evidence']
+        if not isinstance(item, dict):
+            raise EncodingContractError(
+                'formal_box_fields',
+                repair_details=(f'boxes[{box_index}] 必须是 JSON 对象，实际类型：{type(item).__name__}',),
+            )
+        missing_core = [k for k in ('topic', 'summary', 'source_refs', 'primary_subject_id') if k not in item]
+        if missing_core:
+            raise EncodingContractError(
+                'formal_box_fields',
+                repair_details=(f'boxes[{box_index}] 缺少必需字段：{", ".join(missing_core)}',),
+            )
+        refs = _refs(
+            item['source_refs'],
+            by_ref,
+            detail=f'boxes[{box_index}].source_refs 存在无效、空或重复来源编号',
+        )
+        raw_evidence = item.get('behavior_evidence', [])
         evidence_fields = {'subject_id', 'behavior', 'event_type', 'temporal_status',
                            'state_basis', 'evidence_ref'}
-        if not isinstance(evidence, list) or any(not isinstance(x, dict) or set(x) != evidence_fields for x in evidence):
-            raise EncodingContractError('formal_box_behavior')
-        selected_evidence = []
-        for entry in evidence:
-            evidence_ref = entry['evidence_ref']
-            if not isinstance(evidence_ref, str) or evidence_ref not in evidence_by_ref:
-                raise EncodingContractError('formal_box_evidence_ref')
-            parent, quote = evidence_by_ref[evidence_ref]
-            # Selecting a behavior paragraph also selects that message as a box source.
-            if parent not in refs:
-                refs = [*refs, parent]
-            selected_evidence.append({k: v for k, v in entry.items() if k != 'evidence_ref'} |
-                                     {'source_ref': parent, 'quote': quote})
+        selected_evidence, valid_evidence, dropped_unbound = [], [], []
+        if isinstance(raw_evidence, list):
+            for entry in raw_evidence:
+                if (not isinstance(entry, dict) or not evidence_fields <= set(entry)
+                        or any(not isinstance(entry[k], str) for k in evidence_fields)):
+                    dropped_unbound.append({'behavior': str(entry.get('behavior', '')) if isinstance(entry, dict) else '',
+                                            'evidence_ref': str(entry.get('evidence_ref', '')) if isinstance(entry, dict) else '',
+                                            'reason': 'behavior_evidence_fields'})
+                    continue
+                evidence_ref = entry['evidence_ref']
+                if evidence_ref not in evidence_by_ref:
+                    dropped_unbound.append({'behavior': entry['behavior'],
+                                            'evidence_ref': evidence_ref,
+                                            'reason': 'behavior_evidence_ref'})
+                    continue
+                parent, quote = evidence_by_ref[evidence_ref]
+                # Selecting a behavior paragraph also selects that message as a box source.
+                if parent not in refs:
+                    refs = [*refs, parent]
+                valid_evidence.append(entry)
+                selected_evidence.append({k: entry[k] for k in evidence_fields if k != 'evidence_ref'} |
+                                         {'source_ref': parent, 'quote': quote})
         selected = [row for ref, row in by_ref.items() if ref in refs]
-        subject = _canonical_person_id(_text(item['primary_subject_id']))
-        participants = item['participant_ids']
-        if not isinstance(participants, list):
-            raise EncodingContractError('formal_box_participants')
-        participants = tuple(dict.fromkeys(_canonical_person_id(_text(p)) for p in participants))
+        subject = _canonical_person_id(
+            _text(item['primary_subject_id'], detail=f'boxes[{box_index}].primary_subject_id 必须是非空字符串')
+        )
+        raw_participants = item.get('participant_ids')
+        if isinstance(raw_participants, list):
+            participants = tuple(dict.fromkeys(
+                _canonical_person_id(p.strip()) for p in raw_participants if isinstance(p, str) and p.strip()
+            ))
+        else:
+            participants = ()
         if subject not in participants:
             # The explicit focal subject is necessarily a participant. This
             # repairs a redundant list field; actor/source checks still apply.
@@ -163,25 +210,28 @@ def parse(raw, plan, rows, *, source_parts=False, owned_part_refs=None):
             ignored.update(refs)
             continue
         if subject.startswith('workshop_job:') and not any(row.resource_subject == subject for row in selected):
-            raise EncodingContractError('formal_box_receipt_subject')
+            raise EncodingContractError(
+                'formal_box_receipt_subject',
+                repair_details=(f'boxes[{box_index}].primary_subject_id 指向的工坊主体未出现在所选来源中',),
+            )
         eligible = {'human': _is_human_action_source, 'k': _is_k_action_source}.get(subject)
         actor_missing = bool(eligible) and not any(eligible(row) for row in selected)
-        category = item['category']
-        if category not in _EVENT_TYPES:
-            raise EncodingContractError('formal_box_category')
-        summary, topic = _text(item['summary']), _text(item['topic'])
-        keywords = item['keywords']
-        if not isinstance(keywords, list):
-            raise EncodingContractError('formal_box_keywords')
-        keywords = list(dict.fromkeys(_text(word) for word in keywords))
+        category = item.get('category', 'other')
+        if not isinstance(category, str) or category not in _EVENT_TYPES:
+            category = 'other'
+        summary = _text(item['summary'], detail=f'boxes[{box_index}].summary 必须是非空字符串')
+        topic = _text(item['topic'], detail=f'boxes[{box_index}].topic 必须是非空字符串')
+        raw_keywords = item.get('keywords', [])
+        keywords = (list(dict.fromkeys(word.strip() for word in raw_keywords if isinstance(word, str) and word.strip()))
+                    if isinstance(raw_keywords, list) else [])
         owned = owned_part_refs[box_index] if source_parts else []
-        raw_keywords = [evidence_by_ref[ref][1] for ref in owned] if source_parts else [row.content for row in selected]
-        text = '\n'.join([summary, *raw_keywords]).casefold()
+        raw_keyword_texts = [evidence_by_ref[ref][1] for ref in owned] if source_parts else [row.content for row in selected]
+        text = '\n'.join([summary, *raw_keyword_texts]).casefold()
         # Engineering hints do not invalidate an otherwise usable summary.
         # Keep only literal, source-backed terms; the raw return remains saved.
         keywords = [word for word in keywords if word.casefold() in text]
-        evidence, unbound = [], []
-        for supplied, selected_entry in zip(item['behavior_evidence'], selected_evidence):
+        evidence, unbound = [], list(dropped_unbound)
+        for supplied, selected_entry in zip(valid_evidence, selected_evidence):
             try:
                 records = behavior_evidence.parse([selected_entry], by_ref, refs, participants, _EVENT_TYPES, formal=True)
                 records = [dict(record, source_paragraph=int(supplied['evidence_ref'].rsplit(':p', 1)[1]))
@@ -191,14 +241,11 @@ def parse(raw, plan, rows, *, source_parts=False, owned_part_refs=None):
                                     **spans[supplied['evidence_ref']]) for record in records]
                 evidence.extend(record for record in records if record not in evidence)
             except ValueError as exc:
-                # A citation that cannot bind to its actor or to literal source
-                # text is dropped, never counted; a malformed item still fails.
-                if str(exc) in {'behavior_evidence_speaker', 'behavior_evidence_quote'}:
-                    unbound.append({'behavior': supplied['behavior'],
-                                    'evidence_ref': supplied['evidence_ref'],
-                                    'reason': str(exc)})
-                    continue
-                behavior_errors.append(f'{exc}:box{len(events)+1}:{supplied["evidence_ref"]}')
+                # Any malformed or unbound behavior sub-item is dropped and recorded
+                # instead of invalidating the entire day's formal boxes.
+                unbound.append({'behavior': supplied['behavior'],
+                                'evidence_ref': supplied['evidence_ref'],
+                                'reason': str(exc)})
         # Size is recorded, never enforced: retrieval is where an oversized
         # box actually hurts, so the decision waits for real hit data.
         size = {'messages': len(selected)}
@@ -238,8 +285,10 @@ def parse(raw, plan, rows, *, source_parts=False, owned_part_refs=None):
     if owned | {by_ref[ref].message_id for ref in ignored} != {row.message_id for row in rows}:
         missing = [ref for ref, row in by_ref.items() if row.message_id not in owned and ref not in ignored]
         behavior_errors.append('formal_box_source_coverage:' + ','.join(missing))
+        sample = ', '.join(missing[:10]) + ('...' if len(missing) > 10 else '')
+        repair_details.append(f'以下来源既未归入 boxes 也未写入 non_event_source_refs：{sample}')
     if behavior_errors:
-        raise EncodingContractError(';'.join(behavior_errors))
+        raise EncodingContractError(';'.join(behavior_errors), repair_details=repair_details)
     ordered = sorted(deduplicate_boxes(events), key=lambda event: min(next(i for i, row in enumerate(rows)
                                                      if row.message_id == ref.message_id) for ref in event.sources))
     return ParsedEncoding(events=tuple(replace(event, ordinal=i) for i, event in enumerate(ordered)),

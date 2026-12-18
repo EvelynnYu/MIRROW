@@ -31,6 +31,8 @@ def _text_measure(value: Any) -> tuple[int, str]:
     if isinstance(value, str):
         return len(value), value
     if isinstance(value, dict):
+        if value.get('type') == 'input_audio':
+            return len('[audio]'), '[audio]'
         if value.get("type") in {"image_url", "input_image", "image"}:
             return len("[image]"), "[image]"
         text = value.get("text") if isinstance(value.get("text"), str) else "[structured]"
@@ -49,6 +51,9 @@ def _text_measure(value: Any) -> tuple[int, str]:
                     marker = "[image]"
                     parts.append(marker)
                     chars += len(marker)
+                elif item.get('type') == 'input_audio':
+                    parts.append('[audio]')
+                    chars += len('[audio]')
             else:
                 text = str(item)
                 parts.append(text)
@@ -216,7 +221,7 @@ def _normalise_claim(claim: Any) -> Optional[dict]:
     # Keep only the bounded routing fields needed by a deferred commit.  Do
     # not copy session/message bodies into the audit/committer record.
     for key in (
-        "recipient", "read_source", "read_source_id",
+        "recipient", "session_id", "read_source", "read_source_id",
         "announce_source", "announce_source_id",
     ):
         value = claim.get(key)
@@ -513,6 +518,12 @@ def update_prompt_usage(
                 provider_ordered, request_options
             )
         _write_record(record)
+        usage_snapshot = dict(record["provider_usage"])
+    try:
+        from context_inspection import attach_provider_usage
+        attach_provider_usage(call_id, usage_snapshot, request_id=provider_request_id)
+    except Exception:
+        pass
     return True
 
 
@@ -657,6 +668,90 @@ def get_prompt_ledger_record(call_id: str) -> Optional[dict]:
     with _LOCK:
         value = _RECORDS.get(call_id)
         return json.loads(json.dumps(value, ensure_ascii=False)) if value else None
+
+
+def read_recipe_usage_history(
+    *,
+    recipe: str = "",
+    limit: int = 30,
+    max_lines: int = 4000,
+    log_path: Optional[str] = None,
+) -> List[dict]:
+    """Read deduplicated, body-free per-call token usage records for monitoring."""
+    from collections import deque
+
+    capped = max(1, min(int(limit), 100))
+    target_recipe = str(recipe or "").strip()
+    path = log_path or _LOG_PATH
+    by_call_id: Dict[str, dict] = {}
+
+    if path and os.path.exists(path):
+        try:
+            with open(path, "r", encoding="utf-8", errors="replace") as handle:
+                lines = deque(handle, maxlen=max(1, int(max_lines)))
+            for raw in lines:
+                raw_text = raw.strip()
+                if not raw_text:
+                    continue
+                try:
+                    item = json.loads(raw_text)
+                except Exception:
+                    continue
+                if isinstance(item, dict) and item.get("call_id"):
+                    by_call_id[str(item["call_id"])] = item
+        except Exception:
+            pass
+
+    if log_path is None:
+        with _LOCK:
+            for cid, mem_item in _RECORDS.items():
+                existing = by_call_id.get(cid)
+                mem_has_usage = bool((mem_item.get("provider_usage") or {}).get("available"))
+                old_has_usage = bool((existing or {}).get("provider_usage", {}).get("available"))
+                if existing is None or mem_has_usage or not old_has_usage:
+                    by_call_id[cid] = json.loads(json.dumps(mem_item, ensure_ascii=False))
+
+    try:
+        from context_inspection import list_inspections
+        live_snapshot_ids = {item["call_id"] for item in list_inspections() if item.get("call_id")}
+    except Exception:
+        live_snapshot_ids = set()
+
+    filtered = []
+    for item in by_call_id.values():
+        if target_recipe and str(item.get("recipe") or "") != target_recipe:
+            continue
+        filtered.append(item)
+
+    filtered.sort(key=lambda row: str(row.get("timestamp") or ""), reverse=True)
+
+    results: List[dict] = []
+    for item in filtered[:capped]:
+        layer_totals = item.get("layer_totals") if isinstance(item.get("layer_totals"), dict) else {}
+        if layer_totals:
+            builder_chars = sum(int((bucket or {}).get("chars") or 0) for bucket in layer_totals.values() if isinstance(bucket, dict))
+            builder_est_tokens = sum(int((bucket or {}).get("tokens") or 0) for bucket in layer_totals.values() if isinstance(bucket, dict))
+        else:
+            ordered = item.get("ordered_messages") if isinstance(item.get("ordered_messages"), list) else []
+            builder_chars = sum(int(m.get("chars") or 0) for m in ordered if isinstance(m, dict))
+            builder_est_tokens = sum(int(m.get("tokens") or 0) for m in ordered if isinstance(m, dict))
+        call_id = str(item.get("call_id") or "")
+        results.append({
+            "call_id": call_id,
+            "timestamp": str(item.get("timestamp") or ""),
+            "recipe": str(item.get("recipe") or ""),
+            "scenario": str(item.get("scenario") or ""),
+            "status": str(item.get("status") or ""),
+            "model": str(item.get("model") or ""),
+            "provider": str(item.get("provider") or ""),
+            "messages_count": int(item.get("messages_count") or 0),
+            "builder_chars": builder_chars,
+            "builder_est_tokens": builder_est_tokens,
+            "layer_totals": layer_totals,
+            "provider_usage": dict(item.get("provider_usage") or {}),
+            "has_snapshot": call_id in live_snapshot_ids,
+        })
+    return results
 
 
 def clear_prompt_ledger() -> None:

@@ -1,8 +1,9 @@
 """send_voice 工具 — AI 发送语音消息（非阻塞异步版）
 
 调用流程:
-  AI/Flash/Pre-tool 决定发语音 → send_voice 立即返回（voice_pending=true）
-  → 后台 TTS+RVC 异步生成 → 完成后找到原消息 toolCall 注入 voice_path
+  K/Flash/Pre-tool 决定发语音 → send_voice 立即返回（voice_pending=true）
+  → 后台语音合成（引擎见 voice_manager/tts_pipeline，MIRROW_TTS_PROVIDER）异步生成
+    → 完成后找到原消息 toolCall 注入 voice_path
   → 推 chat_reload → 前端刷新 → 语音气泡出现
   → Pro 文字回复不被阻塞
 
@@ -36,18 +37,21 @@ class SendVoiceTool(BaseTool):
     single_use = True  # 每轮对话只发一条语音，防止 text 参数变化绕过签名去重
     description = (
         "以语音形式发送消息给用户。当你想要用声音表达、安慰用户、"
-        "或者说一些用文字表达不够温柔的话时使用。生成一段自然的中文语音。"
+        "或者说一些用文字表达不够温柔的话时使用。语音目前仅支持英文，请用英文写要说的话。"
     )
     flash_description = "发语音——用声音跟人类伙伴说话"
-    pro_guide = ("想用声音表达或人类伙伴要求语音时，调用并附自然中文口语，系统异步生成语音消息。"
-                 "语音通过真实工具附件呈现，自然回复不输出 [voice:...] 等伪协议标记。")
+    pro_guide = (
+        '用你的声音给人类伙伴发语音。语音目前仅支持英文，写完整、自然的口语英文，一到两句。'
+        '需要喘息、叹气、轻笑或耳语时，可以在句子里放英文声音标签，'
+        '例如 [breath]、[sighs]、[laughs]、[whispers]，它们不会被念出来，只改变语气。'
+    )
 
     parameters_schema = {
         "type": "object",
         "properties": {
             "text": {
                 "type": "string",
-                "description": "要说的话。保持自然口语化，15-50字为宜。"
+                "description": "要说的话。自然英文口语，一到两句，别太长。"
             },
         },
         "required": ["text"]
@@ -137,11 +141,11 @@ class SendVoiceTool(BaseTool):
     async def _generate_voice_async(self, voice_id: str, text: str, session_id: str = ""):
         """后台任务：TTS+RVC → 保存 → 找原消息 toolCall 注入 voice_path → 推 reload。"""
         try:
-            from voice_manager.tts_pipeline import text_to_voice
+            from voice_manager.tts_pipeline import text_to_k_voice
 
             logger.info(f"[voice:{voice_id}] 后台生成开始: session={session_id[:12]} text={text[:50]}...")
 
-            audio_bytes, _ext = await text_to_voice(text)  # RVC 成功→wav，回退→mp3
+            audio_bytes, _ext = await text_to_k_voice(text)  # 格式由引擎决定：RVC→wav/mp3，ElevenLabs→mp3/wav
 
             if voice_id in self._cancelled_voice_ids:
                 return
@@ -164,7 +168,7 @@ class SendVoiceTool(BaseTool):
 
         except Exception as e:
             logger.error(f"[voice:{voice_id}] 后台生成失败: {e}")
-            await self._mark_voice_failed(voice_id, session_id)
+            await self._mark_voice_failed(voice_id, session_id, str(e))
         finally:
             if voice_id in self._cancelled_voice_ids:
                 for ext in ("wav", "mp3", "m4a"):
@@ -175,10 +179,12 @@ class SendVoiceTool(BaseTool):
                     except OSError:
                         logger.warning("cancelled voice cleanup pending: %s", voice_id)
 
-    async def _mark_voice_failed(self, voice_id: str, session_id: str):
+    async def _mark_voice_failed(self, voice_id: str, session_id: str, reason: str = ""):
         """A failed async attachment must replace the visible pending state."""
         if not session_id:
             return
+        reason = (reason or "").strip()[:120]
+        error_text = f"语音生成未完成：{reason}" if reason else "语音生成未完成，请稍后再试。"
         from session_manager import get_global_session_manager
         from event_chronicle import get_global_chronicle
         from tool_call_utils import strip_voice_base64
@@ -193,7 +199,7 @@ class SendVoiceTool(BaseTool):
                     for tc in serial:
                         ed = tc.get("extra_data")
                         if isinstance(ed, dict) and ed.get("voice_id") == voice_id:
-                            ed.pop("voice_pending", None); ed["attachment_status"] = "failed"; ed["attachment_error"] = "语音生成未完成，请稍后再试。"
+                            ed.pop("voice_pending", None); ed["attachment_status"] = "failed"; ed["attachment_error"] = error_text
                             tc["extra_data"] = ed
                             mid = m.get("id") if isinstance(m, dict) else getattr(m, "id", "")
                             if not get_global_chronicle().update_attachment_if_pending(

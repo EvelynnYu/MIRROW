@@ -71,7 +71,9 @@ class NodeReviewDecision:
     collect_music: bool = False
     music_library_action: Optional[dict[str, Any]] = None
     keep_post: bool = False
+    share_to_user: bool = False
     keep_post_reason: str = ""
+    comment_text: str = ""
     emotion_effect: EmotionEffect = field(default_factory=EmotionEffect)
     continue_activity: bool = True
     abort_reason: str = ""
@@ -96,6 +98,7 @@ class SettlementDecision:
     share: bool = False
     continue_next: bool = False
     next_inclination_note: str = ""
+    bookshelf_note: str = ""
     emotion_effect: EmotionEffect = field(default_factory=EmotionEffect)
     next_run_delay_seconds: Optional[float] = None
     timing_reason: str = ""
@@ -172,6 +175,30 @@ def _normalize_music_library_action(raw: Any) -> Optional[dict[str, str]]:
     return result
 
 
+def _trim_nested(value: Any, str_limit: int = 1200, depth: int = 0) -> Any:
+    if depth > 6:
+        return None
+    if isinstance(value, str):
+        return value if len(value) <= str_limit else value[:str_limit] + "…"
+    if isinstance(value, dict):
+        return {k: _trim_nested(v, str_limit, depth + 1) for k, v in value.items()}
+    if isinstance(value, list):
+        return [_trim_nested(item, str_limit, depth + 1) for item in value[:40]]
+    return value
+
+
+def _bounded_payload_text(value: Any, limit: int = 4500) -> str:
+    redacted = redact_sensitive(value)
+    if isinstance(redacted, str):
+        return redacted[:limit]
+    encoded = json.dumps(redacted, ensure_ascii=False, default=str)
+    if len(encoded) <= limit:
+        return encoded
+    trimmed = _trim_nested(redacted)
+    encoded = json.dumps(trimmed, ensure_ascii=False, default=str)
+    return encoded if len(encoded) <= limit else encoded[:limit]
+
+
 def _safe_excerpt(value: Any, limit: int) -> str:
     redacted = redact_sensitive(value)
     if isinstance(redacted, str):
@@ -206,9 +233,9 @@ def _completed_progress(nodes: list[dict[str, Any]]) -> str:
             f"；歌单行动回执：{_safe_excerpt(library_receipt, 500)}"
             if isinstance(library_receipt, dict) else "；歌单行动回执：无，本节点未确认歌单变更" if music_node else ""
         )
-        xhs_receipt = (node.get("side_effect_refs") or {}).get("xhs_post_action")
-        if isinstance(xhs_receipt, dict):
-            receipt_text += f"；MIRROW 本地留帖回执：{_safe_excerpt(xhs_receipt, 300)}"
+        from xhs_actions.node_actions import action_facts
+        for fact in action_facts(node):
+            receipt_text += "；" + fact
         comment_receipt = (node.get('side_effect_refs') or {}).get('xhs_comment_result')
         if isinstance(comment_receipt, dict):
             from xhs_interactions.context import brief
@@ -349,9 +376,9 @@ def _runtime_block(
             parts.append('[本次翻阅的选材与读取回执；可用索引不代表已经阅读]\n'
                          + json.dumps(selections, ensure_ascii=False))
     if event_type == EventType.BROWSE_XIAOHONGSHU and run:
-        from .xhs_request import latest_cursor, progress_for_ai
+        from .xhs_request import latest_cursor, progress_for_k
         record = (run.get('context_snapshot') or {}).get('phone_tasks', {}).get(activity.get('activity_id'), {})
-        progress = progress_for_ai(activity.get('activity_id'), record.get('spec'),
+        progress = progress_for_k(activity.get('activity_id'), record.get('spec'),
                                   latest_cursor(nodes, record.get('initial_cursor')))
         if progress:
             if any((node.get('source_payload') or {}).get('status') == 'profile_end_observed' for node in nodes):
@@ -386,8 +413,8 @@ def _runtime_block(
             f"当前节点序号={current_node.get('round_index')}（本次复核中的真实节点）\n"
         )
         if event_type == EventType.BROWSE_XIAOHONGSHU and payload.get('material_version') == 1:
-            from .xhs_request import material_for_ai
-            current_source += json.dumps(material_for_ai(payload), ensure_ascii=False)
+            from .xhs_request import material_for_k
+            current_source += json.dumps(material_for_k(payload), ensure_ascii=False)
             parts.append(current_source)
             return "\n".join(parts)
         if event_type in {EventType.PUBLISH_XIAOHONGSHU, EventType.XHS_DIRECT_MESSAGES, EventType.CHECK_XIAOHONGSHU_INTERACTIONS}:
@@ -403,6 +430,9 @@ def _runtime_block(
             from .memory_fetch_result import description
             parts.append(current_source + description(payload))
             return '\n'.join(parts)
+        if event_type == EventType.MEMORY_FETCH and payload.get('mode') == 'diary' and payload.get('outcome') == 'found':
+            parts.append(current_source + '[按日期翻开的日记原文]\n' + str(redact_sensitive(payload['content'])))
+            return '\n'.join(parts)
         if isinstance(payload, dict) and payload.get("content_summary"):
             current_source += f"本次来源内容摘要={_safe_excerpt(payload['content_summary'], 2000)}\n"
         from .node_account import account_material
@@ -415,9 +445,12 @@ def _runtime_block(
         if event_type == EventType.PLAY_GAME:
             from .game_results import review_material
             payload = review_material(payload)
-        material = (json.dumps(redact_sensitive(payload), ensure_ascii=False, default=str)
-                    if event_type in {EventType.LISTEN_MUSIC, EventType.BROWSE_NEWS, EventType.PLAY_GAME}
-                    else _safe_excerpt(payload, 2500))
+        if event_type in {EventType.LISTEN_MUSIC, EventType.BROWSE_NEWS}:
+            material = json.dumps(redact_sensitive(payload), ensure_ascii=False, default=str)
+        elif event_type == EventType.PLAY_GAME:
+            material = _bounded_payload_text(payload, 4500)
+        else:
+            material = _safe_excerpt(payload, 2500)
         source_summary = current_node.get('source_summary') or ''
         if account and source_summary.strip() == account['text']:
             source_summary = ''
@@ -746,7 +779,9 @@ class NodeReviewAdapter(_DecisionAdapterBase):
             collect_music=raw.get("collect_music") is True,
             music_library_action=_normalize_music_library_action(raw.get("music_library_action")),
             keep_post=raw.get("keep_post") is True,
+            share_to_user=_as_bool(raw.get("share_to_user")),
             keep_post_reason=str(raw.get("keep_post_reason") or "").strip()[:300],
+            comment_text=str(raw.get("comment_text") or "").strip()[:1000],
             emotion_effect=_normalize_effect(raw.get("emotion_effect")),
             continue_activity=continue_activity,
             abort_reason=abort_reason,
@@ -799,6 +834,12 @@ class SettlementAdapter(_DecisionAdapterBase):
             raise ValueError("run not found")
         nodes = self.store.list_nodes(activity_id)
         fallback = self._fallback(activity, nodes, reason)
+        if activity['activity_type'] == EventType.SLEEP.value and reason == SettlementReason.USER_INTERRUPT and not nodes:
+            self.store.record_decision(
+                run_id=run['run_id'], activity_id=activity_id, phase=DecisionPhase.SETTLEMENT,
+                model='', recipe='WANDER_ACTIVITY', status='fallback_interrupt', parsed_output={'raw': {}, 'normalized': asdict(fallback)},
+            )
+            return fallback
         from .settlement_outcome import constrain_unexecuted
         constrain_unexecuted(fallback, activity, nodes, reason)
         runtime_block = _runtime_block(
@@ -991,6 +1032,7 @@ class SettlementAdapter(_DecisionAdapterBase):
             share=_as_bool(raw.get("share")),
             continue_next=_as_bool(raw.get("continue_next")),
             next_inclination_note=str(raw.get("next_inclination_note") or "").strip(),
+            bookshelf_note=str(raw.get("bookshelf_note") or "").strip(),
             emotion_effect=_normalize_effect(raw.get("emotion_effect")),
             next_run_delay_seconds=delay,
             timing_reason=str(raw.get("timing_reason") or "").strip()[:300],

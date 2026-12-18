@@ -36,6 +36,9 @@ def infer_behavior_state(
     phone_posture: Optional[str] = None,
     phone_motion: Optional[str] = None,
     phone_light: Optional[str] = None,
+    input_origin_blocked: bool = False,
+    input_origin_block_reason: Optional[str] = None,
+    system_input_idle_seconds: Optional[float] = None,
 ) -> str:
     """根据多源输入推断当前行为状态，返回自然语言。
 
@@ -135,15 +138,30 @@ def infer_behavior_state(
         return "人类伙伴在用电脑"
 
     # ── 窗口身份/画面变化是设备事实，不是人类伙伴正在使用的证据 ──
-    if not pc_active and (pc_on or input_idle_seconds is None and pc_name):
+    if not pc_active and (pc_on or (input_idle_seconds is None and (pc_name or input_origin_blocked))):
         window = f"电脑前台窗口为{pc_name}" if pc_name else "电脑画面"
         change = "画面有变化" if pc_on else (
             "本次采样画面未变化" if screen_active is False else "画面变化未知"
         )
+        if input_origin_blocked:
+            reason = input_origin_block_reason or "前台权限隔离或反作弊限制"
+            if system_input_idle_seconds is not None and system_input_idle_seconds < 120:
+                inputs = (
+                    f"受{reason}无法经Raw Input读取键鼠来源"
+                    "（系统层面近期有键鼠输入，但不区分本机/远控）"
+                )
+            elif system_input_idle_seconds is not None:
+                inputs = (
+                    f"受{reason}无法经Raw Input读取键鼠来源"
+                    f"（系统层面已空闲{int(system_input_idle_seconds // 60)}分钟）"
+                )
+            else:
+                inputs = f"受{reason}无法读取键鼠活跃情况"
+            return f"{window}；{change}；{inputs}"
         inputs = "本地键鼠输入未知" if input_idle_seconds is None else (
             f"本地键鼠已空闲{int(input_idle_seconds // 60)}分钟"
         )
-        return f"{window}；{change}；{inputs}"
+        return f"{window}；{change}；{inputs}；这些是设备观测，人类伙伴是否在电脑前未确认"
 
     # ── 手机亮屏但无前台 App ──
     if mobile_screen_on and not phone_active:

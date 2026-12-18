@@ -111,17 +111,16 @@ class SelfReflectionDecision:
     closeout: Optional[SettlementDecision] = None
 
 
-_OUTPUT_INSTRUCTION = """仅输出 JSON 对象：
+_OUTPUT_INSTRUCTION = """翻了翻，会做的事里有什么让我在意？许愿板上有想添的，或想回人类伙伴的话吗？overall_reflection 写自己愿意记住的那一句。能力和动作填各自字段。
+仅输出 JSON 对象：
 {
   "overall_reflection":"这次自省的总体感受",
   "capabilities":[{"statement":"我能……","evidence":["可验证事实"],"confidence":0.0}],
   "wish_action":{"type":"none|create|reaffirm|retain_impossible|delete_impossible","wish_id":null,"title":"新愿望标题","reason":"这次具体依据或理由","basis":"支持这次动作的新增事实"},
   "comment_reply":{"wish_id":null,"reply_to_comment_id":null,"content":"对人类伙伴评论的回复"}
 }
-能力必须来自可验证能力目录；每次最多一个 wish_action 和一个 comment_reply。
-先阅读许愿板快照：create 只用于现有愿望、已实现历史和删除记录均未覆盖的新具体愿望；reaffirm 必须使用快照里的稳定 wish_id，且只有新的具体依据才增加次数；不要输出 fulfilled。
-人类伙伴标记天方夜谭的愿望只能用 retain_impossible 或 delete_impossible，并使用稳定 wish_id。没有动作时使用 none。没有想回复的评论时将 comment_reply 设为 null；一旦回复，reply_to_comment_id 必须引用快照中同一愿望的真实人类伙伴留言。历史留言不会因已有 AI 留言而失效，请结合留言时间和已有直接回复时间自由判断是否需要补充。
-本次负责能力自查与许愿；自我书由每日交流聚合维护。"""
+capabilities 引目录中可核实的能力。愿望和回复各至多一项。先看板上的现有、已实现和已删愿望；都没覆盖的新愿望才 create。reaffirm 须有新依据并用原 wish_id；人类伙伴标为天方夜谭的只可 retain_impossible 或 delete_impossible，用原 ID。没动作填 none，fulfilled 由其他流程处理。
+回复用同一愿望下人类伙伴的真实留言 ID。新旧留言都可按留言和已有回复的时间决定要不要补话，没想回的填 null。自我书由日结整理。"""
 _OUTPUT_INSTRUCTION += ('\n本次自省在这一步收尾，同一 JSON 填写 closeout；summary 留空沿用 overall_reflection，'
                         '分享决定使用 closeout.share。\n' + CLOSEOUT_FIELDS + '\n' + WANDER_FEELING_INSTRUCTION)
 

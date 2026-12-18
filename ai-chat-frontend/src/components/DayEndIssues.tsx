@@ -55,7 +55,7 @@ export function DayEndIssuesPanel({ issues, error, busy, onClose, onRefresh, onR
   </div>;
 }
 
-export default function DayEndIssues({ expanded = false }: { expanded?: boolean }) {
+export default function DayEndIssues({ expanded = false, inline = false }: { expanded?: boolean; inline?: boolean }) {
   const [issues, setIssues] = useState<DayEndIssue[]>([]);
   const [open, setOpen] = useState(false);
   const [error, setError] = useState('');
@@ -92,7 +92,7 @@ export default function DayEndIssues({ expanded = false }: { expanded?: boolean 
     finally { setBusy(''); }
   };
   return <>
-    {issues.length > 0 && <button className={'day-end-issues-trigger' + (expanded ? ' expanded' : '')}
+    {issues.length > 0 && <button className={'day-end-issues-trigger' + (inline ? ' inline' : expanded ? ' expanded' : '')}
       aria-label={`日总结问题，${issues.filter(i => !i.resolved).length} 项待处理`}
       title="日总结问题" onClick={() => { setOpen(true); void read(); }}>❓</button>}
     {open && createPortal(<DayEndIssuesPanel issues={issues} error={error} busy={busy}

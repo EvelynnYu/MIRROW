@@ -1,19 +1,32 @@
-.essay-library { color: inherit; background: color-mix(in srgb, currentColor 4%, transparent); padding: clamp(18px, 4vw, 36px); border: 1px solid color-mix(in srgb, currentColor 20%, transparent); border-radius: 6px 18px 18px 6px; box-shadow: inset 5px 0 0 color-mix(in srgb, currentColor 8%, transparent), 0 5px 18px #0001; min-width: 0; }
+.essay-library { color: inherit; background: rgba(110, 130, 160, 0.05); padding: clamp(18px, 4vw, 36px); border: 1px solid rgba(110, 130, 160, 0.22); border-radius: 12px 20px 20px 12px; box-shadow: inset 4px 0 0 rgba(18, 169, 196, 0.22), 0 8px 24px -14px rgba(45, 75, 125, 0.24); min-width: 0; }
 .essay-library header,.essay-library nav { display: flex; align-items: center; justify-content: space-between; gap: 12px; }
-.essay-library button { color: inherit; background: transparent; border: 1px solid color-mix(in srgb, currentColor 18%, transparent); border-radius: 6px; padding: 7px 12px; cursor: pointer; }
+.essay-library button { color: inherit; background: transparent; border: 1px solid rgba(110, 130, 160, 0.22); border-radius: 9px; padding: 7px 12px; cursor: pointer; }
 .essay-library button:disabled { opacity: .4; cursor: default; }
-.essay-library h2 { font-family: Georgia, 'Songti SC', serif; font-size: 24px; margin: 28px 0 12px; overflow-wrap: anywhere; }
-.essay-library small,.essay-library time,.essay-page footer { opacity: .65; font-size: 12px; }
-.essay-library input { box-sizing: border-box; width: 100%; padding: 10px; border: 1px solid color-mix(in srgb, currentColor 20%, transparent); background: transparent; color: inherit; border-radius: 6px; margin: 12px 0; }
+.essay-library h2 { font-family: var(--ms-serif, Georgia, 'Songti SC', serif); font-size: 24px; margin: 28px 0 12px; overflow-wrap: anywhere; }
+.essay-library small,.essay-library time,.essay-page footer { opacity: .72; font-size: 12px; }
+.essay-library input { box-sizing: border-box; width: 100%; padding: 10px 12px; border: 1px solid rgba(110, 130, 160, 0.24); background: rgba(255, 255, 255, 0.72); color: inherit; border-radius: 10px; margin: 12px 0; }
 .essay-contents { padding: 0; list-style: none; }
-.essay-contents li button { display: grid; width: 100%; grid-template-columns: 88px 1fr; gap: 6px 14px; text-align: left; border: 0; border-bottom: 1px solid color-mix(in srgb, currentColor 12%, transparent); border-radius: 0; padding: 16px 0; }
+.essay-contents li button { display: grid; width: 100%; grid-template-columns: 88px 1fr; gap: 6px 14px; text-align: left; border: 0; border-bottom: 1px solid rgba(110, 130, 160, 0.14); border-radius: 0; padding: 16px 0; }
 .essay-contents strong { font-size: 15px; overflow-wrap: anywhere; }
 .essay-contents li span { grid-column: 2; font-size: 12px; opacity: .55; }
 .essay-page { max-width: 680px; margin: 30px auto 0; overflow-wrap: anywhere; }
-.essay-tabs { display: flex; gap: 4px; overflow-x: auto; border-bottom: 1px solid currentColor; padding: 0 2px; margin: 16px 0 22px; }
+.essay-tabs { display: flex; gap: 4px; overflow-x: auto; border-bottom: 1px solid rgba(110, 130, 160, 0.22); padding: 0 2px; margin: 16px 0 22px; }
 .essay-tabs button { flex: none; display: grid; gap: 3px; justify-items: start; min-height: 44px; border: 0; border-radius: 0; border-bottom: 3px solid transparent; padding: 8px 12px; }
 .essay-tabs strong { max-width: 14em; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
-.essay-tabs button[aria-selected="true"] { border-bottom-color: currentColor; background: color-mix(in srgb, currentColor 8%, transparent); }
+.essay-tabs button[aria-selected="true"] { border-bottom-color: var(--ms-cyan, currentColor); background: rgba(18, 169, 196, 0.08); }
 .essay-tabs button:focus-visible { outline-offset: -3px; }
 .essay-page .chat-markdown { font-size: 16px; line-height: 2; }
-.essay-page footer { margin-top: 40px; padding-top: 16px; border-top: 1px solid color-mix(in srgb, currentColor 15%, transparent); }
+.essay-page footer { margin-top: 40px; padding-top: 16px; border-top: 1px solid rgba(110, 130, 160, 0.16); }
+
+.app:not(.night-mode) .essay-library {
+  background: var(--ms-glass, linear-gradient(160deg, rgba(255, 255, 255, 0.92), rgba(255, 255, 255, 0.66)));
+  border-color: rgba(255, 255, 255, 0.92);
+  box-shadow: inset 3px 0 0 rgba(18, 169, 196, 0.42), var(--ms-bevel, inset 0 1px 0 rgba(255, 255, 255, 0.95)), var(--ms-shadow-sm, 0 6px 18px -10px rgba(60, 90, 140, 0.32));
+}
+.app:not(.night-mode) .essay-library input {
+  background: rgba(255, 255, 255, 0.92);
+  border-color: var(--ms-hair-2, rgba(70, 110, 160, 0.22));
+}
+.app.night-mode .essay-library input {
+  background: transparent;
+}

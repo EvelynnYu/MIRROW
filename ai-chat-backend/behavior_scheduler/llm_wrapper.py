@@ -146,60 +146,34 @@ class LLMWrapper(ABC):
 
         AI 的使用说明只读注册工具 pro_guide，内部参数合同不在这里展开。
         """
+        from tool_action_protocol import ACTION_FORMAT
         tools_block = build_stable_tool_guidance(self.tools)
+        expression_boundary = ""
 
         # 注意：当前时间不放在系统提示词中（避免破坏 DeepSeek prompt caching），
         # 而是附加在 execute() 的 user_input 末尾。
 
         return f"""## 可用工具
 
-下面是你实际拥有的工具。按想完成的事选择工具；需要外部行动或新证据时调用，不能把想象当作已经执行的结果。
+这些是你感知、记忆、表达和行动的能力。你可以根据自己的关注和需要主动调用。
 
 {tools_block}
 
-## 工具调用规则
+{expression_boundary}
 
-1. 需要实时数据时使用目录中的相应工具；天气等已由感知上下文提供的事实以其来源和时效为准，不凭记忆编造
-2. 文件操作仅在可用工具目录明确提供相应能力时执行；否则说明当前没有该能力
-3. 理解人类伙伴的实际意图：请求执行外部操作时调用对应工具；聊起、引用或讨论这些动作本身不触发执行
-4. 先确认已有材料是否足够；仍有需要确认的问题时选择能回答该问题的工具，能力不足或目的不清时据实说明
-5. 工具记录或哨兵材料只说明一次执行或观察，不自动保证内容正确、完整或仍然有效；直接测量、人类伙伴陈述、模型分析和历史摘要必须保留来源区别
-6. 已有材料与本轮相关、未过期且足够时直接使用，不重复调用；失败、冲突或证据不足时据实说明，再判断是否需要补救
-7. 需要工具时，在回复末尾另起一个动作块，以 `@工具名` 开始，以 `@` 结束。两个 @ 之间写完整自然语言动作；可以单行，也可以在块内分行列出内容。无补充动作可写 `@工具名@`
-8. 多个工具或连续操作各写一个闭合动作块，顺序就是执行顺序。
-9. 工具名必须是上述列表中存在的工具；动作内容直接说清目的、对象、时间和必要细节，不写 JSON、参数名或 key=value
-10. 你可以根据自己的关注主动观察、查阅、创作、表达和安排后续行动；感官包括：eyes 看本人和环境，check_phone 看手机屏幕和状态，take_screenshot 看电脑屏幕，band 看健康；schedule_self_task 可安排未来查岗。根据想确认的问题及新鲜证据自行选择，不需要等人类伙伴开口要求。
+## 工具调用格式
+
+{ACTION_FORMAT}
+
+## 执行边界
+
+动作块表示本轮决定执行的动作，使用本次目录中的工具；讨论或引用动作本身不触发执行。执行状态以实际回执为准，材料保留各自的来源与时间。
 
 """
 
     def extract_natural_language(self, content: str) -> str:
-        """从LLM输出中提取自然语言部分"""
-        content = _strip_affect_sidecar_text(content)
-        # 格式: NATURAL_LANGUAGE:\n[内容]\n\nTOOL_CALL:...
-        # 也兼容 "NATURAL LANGUAGE:" (空格) 的变体
-        import re
-        marker_pattern = r'NATURAL[_\s]LANGUAGE\s*:\s*\n?'
-        match = re.search(marker_pattern, content)
-        if match:
-            try:
-                # 提取 marker 之后的内容
-                nl_start = match.end()
-                remaining = content[nl_start:].strip()
-
-                # 查找 TOOL_CALL 标记（支持有/无冒号），如果存在则截取之前的内容
-                tool_marker = re.search(r'\n\s*TOOL_CALL\s*[:：\n]', remaining)
-                if tool_marker:
-                    natural_language = remaining[:tool_marker.start()].strip()
-                else:
-                    natural_language = remaining.strip()
-
-                from tool_action_protocol import strip_tool_protocol_text
-                return strip_tool_protocol_text(natural_language, tuple(self.tools))
-            except Exception:
-                pass
-
-        # 兼容旧格式：如果没有 NATURAL_LANGUAGE: 标记，使用 extract_reasoning 逻辑
-        return self.extract_reasoning(content)
+        from visible_reply import clean_visible_reply
+        return clean_visible_reply(content, known_tool_names=tuple(self.tools))
 
     def extract_tool_actions(self, content: str) -> List[Dict[str, Any]]:
         """Parse AI's closed natural-language action lines.
@@ -390,26 +364,7 @@ class LLMWrapper(ABC):
         return None
 
     def extract_reasoning(self, content: str) -> str:
-        """提取推理部分（工具调用之前的自然语言）"""
-        content = _strip_affect_sidecar_text(content)
-        # 先尝试提取 NATURAL_LANGUAGE: 之后的内容
-        nl_pattern = r'NATURAL[_\s]LANGUAGE\s*:\s*\n?'
-        nl_match = re.search(nl_pattern, content)
-        if nl_match:
-            content = content[nl_match.end():].strip()
-
-        for marker in ["TOOL_CALL:", "TOOL_CALL\n", "TOOL_CALL "]:
-            if marker in content:
-                idx = content.find(marker)
-                return content[:idx].strip()
-
-        pattern = r'\[TOOL_CALL\]'
-        match = re.search(pattern, content)
-        if match:
-            return content[:match.start()].strip()
-
-        from tool_action_protocol import strip_tool_protocol_text
-        return strip_tool_protocol_text(content, tuple(self.tools))
+        return self.extract_natural_language(content)
 
     @abstractmethod
     async def execute(
@@ -441,7 +396,9 @@ class OpenAICompatibleWrapper(LLMWrapper):
 
         self.api_key = api_key or os.getenv("OPENAI_API_KEY") or os.getenv("DEEPSEEK_API_KEY") or os.getenv("GLM_API_KEY") or "none"
         self.base_url = base_url or os.getenv("OPENAI_BASE_URL") or os.getenv("DEEPSEEK_BASE_URL") or os.getenv("GLM_BASE_URL")
-        self.model = model or os.getenv("OPENAI_MODEL") or os.getenv("DEEPSEEK_MODEL") or os.getenv("GLM_MODEL") or "deepseek-v4-pro"
+        if not model:
+            raise ValueError("请指定适配器使用的模型")
+        self.model = model
 
         self.temperature = kwargs.get("temperature", 0.7)
         self.max_tokens = kwargs.get("max_tokens", 4096)
@@ -453,6 +410,7 @@ class OpenAICompatibleWrapper(LLMWrapper):
         # DeepSeek V4 thinking模式配置
         self.thinking_enabled = kwargs.get("thinking_enabled", os.getenv("DEEPSEEK_THINKING_ENABLED", "true").lower() == "true")
         self.reasoning_effort = kwargs.get("reasoning_effort", os.getenv("DEEPSEEK_REASONING_EFFORT", "medium"))
+        self.auth_mode = kwargs.get("auth_mode", "")
 
         self._client = None
 
@@ -462,17 +420,24 @@ class OpenAICompatibleWrapper(LLMWrapper):
             try:
                 from openai import AsyncOpenAI
                 import httpx
+                from api_sources.official_openai import configured_proxy
+                http_kwargs = dict(
+                    timeout=httpx.Timeout(90.0, connect=10.0),
+                    limits=httpx.Limits(max_connections=20, max_keepalive_connections=5),
+                    proxy=configured_proxy(self.base_url),
+                    trust_env=False,
+                )
+                api_key = self.api_key
+                if self.auth_mode == "google-vertex":
+                    from api_sources.google_official import VertexBearerAuth
+                    http_kwargs["auth"] = VertexBearerAuth()
+                    api_key = "vertex-oauth"
                 self._client = AsyncOpenAI(
-                    api_key=self.api_key,
+                    api_key=api_key,
                     base_url=self.base_url,
                     timeout=httpx.Timeout(90.0, connect=10.0),
                     max_retries=1,
-                    http_client=httpx.AsyncClient(
-                        timeout=httpx.Timeout(90.0, connect=10.0),
-                        limits=httpx.Limits(max_connections=20, max_keepalive_connections=5),
-                        proxy=None,
-                        trust_env=False,
-                    ),
+                    http_client=httpx.AsyncClient(**http_kwargs),
                 )
             except ImportError:
                 raise ImportError("请安装openai: pip install openai")
@@ -505,7 +470,13 @@ class OpenAICompatibleWrapper(LLMWrapper):
         inspection_handle = None
         _override_client = None
         logger.info(f"OpenAICompatibleWrapper.execute() using model: {actual_model}")
+        from voice_manager.native_input import has_audio, model_accepts_audio, without_audio, record_mode
+        audio_degraded = has_audio([user_input, conversation_history]) and not model_accepts_audio(actual_model, self.base_url)
         try:
+            if audio_degraded:
+                from voice_manager.native_input import transcript_fallback
+                user_input, conversation_history = await transcript_fallback(user_input, conversation_history)
+                record_mode(profile_id=actual_model, mode='transcript', reason='audio_route_unverified')
             client = self._get_client()
             _override_client = None
             if api_key and api_key != self.api_key:
@@ -513,6 +484,7 @@ class OpenAICompatibleWrapper(LLMWrapper):
                 try:
                     from openai import AsyncOpenAI
                     import httpx as _hx
+                    from api_sources.official_openai import configured_proxy
                     _override_client = AsyncOpenAI(
                         api_key=api_key,
                         base_url=self.base_url,
@@ -521,7 +493,7 @@ class OpenAICompatibleWrapper(LLMWrapper):
                         http_client=_hx.AsyncClient(
                             timeout=_hx.Timeout(90.0, connect=10.0),
                             limits=_hx.Limits(max_connections=20, max_keepalive_connections=5),
-                            proxy=None, trust_env=False,
+                            proxy=configured_proxy(self.base_url), trust_env=False,
                         ),
                     )
                     client = _override_client
@@ -537,6 +509,10 @@ class OpenAICompatibleWrapper(LLMWrapper):
             from context_builder.channel_projection import copy_messages
             history = conversation_history or []
             history_messages = copy_messages(history)
+            from context_inspection import _signature as inspection_signature
+            receipt_sources = [{'source_index': index+2, 'event_ids': item['_receipt_event_ids'],
+                                'signature': inspection_signature(history_messages[index])}
+                               for index,item in enumerate(history) if item.get('_receipt_event_ids')]
             source_kinds = ["context_bundle"] + [
                 msg.get("_material_kind", "context_bundle") for msg in history
             ]
@@ -608,6 +584,9 @@ class OpenAICompatibleWrapper(LLMWrapper):
                 request_params["extra_body"] = {"enable_thinking": True}
                 request_params["reasoning_effort"] = "high"
 
+            from api_sources.openai_main import apply_main_options
+            apply_main_options(request_params, self.base_url or '')
+
             # ── 调度器上下文日志（仅 Pro 模型，不记 Flash）──
             if not is_flash_model:
                 try:
@@ -618,8 +597,9 @@ class OpenAICompatibleWrapper(LLMWrapper):
                     _msgs_hash = _hl.md5(
                         "|||".join(f"{m.get('role')}:{str(m.get('content'))[:200]}" for m in messages).encode()
                     ).hexdigest()[:12]
+                    from context_inspection import redact
                     _msgs_preview = [
-                        {"i": i, "role": m.get("role"), "c": str(m.get("content"))[:60]}
+                        {"i": i, "role": m.get("role"), "c": str(redact(m.get("content")))[:60]}
                         for i, m in enumerate(messages)
                     ]
                     _log = {
@@ -645,29 +625,26 @@ class OpenAICompatibleWrapper(LLMWrapper):
             provider_request_id = _uuid.uuid4().hex
             from datetime import datetime as _provider_dt
             provider_started_at = _provider_dt.now().astimezone().isoformat()
+            observed_messages = messages
             inspection_handle = observe_provider(
-                messages, model=actual_model, provider='behavior_scheduler',
+                observed_messages, model=actual_model, provider='behavior_scheduler',
                 source_messages=baseline_messages, request_projection=request_projection,
                 request_id=provider_request_id,
+                receipt_sources=receipt_sources,
             )
             provider_started = time.perf_counter()
             from api_sources.sdk_audit import call_sdk
             response = await call_sdk(client, request_params, api_url=self.base_url,
                 api_key=api_key or self.api_key)
             finish_provider(inspection_handle, 'response_received')
+            if has_audio(messages):
+                record_mode(profile_id=actual_model, mode='native', reason='provider_response_received')
 
             message = response.choices[0].message
             content = message.content or ""
             provider_refusal = bool(getattr(message, "refusal", None)) or getattr(response.choices[0], "finish_reason", "") in {"content_filter", "refusal"}
 
             vision_envelope = None
-            if response_format:
-                from .vision_envelope import parse_vision_envelope
-                vision_envelope = parse_vision_envelope(content, vision_expected_keys or [])
-                if vision_envelope is None:
-                    raise ValueError("视觉模型未返回有效的结构化响应")
-                if not vision_envelope.get("natural_language") and not vision_envelope.get("tool_calls"):
-                    raise ValueError("视觉模型未返回可见自然语言")
 
             # DeepSeek V4 thinking模式：reasoning_content 字段
             # 使用多种方式提取，兼容不同版本 OpenAI SDK 的 Pydantic 行为
@@ -706,9 +683,10 @@ class OpenAICompatibleWrapper(LLMWrapper):
 
             logger.info(f"Model response: model={actual_model}, has_reasoning_content={reasoning_content is not None}, reasoning_len={len(reasoning_content) if reasoning_content else 0}")
 
-            tool_call = self.extract_tool_call(content)
-            tool_calls = self.extract_tool_calls(content)
-            action_directives = self.extract_tool_actions(content)
+            # For vision only the envelope's dedicated action slots carry intent.
+            tool_call = None if response_format else self.extract_tool_call(content)
+            tool_calls = [] if response_format else self.extract_tool_calls(content)
+            action_directives = [] if response_format else self.extract_tool_actions(content)
 
             # 推理链处理：
             # DeepSeek V4 thinking模式返回:
@@ -726,11 +704,8 @@ class OpenAICompatibleWrapper(LLMWrapper):
                 # DeepSeek V4 thinking模式: reasoning_content 是推理，content 是最终输出
                 reasoning = reasoning_content
             else:
-                # 其他模型: 从 content 中提取工具调用前的部分
-                reasoning = self.extract_reasoning(content)
-                # 如果没有工具调用，避免推理和内容重复
-                if tool_call is None and not action_directives:
-                    reasoning = ""
+                # 模型未单独返回 reasoning_content 时，不再把自然语言正文当作思考链写入
+                reasoning = ""
 
             response_usage = response.usage if hasattr(response, 'usage') else None
             if inspection_handle:
@@ -740,7 +715,7 @@ class OpenAICompatibleWrapper(LLMWrapper):
                     model=actual_model, provider="behavior_scheduler",
                     billing_provider=getattr(self, "_billing_provider", "deepseek" if actual_model.lower().startswith("deepseek") else "unknown"),
                     latency_ms=(time.perf_counter() - provider_started) * 1000,
-                    status="completed", messages=messages,
+                    status="completed", messages=observed_messages,
                     request_options={
                         key: value for key, value in request_params.items()
                         if key != "messages"
@@ -754,6 +729,25 @@ class OpenAICompatibleWrapper(LLMWrapper):
                 provider=getattr(self, "_billing_provider", "deepseek" if actual_model.lower().startswith("deepseek") else "unknown"),
                 provider_variant=request_projection["variant"], request_id=provider_request_id,
             ))
+            # HTTP success is billable even when the local visual contract fails.
+            # Validate after usage accounting; never log the rejected body.
+            if response_format and not provider_refusal:
+                from .vision_envelope import parse_vision_envelope, vision_response_diagnostics
+                vision_envelope = parse_vision_envelope(content, vision_expected_keys or [])
+                if vision_envelope is None:
+                    diagnostic = vision_response_diagnostics(
+                        content, vision_expected_keys or [],
+                        finish_reason=getattr(response.choices[0], "finish_reason", None),
+                    )
+                    logger.warning("Visual response rejected: %s", json.dumps(diagnostic, ensure_ascii=False))
+                    if inspection_handle:
+                        finish_provider(inspection_handle, 'provider_error', diagnostic['category'])
+                    return {
+                        "content": "", "reasoning": "", "tool_call": None,
+                        "error": "视觉响应解析失败：" + diagnostic["category"],
+                        "vision_diagnostics": diagnostic,
+                        "request_user_content": request_user_content, "raw_response": None,
+                    }
             return {
                 "content": content,
                 "refusal": provider_refusal,
@@ -762,6 +756,7 @@ class OpenAICompatibleWrapper(LLMWrapper):
                 "tool_calls": tool_calls,
                 "action_directives": action_directives,
                 "vision_envelope": vision_envelope,
+                "audio_degraded": audio_degraded,
                 # 调度器用真实发送内容固定本轮 user 的位置，避免二轮重新追加到工具结果之后。
                 "request_user_content": request_user_content,
                 "raw_response": response
@@ -771,6 +766,33 @@ class OpenAICompatibleWrapper(LLMWrapper):
             if inspection_handle:
                 from context_inspection import finish_provider
                 finish_provider(inspection_handle, 'provider_error', type(e).__name__)
+            from voice_manager.native_input import has_audio, unsupported_audio, without_audio, record_mode
+            if has_audio([user_input, conversation_history]):
+                if unsupported_audio(e):
+                    record_mode(profile_id=actual_model, mode='transcript', reason='audio_input_unsupported')
+                    from voice_manager.native_input import transcript_fallback
+                    try:
+                        fallback_input, fallback_history = await transcript_fallback(user_input, conversation_history)
+                    except Exception:
+                        return {'content': '', 'reasoning': '', 'tool_call': None,
+                                'error': '原音频未被线路接收，且自动转写未成功，请重试',
+                                'request_user_content': None, 'raw_response': None}
+                    result = await self.execute(
+                        user_input=fallback_input,
+                        conversation_history=fallback_history,
+                        system_prompt=system_prompt, model=model, api_key=api_key,
+                        response_format=response_format, vision_expected_keys=vision_expected_keys,
+                        append_user_input=append_user_input,
+                    )
+                    result['audio_degraded'] = True
+                    return result
+                # Provider errors sometimes echo request bodies. Audio bytes never
+                # enter a visible failure bubble, history or an exception log.
+                record_mode(profile_id=actual_model, mode='failed_native', reason='provider_error')
+                return {'content': '', 'reasoning': '', 'tool_call': None,
+                        'error': '语音请求未完成（HTTP %s，%s）' % (getattr(e, 'status_code', 0) or 0, type(e).__name__),
+                        'refusal': bool(getattr(e, 'provider_refusal', False)),
+                        'request_user_content': None, 'raw_response': None}
             return {
                 "content": "",
                 "reasoning": "",
@@ -801,7 +823,9 @@ class DeepSeekWrapper(OpenAICompatibleWrapper):
         base_url: Optional[str] = None,
         **kwargs
     ) -> None:
-        actual_model = model or os.getenv("DEEPSEEK_MODEL", "deepseek-v4-pro")
+        actual_model = model or os.getenv("DEEPSEEK_MODEL")
+        if not actual_model:
+            raise ValueError("请指定 DeepSeek 模型")
         import logging
         logger = logging.getLogger(__name__)
         logger.info(f"DeepSeekWrapper initialized with model: {actual_model}, thinking_enabled: {kwargs.get('thinking_enabled', os.getenv('DEEPSEEK_THINKING_ENABLED', 'true'))}")
