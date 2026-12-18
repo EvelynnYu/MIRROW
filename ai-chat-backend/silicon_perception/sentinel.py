@@ -406,9 +406,19 @@ class SiliconSentinel:
         except (TypeError, ValueError):
             return False
 
-    def record_power_sleep_gap(self, *, slept_at: str = "", woke_at: str = "") -> None:
+    def record_power_sleep_gap(self, *, slept_at: str = "", woke_at: str = "", wake_reason: str = "") -> None:
         """Reset stale pre-sleep snapshot deltas so S3/S4 gaps never cause false L1/L3 triggers."""
         self._deferred_push.clear()
+        if str(wake_reason or "") in {"scheduled", "alarm_early_wake"}:
+            try:
+                from .collection.raw_input_origin import get_input_origin_tracker
+
+                get_input_origin_tracker().mark_unattended_power_resume(
+                    suppress_seconds=30.0,
+                    rollback_seconds=35.0,
+                )
+            except Exception:
+                pass
         if self._current_pc_exe and self._pc_session_start and slept_at:
             try:
                 self._store.insert_app_session(

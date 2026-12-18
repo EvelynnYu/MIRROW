@@ -133,10 +133,17 @@ async def dispatch_wake_to_sentinel(event: WakeEvent, *, sentinel=None) -> bool:
     trigger_id, wake_context, memory_query = build_power_wake_context(event)
     try:
         if hasattr(sentinel, "record_power_sleep_gap"):
-            sentinel.record_power_sleep_gap(
-                slept_at=event.session.slept_at,
-                woke_at=event.session.actual_woke_at,
-            )
+            try:
+                sentinel.record_power_sleep_gap(
+                    slept_at=event.session.slept_at,
+                    woke_at=event.session.actual_woke_at,
+                    wake_reason=event.wake_reason,
+                )
+            except TypeError:
+                sentinel.record_power_sleep_gap(
+                    slept_at=event.session.slept_at,
+                    woke_at=event.session.actual_woke_at,
+                )
     except Exception:
         logger.debug("record_power_sleep_gap failed", exc_info=True)
 

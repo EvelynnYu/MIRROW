@@ -655,6 +655,79 @@ class PowerManagerIntegrationTests(unittest.TestCase):
             self.assertFalse(res_wander.allowed)
             self.assertIn(f"active_wander_run:{kw_run.run_id}", res_wander.reason)
 
+    def test_unattended_wake_marks_raw_input_resume_while_manual_wake_does_not(self):
+        import ctypes
+        from power_manager.sentinel_integration import dispatch_wake_to_sentinel
+        from silicon_perception.collection.raw_input_origin import InputOrigin, RawInputOriginTracker, _RAWMOUSE
+        from silicon_perception.sentinel import SiliconSentinel
+
+        self.assertEqual(ctypes.sizeof(_RAWMOUSE), 24)
+        tracker = RawInputOriginTracker()
+        self.assertTrue(tracker.record_origin(InputOrigin.PHYSICAL, when=100.0, is_keyboard=True))
+        self.assertTrue(tracker.record_origin(InputOrigin.PHYSICAL, when=10000.0, mouse_motion=2))
+        tracker.mark_unattended_power_resume(suppress_seconds=30.0, rollback_seconds=35.0, now=10004.0)
+        snap = tracker.snapshot(now=10005.0)
+        self.assertEqual(snap.physical_input_idle, 9905.0)
+        self.assertTrue(snap.resume_suppressed)
+        self.assertFalse(tracker.record_origin(InputOrigin.PHYSICAL, when=10010.0, mouse_motion=3))
+        self.assertFalse(tracker.record_origin(InputOrigin.PHYSICAL, when=10013.0, mouse_motion=10))
+        self.assertFalse(tracker.record_origin(InputOrigin.PHYSICAL, when=10013.1, mouse_motion=10))
+        self.assertTrue(tracker.record_origin(InputOrigin.PHYSICAL, when=10013.2, mouse_motion=10))
+        self.assertFalse(tracker.snapshot(now=10014.2).resume_suppressed)
+
+        sentinel = SiliconSentinel.__new__(SiliconSentinel)
+        sentinel._deferred_push = {}
+        sentinel._current_pc_exe = None
+        sentinel._pc_session_start = None
+        sentinel._trigger_detector = None
+        sentinel._store = None
+        with (
+            patch("silicon_perception.collection.raw_input_origin.get_input_origin_tracker") as get_tracker,
+            patch.object(sentinel, "enqueue_power_wake", new=AsyncMock(return_value=None)),
+        ):
+            sched_event = WakeEvent(
+                session=SleepSessionRecord(
+                    session_id="s_sched",
+                    plan_id="p_sched",
+                    window_key="2026-12-18T00:30",
+                    sleep_mode="sleep",
+                    slept_at="2026-12-18T00:35:05",
+                    requested_wake_at="2026-12-18T07:30:00",
+                    effective_wake_at="2026-12-18T07:30:00",
+                    actual_woke_at="2026-12-18T07:29:34",
+                    wake_reason=WakeReason.SCHEDULED.value,
+                ),
+                plan=None,
+                wake_reason=WakeReason.SCHEDULED.value,
+                in_managed_window=True,
+                next_window_end="2026-12-18T07:30:00",
+                upcoming_alarms=[],
+            )
+            asyncio.run(dispatch_wake_to_sentinel(sched_event, sentinel=sentinel))
+            get_tracker.return_value.mark_unattended_power_resume.assert_called_once()
+
+            get_tracker.reset_mock()
+            manual_event = WakeEvent(
+                session=SleepSessionRecord(
+                    session_id="s_man",
+                    plan_id="p_man",
+                    window_key="2026-12-18T00:30",
+                    sleep_mode="sleep",
+                    slept_at="2026-12-18T00:35:05",
+                    requested_wake_at="2026-12-18T07:30:00",
+                    effective_wake_at="2026-12-18T07:30:00",
+                    actual_woke_at="2026-12-18T05:00:00",
+                    wake_reason=WakeReason.MANUAL_EARLY_WAKE.value,
+                ),
+                plan=None,
+                wake_reason=WakeReason.MANUAL_EARLY_WAKE.value,
+                in_managed_window=True,
+                next_window_end="2026-12-18T07:30:00",
+                upcoming_alarms=[],
+            )
+            asyncio.run(dispatch_wake_to_sentinel(manual_event, sentinel=sentinel))
+            get_tracker.return_value.mark_unattended_power_resume.assert_not_called()
+
 
 if __name__ == "__main__":
     unittest.main()

@@ -79,6 +79,7 @@ class InputOriginSnapshot:
     available: bool
     startup_complete: bool
     last_origin: Optional[InputOrigin]
+    resume_suppressed: bool = False
 
 
 # Windows Raw Input constants.
@@ -99,6 +100,19 @@ class _RAWINPUTHEADER(ctypes.Structure):
         ("dwSize", wintypes.DWORD),
         ("hDevice", wintypes.HANDLE),
         ("wParam", wintypes.WPARAM),
+    ]
+
+
+class _RAWMOUSE(ctypes.Structure):
+    _fields_ = [
+        ("usFlags", wintypes.USHORT),
+        ("_pad", wintypes.USHORT),
+        ("usButtonFlags", wintypes.USHORT),
+        ("usButtonData", wintypes.USHORT),
+        ("ulRawButtons", wintypes.ULONG),
+        ("lLastX", wintypes.LONG),
+        ("lLastY", wintypes.LONG),
+        ("ulExtraInformation", wintypes.ULONG),
     ]
 
 
@@ -164,8 +178,13 @@ class RawInputOriginTracker:
         self._hwnd = None
         self._class_name: Optional[str] = None
         self._last_physical_at: Optional[float] = None
+        self._prev_physical_at: Optional[float] = None
         self._last_remote_at: Optional[float] = None
         self._last_origin: Optional[InputOrigin] = None
+        self._resume_suppress_until: float = 0.0
+        self._resume_burst_count: int = 0
+        self._resume_burst_motion: int = 0
+        self._resume_burst_since: Optional[float] = None
         self._user32 = None
         self._kernel32 = None
         self._wnd_proc_ref: Optional[Any] = None
@@ -257,20 +276,82 @@ class RawInputOriginTracker:
             available=available,
             startup_complete=startup_complete,
             last_origin=last_origin,
+            resume_suppressed=(current < self._resume_suppress_until),
         )
 
-    def record_origin(self, origin: InputOrigin, when: Optional[float] = None) -> None:
+    def mark_unattended_power_resume(
+        self,
+        *,
+        suppress_seconds: float = 30.0,
+        rollback_seconds: float = 35.0,
+        now: Optional[float] = None,
+    ) -> None:
+        """Suppress brief USB HID re-enumeration bursts right after an unattended wake."""
+        current = time.monotonic() if now is None else float(now)
+        suppress_window = max(0.0, float(suppress_seconds))
+        rollback_window = max(0.0, float(rollback_seconds))
+        with self._lock:
+            self._resume_suppress_until = max(self._resume_suppress_until, current + suppress_window)
+            self._resume_burst_count = 0
+            self._resume_burst_motion = 0
+            self._resume_burst_since = None
+            if self._last_physical_at is not None and (current - self._last_physical_at) <= rollback_window:
+                restored = (
+                    self._prev_physical_at
+                    if self._prev_physical_at is not None and (current - self._prev_physical_at) > rollback_window
+                    else None
+                )
+                self._last_physical_at = restored
+                if self._last_origin is InputOrigin.PHYSICAL and self._last_physical_at is None:
+                    self._last_origin = InputOrigin.REMOTE if self._last_remote_at is not None else None
+
+    def record_origin(
+        self,
+        origin: InputOrigin,
+        when: Optional[float] = None,
+        *,
+        is_keyboard: bool = False,
+        mouse_motion: Optional[int] = None,
+        has_button: bool = False,
+    ) -> bool:
         """记录一次已分类的输入；公开给测试和平台适配层使用。"""
 
         if not isinstance(origin, InputOrigin):
             origin = InputOrigin(str(origin))
         event_at = time.monotonic() if when is None else when
         with self._lock:
+            if origin is InputOrigin.PHYSICAL and event_at < self._resume_suppress_until:
+                confirmed_human = bool(is_keyboard or has_button)
+                if not confirmed_human and mouse_motion and mouse_motion > 0:
+                    if self._resume_burst_since is None or (event_at - self._resume_burst_since) > 2.0:
+                        self._resume_burst_since = event_at
+                        self._resume_burst_count = 1
+                        self._resume_burst_motion = int(mouse_motion)
+                    else:
+                        self._resume_burst_count += 1
+                        self._resume_burst_motion += int(mouse_motion)
+                    confirmed_human = self._resume_burst_count >= 3 and self._resume_burst_motion >= 24
+                if not confirmed_human:
+                    self._last_packet_at = (
+                        event_at if self._last_packet_at is None else max(self._last_packet_at, event_at)
+                    )
+                    return False
+                self._resume_suppress_until = 0.0
+                self._resume_burst_count = 0
+                self._resume_burst_motion = 0
+                self._resume_burst_since = None
+
             self._last_origin = origin
+            self._last_packet_at = (
+                event_at if self._last_packet_at is None else max(self._last_packet_at, event_at)
+            )
             if origin is InputOrigin.PHYSICAL:
+                if self._last_physical_at is not None and (event_at - self._last_physical_at) > 35.0:
+                    self._prev_physical_at = self._last_physical_at
                 self._last_physical_at = event_at
             elif origin is InputOrigin.REMOTE:
                 self._last_remote_at = event_at
+            return True
 
     def diagnostics(self, now: Optional[float] = None) -> dict:
         """Counts/ages only: never expose key values, device paths or coordinates."""
@@ -471,12 +552,28 @@ class RawInputOriginTracker:
         header = _RAWINPUTHEADER.from_buffer_copy(payload.raw[:header_size])
         if header.dwType not in (_RIM_TYPEMOUSE, _RIM_TYPEKEYBOARD):
             return
+        is_keyboard = header.dwType == _RIM_TYPEKEYBOARD
+        mouse_motion: Optional[int] = None
+        has_button = False
+        if header.dwType == _RIM_TYPEMOUSE and size.value >= header_size + ctypes.sizeof(_RAWMOUSE):
+            mouse = _RAWMOUSE.from_buffer_copy(
+                payload.raw[header_size:header_size + ctypes.sizeof(_RAWMOUSE)]
+            )
+            if mouse.lLastX == 0 and mouse.lLastY == 0 and mouse.usButtonFlags == 0:
+                return
+            mouse_motion = abs(int(mouse.lLastX)) + abs(int(mouse.lLastY))
+            has_button = bool(mouse.usButtonFlags)
         device_path = self._get_device_path(header.hDevice)
         origin = classify_device_path(device_path)
         if origin is InputOrigin.UNKNOWN:
             with self._lock:
                 self._unknown_count += 1
-        self.record_origin(origin)
+        self.record_origin(
+            origin,
+            is_keyboard=is_keyboard,
+            mouse_motion=mouse_motion,
+            has_button=has_button,
+        )
 
     def _get_device_path(self, device_handle) -> Optional[str]:
         if not device_handle:
