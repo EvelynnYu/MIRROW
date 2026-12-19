@@ -468,6 +468,28 @@ def promote_day_repair(
                 key_column=key_column,
                 values=getattr(manifest, manifest_attribute),
             )
+        if manifest.event_ids:
+            ev_placeholders = _placeholders(manifest.event_ids)
+            stage_node_ids = [
+                str(row[0])
+                for row in connection.execute(
+                    f'SELECT id FROM stage.episode_nodes WHERE event_id IN ({ev_placeholders}) ORDER BY id',
+                    tuple(manifest.event_ids),
+                ).fetchall()
+            ]
+            if stage_node_ids:
+                _copy_rows(
+                    connection,
+                    table="episode_nodes",
+                    key_column="id",
+                    values=stage_node_ids,
+                )
+                _copy_rows(
+                    connection,
+                    table="episode_node_sources",
+                    key_column="node_id",
+                    values=stage_node_ids,
+                )
         if _authority_digest(source, plan) != plan.authority_digest:
             raise DayRepairPromotionError("conversation authority changed during promotion")
         _insert_receipt(connection, expected_receipt)

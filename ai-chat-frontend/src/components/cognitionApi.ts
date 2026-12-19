@@ -17,6 +17,65 @@ export async function cognitionRequest(path: string, body?: unknown, method = 'P
   } finally { window.clearTimeout(timer); }
 }
 
+export type PeriodHorizon = 'week' | 'month' | 'quarter' | 'year';
+
+export type PeriodProfileItem = {
+  id: string;
+  subject: 'human' | 'k' | 'shared';
+  is_shared: boolean;
+  dimension: string;
+  dimension_label: string;
+  item_kind: 'timeline' | 'continuity' | 'state_change';
+  summary: string;
+  importance: number;
+  confidence: number;
+};
+
+export type PeriodBookLink = {
+  domain: 'self' | 'other' | 'world';
+  name: string;
+  updated_at: string;
+};
+
+export type PeriodCard = {
+  period_kind: PeriodHorizon;
+  period_key: string;
+  title: string;
+  date_from: string;
+  date_to: string;
+  items: PeriodProfileItem[];
+  stats: {
+    sentinel?: {
+      summary_days?: number;
+      window_days?: number;
+      steps?: { observed_days: number; avg: number; outing_days: number };
+      sleep?: { observed_days: number; avg_hours: number; avg_score?: number };
+      heart_rate?: { observed_days: number; avg: number };
+      pc_active_min?: { observed_days: number; avg_min: number; caveat?: string };
+      screen_time_total_min?: { observed_days: number; avg_min: number; caveat?: string };
+    };
+    habit_radar?: { complete_days?: number; dimensions?: Record<string, number> };
+    wander?: { total_activities?: number; active_days?: number; by_cluster?: Record<string, number> };
+  };
+  book_updates: PeriodBookLink[];
+};
+
+export type PeriodProfileResponse = {
+  subject_id: 'human' | 'k';
+  period_kind: PeriodHorizon;
+  available_counts: Record<PeriodHorizon, number>;
+  periods: PeriodCard[];
+};
+
+export async function fetchProfilePeriods(
+  subjectId: 'human' | 'k',
+  kind: PeriodHorizon,
+  limit = 24,
+): Promise<PeriodProfileResponse> {
+  const params = new URLSearchParams({ subject_id: subjectId, kind, limit: String(limit) });
+  return cognitionRequest(`/profile/periods?${params.toString()}`);
+}
+
 export async function cognitionPendingCounts() {
   try { return await cognitionRequest('/maintenance/counts'); }
   catch (error) {

@@ -48,3 +48,15 @@
 - Web 前端：`npm ci --ignore-scripts` 后，公开范围合成测试 `tests/public-scope.test.mjs` 5 项通过、漫想图标注册表测试 `tests/wander-display.test.mjs` 3 项通过，`tsc -b && vite build` 零错误完成生产构建；新增主题与组件样式未引入 Chrome 103 不支持选择器/函数回归。
 - 隐私与范围扫描：`privacy_scan.py` 全仓扫描仅在既有 `ai-chat-frontend/tests/public-scope.test.mjs`（第 29–30、34–35 行负向断言）存在 4 处既有测试匹配，其余文件零命中；补充全仓正则扫描（私有 IP、密钥形态、宿主机路径、个人称呼、私有渠道名）零命中。
 
+## 2026-12-19 已发布模块同步更新
+
+在独立公开暂存副本与干净导出目录内执行了以下静态与合成验证（未连接私人数据库、真实模型供应商、真实设备、Android Gradle/模拟器或推送远端）：
+
+- 后端全量 Python 文件 AST 语法检查通过（`ai-chat-backend` 与 `windows_power_mcp` 共 1,179 份文件，0 错误），16 项关键新/改模块与主入口导入冒烟检查通过。
+- 后端单元测试：公开范围与核心行为回归 `tests/test_public_*.py` 76 项通过、`power_manager` 11 项通过、`windows_power_mcp/tests` 22 项通过（按公开正式盒 `GROUPS_MAX_TOKENS = 65536` 同步调整 `test_public_memory_v3.py` 预算断言）。
+- Web 前端：`npm ci --ignore-scripts` 后，`tests/public-scope.test.mjs` 5 项通过、`tests/wander-display.test.mjs` 3 项通过，`tsc -b && vite build` 零错误完成生产构建（577 个模块，存在产物体积提示）；已同步工作坊 HTML 实时封面预览（`WorkshopGiftCard` / `WorkshopExhibit` / `WorkshopArtifactFrame` / `browserLink.ts` / `mirrorshadow.css`），样式变更中所有 `dvh` 声明均已补充对应的 `vh` 前置回退，且 `catalog.py` 残留群聊表述已清理。
+- Android 原生端（`DeviceContextClassifier.java`、`MirrowRelayService.java`、`build.gradle` 与 `DeviceContextClassifierTest.java`）完成了源码差异核对与包体收敛（保持仅 Google Health Connect、不包含华为 HMS 与私用外设实现）；本轮未运行 Android Gradle 构建或真机/模拟器测试。
+- 隐私与范围扫描：`privacy_scan.py` 全仓扫描仅在既有 `ai-chat-frontend/tests/public-scope.test.mjs`（第 29–30、34–35 行负向断言）存在 4 处既有测试匹配；全仓补充扫描（个人名称、宿主机路径、私有 IP、密钥形态、私有模型与供应商 ID）仅余 1 处 `package-lock.json` 依赖完整性哈希串与 2 处既有错码字面量，其余零命中。
+- 上游基线（`origin/main` `8e780f2`）既有局限说明：独立只读复核同时标出了基线仓中若干未在本轮修改的既有未完备路径（如 `wander_manager/manager.py` 的 `xhs_interaction_runtime.InteractionWatcher` 缺失并由 `main.py` 捕获降级、`cognition/digestion_transport.py` 引用 `BOOK_WRITING_SOURCE`、`api_sources/source_transport.py` 引用 `google_official.access_token`、`session_manager.py` 引用 `legacy_receipt_keys` 及前端 5 条未对应后端的路由调用）；本轮保持既有发布范围边界，未改动这些基线模块。
+
+

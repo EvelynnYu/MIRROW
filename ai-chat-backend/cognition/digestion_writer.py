@@ -25,7 +25,8 @@ def commit(plan, *, rid, source_date, source_ids):
         if len(before) > 1:
             from .topics import carry_annotations
             transaction = consolidation.publish([{'target': before[0], 'sources': before, 'after': data['body'],
-                'target_data': data, 'topics': carry_annotations(before[0].get('topics', []), before[0]['body'], data['body']),
+                'target_data': data, 'topics': (data['topics'] if 'topics' in data
+                else carry_annotations(before[0].get('topics', []), before[0]['body'], data['body'])),
                 'source_date': source_date, 'evidence_ids': source_ids, 'editor': 'K 四书消化归并'}], {0})
             item['consolidation_id'] = transaction['id']
             result = books._read(books.locate(domain, data['name']), domain)

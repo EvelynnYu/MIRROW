@@ -39,7 +39,7 @@ async def call_sdk(client, request_params: dict, *, api_url: str, api_key: str, 
             and ((station.get('protocol') == 'openai-chat'
                   and (is_google_official or not (urlsplit(api_url).hostname or '').endswith('.googleapis.com')))
                  or (is_google_official and station.get('protocol') == 'google-vertex'))):
-        request_params['reasoning_effort'] = 'low'
+        request_params['reasoning_effort'] = 'medium' if is_google_official else 'low'
     requested_effort = request_params.get('reasoning_effort')
     effort_metadata = {'thinking_control': requested_effort} if requested_effort else None
     task_id = identity["task_id"] if identity else uuid.uuid4().hex

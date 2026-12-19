@@ -65,14 +65,16 @@ _COGNITION_QUERY_RE = re.compile(
     r"平时|通常|一般|习惯|偏好|喜不喜欢|爱不爱|怎么看|认为|了解我|什么样的人"
 )
 _PERIOD_QUERY_RE = re.compile(
-    r"那天|那周|那个月|一整天|整天|那阵子|一段时间|这段时间|最近几(?:天|周|月)"
+    r"那天|那周|那个月|那阵子|一段时间|这段时间|最近几(?:天|周|月)"
+    r"|一整天|整天|上周|这周|上个月|这个月|上季度|这季度|今年|去年|上半年|下半年"
+    r"|(?:\d{1,2}|十[一二]?)月(?:份)?|过去(?:一|几)(?:周|个月|季度|年)"
 )
 
 
 def _explicit_other_subject_ids(query: RecallQuery) -> set[str]:
     """Return other-book subjects explicitly named by the retrieval query.
 
-    human is the fixed interlocutor and is always in scope.  Other people are
+    Human is the fixed interlocutor and is always in scope.  Other people are
     admitted only by a registered name or alias in the current query envelope;
     recalled event text must never widen this set.
     """
@@ -394,10 +396,8 @@ class MultiSourceRecallIndex(EventRecallIndex):
                 )
             if layer == 'event' and query.source_match_box_ids:
                 missing = set(query.source_match_box_ids).difference(d.document_id for d in ranked_documents)
-                ranked_documents = (
-                    *ranked_documents,
-                    *(d for d in documents if d.document_id in missing and self._matches_filters(d, layer_query)),
-                )
+                ranked_documents = (*ranked_documents, *(d for d in documents if d.document_id in missing
+                                                        and self._matches_filters(d, layer_query)))
             evaluated_count += len(ranked_documents)
             evaluated_counts_by_layer[layer] = len(ranked_documents)
             layer_index = _StaticRecallIndex(
@@ -543,6 +543,8 @@ class MultiSourceRecallIndex(EventRecallIndex):
                     # Separate event nodes can own different parts of one raw
                     # utterance. Shared raw parents are not duplicate events.
                     if layer == previous_layer == 'event':
+                        continue
+                    if layer == previous_layer == 'period':
                         continue
                     intersection = len(source_ids.intersection(previous))
                     if not intersection:

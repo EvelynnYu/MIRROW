@@ -1,5 +1,4 @@
 apply plugin: 'com.android.application'
-apply plugin: 'com.huawei.agconnect'
 
 def mirrowLocalProperties = new Properties()
 def mirrowLocalPropertiesFile = rootProject.file('local.properties')
@@ -22,8 +21,8 @@ android {
         applicationId "com.mirrow.app"
         minSdkVersion rootProject.ext.minSdkVersion
         targetSdkVersion rootProject.ext.targetSdkVersion
-        versionCode 96
-        versionName "1.95-wander-layout"
+        versionCode 154
+        versionName "1.154-mirrorshadow-showcase"
         buildConfigField "String", "MIRROW_BACKEND_FALLBACK_URL", "\"${mirrowBackendFallbackUrl}\""
         testInstrumentationRunner "androidx.test.runner.AndroidJUnitRunner"
         aaptOptions {
@@ -55,8 +54,6 @@ dependencies {
     implementation "androidx.camera:camera-camera2:${camerax_version}"
     implementation "androidx.camera:camera-lifecycle:${camerax_version}"
     implementation 'com.google.guava:guava:31.1-android'
-    // Huawei Health Kit SDK
-    implementation 'com.huawei.hms:health:6.11.0.300'
     // Google Health Connect (Android 14+ 统一健康数据平台)
     implementation 'androidx.health.connect:connect-client:1.1.0'
     // Kotlin coroutines — Health Connect suspend 函数在 Java 中需要 runBlocking

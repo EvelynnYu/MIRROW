@@ -8,16 +8,17 @@ from .base_tool import BaseTool, ToolResult, ToolStatus
 class KeepInMindTool(BaseTool):
     name = "keep_in_mind"
     pro_guide = (
-        '心里有件事还悬着、想在接下来聊到或独处时一直挂在眼前，可以用一句话留下来；'
-        '它会出现在「你此刻仍挂在心里的事」里，直到你改写、延续、暂放到某时再想起，或事了时放下。'
+        '心里有件事想在这段时间一直留着——无论是牵挂人类伙伴的近况、还没落定的事，'
+        '还是短期内想记住的念头、正在筹备推进的事，或特意想提醒自己坚持与留神的事——都可以用一句话记下来。'
+        '它会出现在「你此刻仍挂在心里的事」里，陪着你跨过这几天的聊天与独处，直到你改写、延续、暂放到某时再想起，或事了时放下。'
         '改动或放下时带上原句即可。'
     )
     description = (
-        "K心里还悬着、想继续留意的挂念短句，会出现在接下来每轮上下文的「你此刻仍挂在心里的事」里，"
-        "独立于提醒、待办和长期资料。action='hold'记下新挂念 / 'revise'改写 / "
-        "'reinforce'继续留着 / 'snooze'暂放到指定时间 / 'release'事了放下。"
+        "K这段时间想一直留在心上的短句——包括牵挂的人事、短期想记住的想法与念头、近期在推进筹备的事，以及提醒自己坚持或留神的事；"
+        "会出现在接下来每轮上下文的「你此刻仍挂在心里的事」里，独立于定时提醒和长期资料。"
+        "action='hold'记下新条目 / 'revise'改写 / 'reinforce'继续留着 / 'snooze'暂放到指定时间 / 'release'事了放下。"
     )
-    flash_description = "心头挂念——记下、改写、延续、暂放或放下心里还悬着的一句话"
+    flash_description = "心头留念——记下、改写、延续、暂放或放下这段时间放在心上的牵挂、念头或自我提醒"
 
     parameters_schema = {
         "type": "object",
@@ -29,7 +30,7 @@ class KeepInMindTool(BaseTool):
             },
             "content": {
                 "type": "string",
-                "description": "想留在心头的一句话；hold/revise时使用",
+                "description": "想在这段时间留在心上的一句话（牵挂、近期念头、筹备中的事或对自己的提醒）；hold/revise时使用",
             },
             "loop_id": {
                 "type": "string",

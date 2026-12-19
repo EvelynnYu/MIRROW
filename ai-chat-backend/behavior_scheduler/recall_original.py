@@ -123,6 +123,70 @@ def _original_hit(row, stamp, clean, has_image, terms, width):
     return row['message_id'], stamp.strftime('%Y-%m-%d %H:%M:%S'), row['role'], excerpt, has_image
 
 
+def _expand_hit_neighbors(db, anchor_row, anchor_stamp, *, session_id, current_id, anchor_cutoff=None,
+                          before=2, after=2, max_gap_seconds=900, excluded_ids=(), neighbor_width=320):
+    """Collect up to ±before/after contiguous chat turns within max_gap_seconds on the same active day."""
+    if before <= 0 and after <= 0:
+        return [], []
+    zone = ZoneInfo(TIMEZONE)
+    cols = set(anchor_row.keys())
+    has_active_date = 'active_date' in cols and bool(anchor_row['active_date'])
+    base_clauses = ["session_id=?", "message_id<>?", "message_id<>''", "role IN ('user','assistant')"]
+    base_args = [session_id, current_id]
+    if has_active_date:
+        base_clauses.append("active_date=?")
+        base_args.append(anchor_row['active_date'])
+    row_rowid = anchor_row['original_rowid'] if 'original_rowid' in cols else anchor_row['rowid']
+    anchor_local = anchor_stamp.isoformat()
+
+    def _collect(rows, *, limit_count):
+        collected = []
+        cursor_stamp = anchor_stamp
+        for row in rows:
+            mid = row['message_id']
+            if mid in excluded_ids or mid == anchor_row['message_id']:
+                break
+            row_stamp = parse_ts(row['timestamp']).astimezone(zone)
+            if abs((row_stamp - cursor_stamp).total_seconds()) > max_gap_seconds:
+                break
+            clean = _spoken_text(row)
+            has_image = any(_attachments(row))
+            if clean is None or (not clean and not has_image):
+                continue
+            excerpt = clean if len(clean) <= neighbor_width else clean[: neighbor_width - 1] + '…'
+            collected.append((mid, row_stamp.strftime('%Y-%m-%d %H:%M:%S'), row['role'], excerpt, has_image))
+            cursor_stamp = row_stamp
+            if len(collected) >= limit_count:
+                break
+        return collected
+
+    prev_entries = []
+    if before > 0:
+        prev_sql = (
+            f"SELECT rowid AS original_rowid, * FROM conversation_messages WHERE {' AND '.join(base_clauses)} "
+            "AND (local_stamp(timestamp), rowid) < (?, ?) "
+            "ORDER BY local_stamp(timestamp) DESC, rowid DESC LIMIT ?"
+        )
+        prev_rows = db.execute(prev_sql, (*base_args, anchor_local, row_rowid, before * 4 + len(excluded_ids) + 4)).fetchall()
+        prev_entries = list(reversed(_collect(prev_rows, limit_count=before)))
+
+    next_entries = []
+    if after > 0:
+        after_clauses = [*base_clauses, "(local_stamp(timestamp), rowid) > (?, ?)"]
+        after_args = [*base_args, anchor_local, row_rowid]
+        if anchor_cutoff is not None:
+            after_clauses.append("(local_stamp(timestamp), rowid) < (?, ?)")
+            after_args.extend(anchor_cutoff)
+        next_sql = (
+            f"SELECT rowid AS original_rowid, * FROM conversation_messages WHERE {' AND '.join(after_clauses)} "
+            "ORDER BY local_stamp(timestamp) ASC, rowid ASC LIMIT ?"
+        )
+        next_rows = db.execute(next_sql, (*after_args, after * 4 + len(excluded_ids) + 4)).fetchall()
+        next_entries = _collect(next_rows, limit_count=after)
+
+    return prev_entries, next_entries
+
+
 def _read_originals(session_id, current_id, terms, *, target=None, role='', mid='', earliest=False,
                     images_only=False, limit=5, db_path=None, excluded_ids=(), calendar_day=''):
     with closing(_open_originals(db_path)) as db:
@@ -132,6 +196,77 @@ def _read_originals(session_id, current_id, terms, *, target=None, role='', mid=
         return [_original_hit(*item, terms, 2400 if mid else 420) for item in islice(matches, limit)]
 
 
+def read_originals_with_context(session_id, current_id, terms, *, target=None, role='', mid='', earliest=False,
+                                images_only=False, limit=5, db_path=None, excluded_ids=(), calendar_day='',
+                                before=2, after=2, max_gap_seconds=900):
+    """Return matched original messages together with up to ±before/after contiguous context turns."""
+    with closing(_open_originals(db_path)) as db:
+        anchor_cutoff = db.execute(
+            "SELECT local_stamp(timestamp), rowid FROM conversation_messages WHERE session_id=? AND message_id=?",
+            (session_id, current_id),
+        ).fetchone()
+        matches = list(islice(
+            _matching_originals(db, session_id, current_id, terms, target=target, role=role, mid=mid,
+                                earliest=earliest, images_only=images_only,
+                                excluded_ids=excluded_ids, calendar_day=calendar_day),
+            limit,
+        ))
+        if not matches:
+            return [], []
+        anchor_hits = []
+        windows = []
+        for row, stamp, clean, has_image in matches:
+            hit = _original_hit(row, stamp, clean, has_image, terms, 2400 if mid else 420)
+            anchor_hits.append(hit)
+            prev_entries, next_entries = _expand_hit_neighbors(
+                db,
+                row,
+                stamp,
+                session_id=session_id,
+                current_id=current_id,
+                anchor_cutoff=anchor_cutoff,
+                before=before,
+                after=after,
+                max_gap_seconds=max_gap_seconds,
+                excluded_ids=excluded_ids,
+            )
+            group = [(*entry, False) for entry in prev_entries] + [(*hit, True)] + [(*entry, False) for entry in next_entries]
+            windows.append(group)
+
+        merged_groups = []
+        for group in windows:
+            group_ids = {item[0] for item in group}
+            overlap_idx = next(
+                (idx for idx, existing in enumerate(merged_groups) if group_ids.intersection(item[0] for item in existing)),
+                None,
+            )
+            if overlap_idx is None:
+                merged_groups.append(group)
+                continue
+            by_id = {}
+            for item in [*merged_groups[overlap_idx], *group]:
+                key = item[0]
+                prev_item = by_id.get(key)
+                if prev_item is None or (item[5] and not prev_item[5]) or (item[5] == prev_item[5] and len(item[3]) > len(prev_item[3])):
+                    by_id[key] = item
+            merged_groups[overlap_idx] = sorted(by_id.values(), key=lambda x: (x[1], x[0]))
+        return merged_groups, anchor_hits
+
+
+def format_original_group(group):
+    """Format a hit or a merged chronological exchange window for K."""
+    if len(group) == 1:
+        key, stamp, who, words, _has_image, _is_hit = group[0]
+        return f"{stamp} {'人类伙伴' if who == 'user' else 'AI'}（#{key}）\n{words or '〔附图消息〕'}"
+    lines = []
+    for key, stamp, who, words, _has_image, is_hit in group:
+        label = '人类伙伴' if who == 'user' else 'K'
+        marker = '▶ ' if is_hit else ''
+        tag = '【命中原话】' if is_hit else ''
+        lines.append(f"{marker}{stamp} {label}（#{key}）{tag}\n{words or '〔附图消息〕'}")
+    return '\n'.join(lines)
+
+
 async def recall_original_message(query, limit):
     from .execution_context import get_request_identity
     session_id, current_id, _ = get_request_identity()
@@ -139,7 +274,7 @@ async def recall_original_message(query, limit):
         return ToolResult(ToolStatus.ERROR, '', error='查原话需要当前对话，以及短句、日期和分钟或消息编号。')
     earliest = query.startswith('最早 ')
     body = query.removeprefix('最早 ').strip()
-    speaker = re.match(r'^(人类伙伴|AI)\s*[:：]\s*', body)
+    speaker = re.match(r'^(人类伙伴|K)\s*[:：]\s*', body)
     role = ''
     if speaker:
         role = 'user' if speaker[1] == '人类伙伴' else 'assistant'
@@ -163,14 +298,30 @@ async def recall_original_message(query, limit):
         from .recall_original_turns import read_matching_turns
         return await asyncio.to_thread(read_matching_turns, session_id, current_id, clues, role=role,
                                        earliest=earliest, limit=1 if earliest else cap)
-    hits = await asyncio.to_thread(_read_originals, session_id, current_id, terms, target=target,
-                                  role=role, mid=mid, earliest=earliest, limit=1 if earliest else max(cap, 2))
-    ids = [item[0] for item in hits[:cap]]
-    content = [f"{stamp} {'人类伙伴' if who == 'user' else 'AI'}（#{key}）\n{words or '〔附图消息〕'}"
-               for key, stamp, who, words, _ in hits[:cap]]
-    if len(hits) > 1:
+    all_groups, all_hits = await asyncio.to_thread(
+        read_originals_with_context,
+        session_id,
+        current_id,
+        terms,
+        target=target,
+        role=role,
+        mid=mid,
+        earliest=earliest,
+        limit=1 if earliest else max(cap, 2),
+        before=2,
+        after=2,
+    )
+    selected_hits = all_hits[:cap]
+    ids = [item[0] for item in selected_hits]
+    selected_id_set = set(ids)
+    content = [
+        format_original_group(group)
+        for group in all_groups
+        if any(item[5] and item[0] in selected_id_set for item in group)
+    ]
+    if len(all_hits) > 1:
         content.append("要读其中一条及其附图，可以用「查原话 #消息编号」。")
-    image_ids = ids if len(hits) == 1 and hits[0][4] else []
+    image_ids = ids if len(all_hits) == 1 and all_hits[0][4] else []
     result = ToolResult(ToolStatus.SUCCESS, '\n\n'.join(content) or '当前对话中没有找到符合这些线索的原消息。',
                         extra_data={'memory_v2_search': {'status': 'recalled' if ids else 'no_hits',
                             'source': 'conversation', 'selected_source_message_ids': ids,

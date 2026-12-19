@@ -30,27 +30,70 @@ export default function GamePlaythrough({ item }: { item: Playthrough }) {
     return () => controller.abort();
   }, [open, item.playthrough_key, item.steps]);
 
-  return <details className="machine-life-playthrough" onToggle={event => {
-    if (event.target === event.currentTarget) setOpen(event.currentTarget.open);
-  }}>
-    <summary>槽位 {item.slot} · {({ fishing: '持续收集', delve: '持续探索', burger: '持续经营', garden_cat: '持续养护' } as Record<string, string>)[item.game] || (item.completed ? '已完成' : '进行中')} · {item.steps} 步 <small>{item.last_played_at.slice(0, 16).replace('T', ' ')}</small></summary>
-    {item.summary && <p className="machine-life-playthrough-summary">本段心得：{item.summary}</p>}
-    {item.result && <section><strong>已记录的结果／结局</strong><p style={{ whiteSpace: 'pre-wrap' }}>{item.result}</p></section>}
-    {error && <p role="status">{error}</p>}
-    {open && !chronicle && !error && <p>正在翻开游玩记录…</p>}
-    {chronicle?.chapters.map((chapter, chapterIndex) => <details className="machine-life-chapter" key={`${chapter.key}-${chapterIndex}`}>
-      <summary>{chapter.title} <small>{chapter.steps.length} 步</small></summary>
-      {chapter.steps.map(step => <details className="machine-life-step" key={step.node_id}>
-        <summary>第 {step.index} 步 · {step.status === 'completed' ? (step.choice || step.action || '继续游玩') : '结果未确认'} <small>{step.at.slice(11, 16)}</small></summary>
-        {step.status !== 'completed' ? <p>这一步执行失败或中断，没有已确认的游戏结果；不会把未完成的选择写成剧情。</p> : <>
-          {step.scene && <section><strong>行动前的画面</strong><p>{step.scene}</p></section>}
-          {step.options.length > 0 && <section><strong>当时可见的全部选项</strong><ol>{step.options.map((option, index) => <li key={`${index}-${option.label}`} className={option.label === step.choice ? 'selected' : ''}><span>{option.label}</span>{option.text && <span> · {option.text}</span>}{option.label === step.choice && <em> ← AI 选择</em>}</li>)}</ol></section>}
-          <section><strong>AI 的选择</strong><p>{step.choice || '当时未单独记录选择文字'}</p></section>
-          <section><strong>选择原因</strong><p>{step.reason || '当时未记录原因'}</p></section>
-          <section><strong>节点结局／后续画面</strong><p>{step.outcome || step.result_summary || '没有可展示的返回画面'}</p></section>
-          {step.reflection && <section><strong>AI 的节点感想</strong><p>{step.reflection}</p></section>}
-        </>}
-      </details>)}
-    </details>)}
-  </details>;
+  const statusText = ({ fishing: '持续收集', delve: '持续探索', burger: '持续经营', garden_cat: '持续养护' } as Record<string, string>)[item.game]
+    || (item.completed ? '已完成' : '进行中');
+
+  return (
+    <details
+      className="game-playthrough"
+      onToggle={event => {
+        if (event.target === event.currentTarget) setOpen(event.currentTarget.open);
+      }}
+    >
+      <summary>
+        <span>槽位 #{item.slot} · {statusText} · {item.steps} 步</span>
+        <small>{item.last_played_at.slice(0, 16).replace('T', ' ')}</small>
+      </summary>
+      {item.summary && <p className="game-playthrough-summary">本段心得：{item.summary}</p>}
+      {item.result && (
+        <section className="game-playthrough-result">
+          <strong>已记录的结果／结局</strong>
+          <p>{item.result}</p>
+        </section>
+      )}
+      {error && <p className="game-playthrough-state" role="status">{error}</p>}
+      {open && !chronicle && !error && <p className="game-playthrough-state">正在翻开游玩记录…</p>}
+      {chronicle?.chapters.map((chapter, chapterIndex) => (
+        <details className="game-playthrough-chapter" key={`${chapter.key}-${chapterIndex}`}>
+          <summary>
+            <span>{chapter.title}</span>
+            <small>{chapter.steps.length} 步</small>
+          </summary>
+          {chapter.steps.map(step => (
+            <details className="game-playthrough-step" key={step.node_id}>
+              <summary>
+                <span>第 {step.index} 步 · {step.status === 'completed' ? (step.choice || step.action || '继续游玩') : '结果未确认'}</span>
+                <small>{step.at.slice(11, 16)}</small>
+              </summary>
+              {step.status !== 'completed' ? (
+                <p className="game-playthrough-state">这一步执行失败或中断，没有已确认的游戏结果；不会把未完成的选择写成剧情。</p>
+              ) : (
+                <>
+                  {step.scene && <section><strong>行动前的画面</strong><p>{step.scene}</p></section>}
+                  {step.options.length > 0 && (
+                    <section>
+                      <strong>当时可见的全部选项</strong>
+                      <ol>
+                        {step.options.map((option, index) => (
+                          <li key={`${index}-${option.label}`} className={option.label === step.choice ? 'selected' : ''}>
+                            <span>{option.label}</span>
+                            {option.text && <span> · {option.text}</span>}
+                            {option.label === step.choice && <em> ← K 选择</em>}
+                          </li>
+                        ))}
+                      </ol>
+                    </section>
+                  )}
+                  <section><strong>K 的选择</strong><p>{step.choice || '当时未单独记录选择文字'}</p></section>
+                  <section><strong>选择原因</strong><p>{step.reason || '当时未记录原因'}</p></section>
+                  <section><strong>节点结局／后续画面</strong><p>{step.outcome || step.result_summary || '没有可展示的返回画面'}</p></section>
+                  {step.reflection && <section><strong>K 的节点感想</strong><p>{step.reflection}</p></section>}
+                </>
+              )}
+            </details>
+          ))}
+        </details>
+      ))}
+    </details>
+  );
 }

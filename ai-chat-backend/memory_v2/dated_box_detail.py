@@ -7,7 +7,8 @@ from time_utils import TIMEZONE
 from .continuation_content import content_terms
 from .day_boxes import load_day_boxes
 from .material_readers import Material
-from .material_routing import CLOCK, DAY_PERIODS, EXAMPLES, dated_comparison
+from .material_routing import (CLOCK, EXAMPLES, dated_comparison,
+                               match_day_period, matches_active_period)
 from .source_time import instant
 
 
@@ -17,11 +18,12 @@ _FACT = ('那件事当时为什么要这样做，最后做成了吗？', '那时
          '当时提到的几样东西分别是什么？')
 
 
-def select_details(rows, question, day, scorer, limit, *, required_parts=()):
+def select_details(rows, question, day, scorer, limit, *, required_parts=(),
+                   period=(), active_date_only=False):
     """Use real source times, distinctive words for this day, and the box text."""
     clock = CLOCK.search(question)
     minute = (int(clock[1]), int(clock[2])) if clock else None
-    periods = [hours for pattern, hours in DAY_PERIODS if re.search(pattern, question)]
+    matched_period = tuple(period) if period else ((match_day_period(question) or (None, ()))[1])
     spoken = re.search(r'(?<![\d零一二两三四五六七八九十])([零一二两三四五六七八九十]{1,3}|\d{1,2})点', question)
     hours = None
     if spoken:
@@ -32,10 +34,19 @@ def select_details(rows, question, day, scorer, limit, *, required_parts=()):
     zone = ZoneInfo(TIMEZONE)
     options = []
     for row in rows:
-        stamps = [instant(ts).astimezone(zone) for ts in row['source_times']]
-        if any(s.date().isoformat() == day and (minute is None or (s.hour, s.minute) == minute)
-               and (hours is None or s.hour in hours)
-               and (len(periods) != 1 or s.hour in periods[0]) for s in stamps):
+        def _stamp_ok(ts):
+            s = instant(ts).astimezone(zone)
+            if minute is not None and (s.hour, s.minute) != minute:
+                return False
+            if hours is not None and s.hour not in hours:
+                return False
+            if matched_period and active_date_only:
+                return matches_active_period(ts, day, matched_period)
+            if s.date().isoformat() != day:
+                return False
+            return (not matched_period) or (s.hour in matched_period)
+
+        if any(_stamp_ok(ts) for ts in row['source_times']):
             options.append(row)
     if not options or limit < 1:
         return []
@@ -145,7 +156,11 @@ def read_dated_details(service, query, day, before, reference_date, limit, *, la
     excluded = set(query.exclude_message_ids)
     rows = []
     source = service.source.chat
-    for active_day in source.active_dates_on_calendar_day(session_id, day):
+    active_date_only = getattr(query, 'date_basis', 'calendar_date') == 'active_date'
+    period_match = match_day_period(query.text)
+    period = tuple(getattr(query, 'requested_hours', ()) or (period_match[1] if period_match else ()))
+    active_days = (day,) if active_date_only else source.active_dates_on_calendar_day(session_id, day)
+    for active_day in active_days:
         if active_day in query.exclude_active_dates:
             continue
         value = load_day_boxes(active_day, memory_paths=service.memory_paths, authority_source=source,
@@ -153,7 +168,9 @@ def read_dated_details(service, query, day, before, reference_date, limit, *, la
         if value and instant(value['created_at']) < before:
             rows.extend(row for row in value['items'] if row['summary'] and row['session_id'] == session_id
                         and not excluded.intersection(row['message_ids']))
-    chosen = select_details(rows, question, day, service.semantic_index, limit, required_parts=required_parts)
+    chosen = select_details(rows, question, day, service.semantic_index, limit,
+                            required_parts=required_parts, period=period,
+                            active_date_only=active_date_only)
     if not chosen and allow_scene_originals and len(required_parts) == 2:
         return _scene_exchange(service, rows, required_parts, day, before, session_id, limit)
     boxes = [Material('event', 'event:' + row['event_ids'][0], day + ' · ' + row['summary'],

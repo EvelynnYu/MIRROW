@@ -13,6 +13,11 @@ from typing import Optional, List, Dict, Any
 from neuron_registry import neuron_trace
 from .sentinel_event_history import render_today_event_history
 from .sentinel_prompt import SentinelPrompt
+from .phone_sensor_format import (
+    MOTION_CN as _MOTION_CN,
+    POSTURE_CN as _POSTURE_CN,
+    format_light_observation,
+)
 from .sentinel_grounding import (
     GroundingResult,
     SentinelFactContract,
@@ -222,8 +227,18 @@ class SentinelSummarizer:
         elif snapshot.wifi_connected is not None:
             data_parts.append("WiFi:当前状态暂不可用")
         input_fresh = not snapshot.is_stale("input_idle", 180)
+        input_blocked = bool(getattr(snapshot, "input_origin_blocked", False)) if input_fresh else False
         idle = snapshot.input_idle_seconds if input_fresh else None
-        if idle is not None:
+        if input_blocked:
+            reason = getattr(snapshot, "input_origin_block_reason", None) or "前台权限隔离或反作弊限制"
+            sys_idle = getattr(snapshot, "system_input_idle_seconds", None)
+            if sys_idle is not None and sys_idle < 120:
+                data_parts.append(f"键鼠来源受限({reason}；系统层面近期有键鼠输入，未区分本机/远控)")
+            elif sys_idle is not None:
+                data_parts.append(f"键鼠来源受限({reason}；系统层面已空闲{sys_idle/60:.0f}min)")
+            else:
+                data_parts.append(f"键鼠来源受限({reason}，无法读取键鼠活跃情况)")
+        elif idle is not None:
             data_parts.append("键鼠活跃" if idle < 120 else f"键鼠空闲{idle/60:.0f}min")
         elif not input_fresh and getattr(snapshot, "input_origin_available", False):
             data_parts.append("键鼠来源数据已过期")
@@ -256,26 +271,30 @@ class SentinelSummarizer:
         if running_summary and not snapshot.is_stale("running_processes", 600):
             age = source_freshness.get("running_processes", "")
             data_parts.append(f"电脑进程存在（含后台，不代表人类伙伴正在使用）:{running_summary}{age}")
-        # 手机姿态/运动/环境（2026-08-24 AionsHome 移植；常驻状态被 _SUMMARIZE_PROMPT 的
-        # "只描述变化"规则自然忽略，仅在变化/异常时 Flash 会用到）
-        _POSTURE_CN = {
-            "face_up": "平放朝上", "face_down": "扣放", "portrait": "竖屏",
-            "portrait_upside_down": "倒竖屏", "landscape_left": "左横屏",
-            "landscape_right": "右横屏", "landscape": "横屏", "tilted": "倾斜",
-        }
-        _MOTION_CN = {"still": "静止", "slight": "轻微晃动", "moving": "移动中", "strong": "明显晃动"}
-        _LIGHT_CN = {"dark": "环境黑暗", "dim": "环境较暗", "normal": "环境正常", "bright": "环境明亮"}
+        # 手机姿态/运动/环境（2026-08-24 AionsHome 移植，2026-12 对齐双光感；常驻状态被
+        # _SUMMARIZE_PROMPT 的"只描述变化"规则自然忽略，仅在变化/异常时 Flash 会用到）
         sensor_fresh = not snapshot.is_stale("sensor", 600)
-        posture = _POSTURE_CN.get(getattr(snapshot, 'phone_posture', None) or "") if sensor_fresh else None
-        if posture:
-            age = source_freshness.get("sensor", "")
-            data_parts.append(f"手机姿态:{posture}{age}")
-        motion = _MOTION_CN.get(getattr(snapshot, 'phone_motion', None) or "") if sensor_fresh else None
-        if motion:
-            data_parts.append(f"手机运动:{motion}")
-        light = _LIGHT_CN.get(getattr(snapshot, 'phone_light', None) or "") if sensor_fresh else None
-        if light:
-            data_parts.append(light)
+        if sensor_fresh:
+            sensor_age = source_freshness.get("sensor", "")
+            sensor_tagged = False
+            posture = _POSTURE_CN.get(getattr(snapshot, 'phone_posture', None) or "")
+            if posture:
+                data_parts.append(f"手机姿态:{posture}{sensor_age}")
+                sensor_tagged = True
+            motion = _MOTION_CN.get(getattr(snapshot, 'phone_motion', None) or "")
+            if motion:
+                tag = "" if sensor_tagged else sensor_age
+                data_parts.append(f"手机运动:{motion}{tag}")
+                sensor_tagged = True
+            light_text = format_light_observation(
+                getattr(snapshot, 'phone_light', None),
+                lux=getattr(snapshot, 'phone_light_lux', None),
+                occluded=bool(getattr(snapshot, 'phone_light_occluded', False)),
+                source=getattr(snapshot, 'phone_light_source', None),
+            )
+            if light_text:
+                tag = "" if sensor_tagged else sensor_age
+                data_parts.append(f"手机光线:{light_text}{tag}")
         # 远程控制软件进程只表示能力存在，当前远控行为以 Raw Input 的
         # remote_input_idle_seconds 为准；不要把常驻软件描述成正在控制。
         if (getattr(snapshot, 'remote_control_active', None)
@@ -316,10 +335,6 @@ class SentinelSummarizer:
         for observation in getattr(snapshot, "semantic_observations", None) or []:
             if isinstance(observation, dict) and observation.get("text"):
                 data_parts.append(f"跨源对照:{observation['text']}")
-        if snapshot.is_period:
-            data_parts.append(f"生理期第{snapshot.period_day or '?'}天")
-        else:
-            data_parts.append("非生理期")
         data_line = "、".join(data_parts)
         from miband.context import facts as band_facts
         band_observation = band_facts()

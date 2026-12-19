@@ -7,8 +7,9 @@ import sqlite3
 from zoneinfo import ZoneInfo
 
 from time_utils import TIMEZONE
-from .material_readers import Material, read_day, read_diary, read_frequency, read_original
-from .material_routing import APPROXIMATE, CLOCK, DAY_PERIODS, LAST_DIALOGUE, choose_materials, dated_comparison
+from .material_readers import Material, read_day, read_diary, read_frequency, read_original, read_period
+from .material_routing import (APPROXIMATE, CLOCK, LAST_DIALOGUE,
+                               choose_materials, dated_comparison, match_day_period)
 from .recall import RecallResult
 from .recall_context import RecallContextPolicy, build_recall_context
 from .recall_evidence import RecallEvidenceBundle, RecallEvidencePolicy
@@ -27,6 +28,7 @@ def _merge(projection, materials):
     events = list(projection.rendered_event_ids)
     blocks = [projection.text] if projection.text else []
     visible = []
+    visible_texts = []
     truncated = projection.truncated
     for item in materials:
         if item.entries and set(item.event_ids).intersection(events):
@@ -53,11 +55,14 @@ def _merge(projection, materials):
         mids.extend(item.message_ids)
         events.extend(item.event_ids)
         visible.append((item.layer, item.key, item.message_ids, item.event_ids))
+        visible_texts.append((item.layer, item.key, body))
     return replace(projection, text='\n\n'.join(blocks), rendered_documents=tuple(docs),
         rendered_layers=tuple(layers), rendered_hit_count=projection.rendered_hit_count + len(visible),
         rendered_source_message_ids=tuple(dict.fromkeys(mids)), rendered_event_ids=tuple(dict.fromkeys(events)),
         rendered_anchor_message_ids=tuple(dict.fromkeys(anchors)),
-        routed_materials=projection.routed_materials + tuple(visible), truncated=truncated)
+        routed_materials=projection.routed_materials + tuple(visible),
+        routed_material_texts=projection.routed_material_texts + tuple(visible_texts),
+        truncated=truncated)
 
 
 def automatic_projection(service, query, envelope, reference_date, anchor, limit, policy, force_detail, recent):
@@ -116,6 +121,7 @@ def automatic_projection(service, query, envelope, reference_date, anchor, limit
             lanes = ('event',)
             query = replace(query, located_box_id=located)
     material = []
+    period_match = match_day_period(focus.clause if focus else query.text)
     from .frequency_ordinal import ordinal_followup, ordinal_request, read_ordinal
     request = ordinal_request(query.text)
     if request and limit > 0:
@@ -158,13 +164,26 @@ def automatic_projection(service, query, envelope, reference_date, anchor, limit
                         items.extend(page)
                         continue
                     boxes = read_day(service.source.chat, service.memory_paths, d, before=before,
-                                     excluded_ids=excluded, question=plan.day_detail, scorer=service.semantic_index)
+                                     excluded_ids=excluded, question=plan.day_detail or query.text,
+                                     scorer=service.semantic_index,
+                                     period=period_match[1] if (period_match and plan.date_from == plan.date_to) else ())
                     items.extend(boxes)
                     if lane == 'day' and not boxes and private_dialogue:
                         for entry in read_diary(service.source.chat, d, before):
                             items.append(replace(entry, text='当天完整的盒时间线暂不可读。\n' + entry.text))
             elif lane == 'frequency':
                 items = read_frequency(service, query.text, plan.date_from, plan.date_to, today)
+            elif lane == 'period':
+                items = read_period(
+                    service.memory_paths,
+                    plan.date_from,
+                    plan.date_to,
+                    today=today,
+                    query_text=query.text,
+                    reference_date=reference_date,
+                    time_expressions=plan.routing.time_expressions if plan.routing else (),
+                    scorer=service.semantic_index,
+                )
             elif lane == 'affect':
                 from .affect_retrieval import routed_affect
                 items = [Material('affect', row['event_id'], row['text'], tuple(row['message_ids']),
@@ -182,12 +201,15 @@ def automatic_projection(service, query, envelope, reference_date, anchor, limit
         except (OSError, sqlite3.Error, ValueError, RuntimeError) as exc:
             log.info("Memory material %s unavailable (%s)", lane, type(exc).__name__)
             fallback.add(lane)
-    event_fallback = fallback.intersection({'diary', 'original'})
+    event_fallback = fallback.intersection({'diary', 'original', 'period'})
     if 'frequency' in fallback and plan.date_from and plan.date_from == plan.date_to:
         event_fallback.add('frequency')
     search = set(lanes).intersection({'event', 'episode_count', 'outcome', 'dated_event', 'detail', 'cognition'}) or event_fallback
     if plan.day_detail and any(m.layer == 'day' for m in material):
         search = search.difference({'event', 'dated_event', 'detail'})
+    ambiguous_support = None
+    full_policy = policy or RecallContextPolicy()
+    episode_policy = full_policy
     if search:
         past_question = plan.date_to and plan.date_to < today and plan.asks_detail
         if plan.date_from and (set(lanes).intersection({'dated_event', 'detail', 'outcome', 'episode_count'})
@@ -197,25 +219,30 @@ def automatic_projection(service, query, envelope, reference_date, anchor, limit
             query = replace(query, date_from=plan.date_from, date_to=plan.date_to, date_basis='active_date',
                             comparison_text=comparison, speaker_comparison_text=named)
             if private_dialogue:
-                by_dialogue = bool(last_day or re.search(r'那(?:晚|天)(?:我们|咱们)?聊', query.text))
+                is_night_period = bool(period_match and period_match[0] == 'night')
+                by_dialogue = bool(
+                    last_day or is_night_period
+                    or re.search(r'(?:那|昨|前)(?:晚|夜|天(?:晚上)?)(?:我们|咱们)?聊', query.text)
+                )
                 query = replace(query, date_basis='active_date' if by_dialogue else 'calendar_date',
                                 use_event_dates=not by_dialogue and not re.search(r'说过|提到|说的|聊过', query.text))
-                if query.located_box_id or (focus and focus.term):
+                if (query.located_box_id or (focus and focus.term)) and not is_night_period:
                     query = replace(query, date_basis='calendar_date', use_event_dates=False)
-                if lanes == ('dated_event',) and plan.date_from == plan.date_to:
-                    periods = [tuple(hours) for pattern, hours in DAY_PERIODS if re.search(pattern, comparison)]
-                    if focus and focus.hours:
-                        periods = [focus.hours]
-                        if not query.located_box_id:
-                            query = replace(query, required_report_hours=focus.hours)
-                    if len(periods) == 1:
-                        query = replace(query, requested_hours=periods[0])
-                        if not query.located_box_id and not APPROXIMATE.search(query.text) and plan.date_to < today:
-                            from .day_boxes import focused_day_box
-                            located = focused_day_box(service.source.chat, service.memory_paths, plan.date_from,
-                                                      before, excluded, comparison, service.semantic_index)
-                            if located:
-                                query = replace(query, located_box_id=located, located_box_reason='dated_box_focus')
+                if plan.date_from == plan.date_to:
+                    period_hours = (focus.hours if (focus and focus.hours)
+                                    else (period_match[1] if period_match else ()))
+                    if period_hours:
+                        query = replace(query, requested_hours=period_hours)
+                        if ((focus and focus.hours) or is_night_period) and not query.located_box_id and not APPROXIMATE.search(query.text):
+                            query = replace(query, required_report_hours=period_hours)
+                    if (lanes == ('dated_event',) and period_hours and not query.located_box_id
+                            and not APPROXIMATE.search(query.text) and plan.date_to < today):
+                        from .day_boxes import focused_day_box
+                        located = focused_day_box(service.source.chat, service.memory_paths, plan.date_from,
+                                                  before, excluded, comparison, service.semantic_index,
+                                                  period=period_hours, active_date_only=by_dialogue)
+                        if located:
+                            query = replace(query, located_box_id=located, located_box_reason='dated_box_focus')
                 if plan.date_from == plan.date_to and APPROXIMATE.search(query.text):
                     target = date.fromisoformat(plan.date_from)
                     query = replace(query, date_from=(target-timedelta(days=2)).isoformat(),
@@ -226,8 +253,9 @@ def automatic_projection(service, query, envelope, reference_date, anchor, limit
                 (past_question or (not plan.date_from and plan.asks_detail))):
             query = replace(query, compare_box_passages=True)
         detail = force_detail if force_detail is not None else 'original' in fallback or 'detail' in lanes
-        evidence_policy = (RecallEvidencePolicy(max_anchors_per_hit=2, before=0, after=0,
-                           max_message_chars=500, paired_speakers=True) if 'detail' in lanes or 'original' in fallback else None)
+        evidence_policy = (RecallEvidencePolicy(max_anchors_per_hit=2, before=2, after=2,
+                           max_message_chars=500, max_block_chars=2400, paired_speakers=True)
+                           if 'detail' in lanes or 'original' in fallback else None)
         execution = run_shadow_recall(service.index, service.source, query, reference_date=reference_date,
             limit=limit, force_source_detail=detail if service.semantic_index else force_detail,
             evidence_policy=evidence_policy, query_envelope=envelope, routing=plan.routing,
@@ -261,6 +289,7 @@ def automatic_projection(service, query, envelope, reference_date, anchor, limit
                        if row.role in ('user', 'assistant') and row.source_kind == 'chat'][-4:]
             if current:
                 support = max(service.semantic_index.score_dialogue(query.text, current))
+                ambiguous_support = support
                 # An ordinary reply already has this recent dialogue. Add older
                 # records only when they supply a stronger, independent cue.
                 hits = tuple(h for h in result.hits if h.direct_match or h.contextual_reason or
@@ -276,7 +305,7 @@ def automatic_projection(service, query, envelope, reference_date, anchor, limit
         episode_cap = max(600, full_policy.max_total_chars - reserved)
         episode_policy = replace(full_policy, max_total_chars=episode_cap,
                                  max_summary_chars=min(episode_cap, full_policy.max_summary_chars))
-        if lanes == ('episode_count',):
+        if lanes == ('episode_count',) and plan.asks_detail:
             episode_policy = replace(episode_policy, max_hits=1)
         if (private_dialogue and anchor and lanes == ('event',) and plan.past_clause
                 and not query.source_match_box_ids and not query.located_box_id and not plan.second_event
@@ -364,4 +393,28 @@ def automatic_projection(service, query, envelope, reference_date, anchor, limit
         except (OSError, sqlite3.Error, ValueError, RuntimeError) as exc:
             log.info("Dated box details unavailable (%s)", type(exc).__name__)
     # Open Loop already contributes the current concerns in the chat recipe.
+    if service.semantic_index is not None:
+        from .episode_node_reading import apply_episode_node_overlay
+        try:
+            projection, material, lanes = apply_episode_node_overlay(
+                service,
+                query,
+                execution,
+                projection,
+                anchor=anchor,
+                reference_date=reference_date,
+                full_policy=full_policy,
+                episode_policy=episode_policy,
+                lanes=lanes,
+                materials=material,
+                before=before,
+                today=today,
+                excluded=excluded,
+                event_fallback=event_fallback,
+                ambiguous_support=ambiguous_support,
+                limit=limit,
+                automatic=True,
+            )
+        except (OSError, sqlite3.Error, ValueError, RuntimeError) as exc:
+            log.info("Episode node recall unavailable (%s)", type(exc).__name__)
     return replace(execution, material_lanes=lanes), _merge(projection, material)

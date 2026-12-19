@@ -1,4 +1,4 @@
-import { browserLinkProps } from './WorkshopGiftCard';
+import { browserLinkProps } from './browserLink';
 import { useEffect, useRef } from 'react';
 import WorkshopExhibit from './WorkshopExhibit';
 import type { Work } from './cabinet';

@@ -58,6 +58,33 @@ def _document_key(document: RecallDocument) -> str:
     return f"{document.source_layer}\x1f{document.document_id}"
 
 
+def _document_digest(document: RecallDocument) -> str:
+    digest = hashlib.sha256()
+    for part in (
+        document.source_layer,
+        document.active_date_from,
+        document.active_date_to,
+        document.date_from,
+        document.date_to,
+        document.search_text,
+    ):
+        digest.update(str(part).encode("utf-8"))
+        digest.update(b"\0")
+    return digest.hexdigest()
+
+
+def _fts_row(document: RecallDocument) -> tuple[str, str, str, str, str, str, str]:
+    return (
+        _document_key(document),
+        document.source_layer,
+        document.active_date_from,
+        document.active_date_to,
+        document.date_from,
+        document.date_to,
+        " ".join(_fts_tokens(document.search_text)),
+    )
+
+
 class SQLiteFTSCandidateSelector:
     """Select a bounded lexical shortlist without becoming a fact source."""
 
@@ -90,6 +117,7 @@ class SQLiteFTSCandidateSelector:
             ).fetchone()
             if schema_row is not None and str(schema_row["value"]) != _INDEX_SCHEMA_VERSION:
                 self._connection.execute("DROP TABLE IF EXISTS recall_documents_fts")
+                self._connection.execute("DROP TABLE IF EXISTS recall_document_digests")
                 self._connection.execute("DELETE FROM recall_index_meta")
             self._connection.execute(
                 "CREATE VIRTUAL TABLE IF NOT EXISTS recall_documents_fts USING fts5("
@@ -97,6 +125,10 @@ class SQLiteFTSCandidateSelector:
                 "active_date_from UNINDEXED, active_date_to UNINDEXED, "
                 "date_from UNINDEXED, date_to UNINDEXED, tokens, "
                 "tokenize='unicode61 remove_diacritics 2')"
+            )
+            self._connection.execute(
+                "CREATE TABLE IF NOT EXISTS recall_document_digests ("
+                "document_key TEXT PRIMARY KEY, digest TEXT NOT NULL, fts_rowid INTEGER NOT NULL)"
             )
             self._connection.execute(
                 "INSERT INTO recall_index_meta(key, value) VALUES('schema_version', ?) "
@@ -115,11 +147,35 @@ class SQLiteFTSCandidateSelector:
             digest.update(b"\0")
         return digest.hexdigest()
 
+    def _rebuild_all(self, current_by_key: dict[str, tuple[RecallDocument, str]]) -> None:
+        rows = [_fts_row(document) for document, _ in current_by_key.values()]
+        self._connection.execute("DELETE FROM recall_documents_fts")
+        self._connection.execute("DELETE FROM recall_document_digests")
+        self._connection.executemany(
+            "INSERT INTO recall_documents_fts("
+            "document_key, source_layer, active_date_from, active_date_to, "
+            "date_from, date_to, tokens) VALUES (?, ?, ?, ?, ?, ?, ?)",
+            rows,
+        )
+        rowid_by_key = {
+            str(row["document_key"]): int(row["rowid"])
+            for row in self._connection.execute(
+                "SELECT rowid, document_key FROM recall_documents_fts"
+            ).fetchall()
+        }
+        self._connection.executemany(
+            "INSERT INTO recall_document_digests(document_key, digest, fts_rowid) VALUES (?, ?, ?)",
+            [
+                (key, digest, rowid_by_key[key])
+                for key, (_, digest) in current_by_key.items()
+            ],
+        )
+
     def synchronize(self, documents: Sequence[RecallDocument]) -> bool:
         """Make the sidecar reflect the current materialized read model.
 
-        Returns True when rows were rebuilt.  A matching persisted revision is
-        reused across process restarts.
+        Returns True when rows were rebuilt or incrementally updated.  A
+        matching persisted revision is reused across process restarts.
         """
 
         revision = self._documents_revision(documents)
@@ -132,32 +188,71 @@ class SQLiteFTSCandidateSelector:
             if stored is not None and str(stored["value"]) == revision:
                 self._revision = revision
                 return False
-            rows = [
-                (
-                    _document_key(document),
-                    document.source_layer,
-                    document.active_date_from,
-                    document.active_date_to,
-                    document.date_from,
-                    document.date_to,
-                    " ".join(_fts_tokens(document.search_text)),
-                )
+            existing_rows = self._connection.execute(
+                "SELECT document_key, digest, fts_rowid FROM recall_document_digests"
+            ).fetchall()
+            existing = {
+                str(row["document_key"]): (str(row["digest"]), int(row["fts_rowid"]))
+                for row in existing_rows
+            }
+            fts_count = int(
+                self._connection.execute("SELECT COUNT(*) FROM recall_documents_fts").fetchone()[0]
+            )
+            current_by_key = {
+                _document_key(document): (document, _document_digest(document))
                 for document in documents
+            }
+            removed_keys = existing.keys() - current_by_key.keys()
+            changed_keys = [
+                key
+                for key, (_, digest) in current_by_key.items()
+                if key not in existing or existing[key][0] != digest
             ]
+            total_diff = len(removed_keys) + len(changed_keys)
+            use_incremental = (
+                bool(existing)
+                and len(existing) == fts_count
+                and total_diff > 0
+                and total_diff < max(1, len(current_by_key) // 2)
+            )
             with self._connection:
-                self._connection.execute("DELETE FROM recall_documents_fts")
-                self._connection.executemany(
-                    "INSERT INTO recall_documents_fts("
-                    "document_key, source_layer, active_date_from, active_date_to, "
-                    "date_from, date_to, tokens) VALUES (?, ?, ?, ?, ?, ?, ?)",
-                    rows,
-                )
+                if use_incremental:
+                    delete_keys = set(removed_keys) | (set(changed_keys) & existing.keys())
+                    for key in delete_keys:
+                        self._connection.execute(
+                            "DELETE FROM recall_documents_fts WHERE rowid=?",
+                            (existing[key][1],),
+                        )
+                        self._connection.execute(
+                            "DELETE FROM recall_document_digests WHERE document_key=?",
+                            (key,),
+                        )
+                    for key in changed_keys:
+                        document, digest = current_by_key[key]
+                        cursor = self._connection.execute(
+                            "INSERT INTO recall_documents_fts("
+                            "document_key, source_layer, active_date_from, active_date_to, "
+                            "date_from, date_to, tokens) VALUES (?, ?, ?, ?, ?, ?, ?)",
+                            _fts_row(document),
+                        )
+                        self._connection.execute(
+                            "INSERT OR REPLACE INTO recall_document_digests("
+                            "document_key, digest, fts_rowid) VALUES (?, ?, ?)",
+                            (key, digest, int(cursor.lastrowid)),
+                        )
+                else:
+                    self._rebuild_all(current_by_key)
                 self._connection.execute(
                     "INSERT INTO recall_index_meta(key, value) "
                     "VALUES('documents_revision', ?) "
                     "ON CONFLICT(key) DO UPDATE SET value=excluded.value",
                     (revision,),
                 )
+            if self.cache_path != ":memory:":
+                page_count = int(self._connection.execute("PRAGMA page_count").fetchone()[0])
+                freelist_count = int(self._connection.execute("PRAGMA freelist_count").fetchone()[0])
+                if freelist_count > max(1024, page_count // 4):
+                    self._connection.execute("VACUUM")
             self._revision = revision
             return True
 

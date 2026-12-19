@@ -35,7 +35,19 @@ function getFirstDayOfWeek(year: number, month: number): number {
 }
 
 function formatMonthYear(year: number, month: number): string {
-  return `${year}年${month}月`;
+  return `${year} 年 ${month} 月`;
+}
+
+function clampFloatPosition(x: number, y: number, width = 260, height = 160) {
+  if (typeof window === 'undefined') return { x, y };
+  return {
+    x: Math.max(12, Math.min(x, window.innerWidth - width)),
+    y: Math.max(12, Math.min(y, window.innerHeight - height)),
+  };
+}
+
+function formatDateStr(year: number, month: number, day: number): string {
+  return `${year}-${String(month).padStart(2, '0')}-${String(day).padStart(2, '0')}`;
 }
 
 // ── Props ─────────────────────────────────────────────
@@ -77,6 +89,7 @@ const CalendarGrid: React.FC<CalendarGridProps> = ({
 }) => {
   const today = new Date();
   const todayStr = `${today.getFullYear()}-${String(today.getMonth() + 1).padStart(2, '0')}-${String(today.getDate()).padStart(2, '0')}`;
+  const isCurrentMonth = year === today.getFullYear() && month === today.getMonth() + 1;
 
   // Period drag state
   const [dragging, setDragging] = useState(false);
@@ -113,9 +126,7 @@ const CalendarGrid: React.FC<CalendarGridProps> = ({
     rows.push(cells.slice(i, i + 7));
   }
 
-  const getDateString = (day: number): string => {
-    return `${year}-${String(month).padStart(2, '0')}-${String(day).padStart(2, '0')}`;
-  };
+  const getDateString = (day: number): string => formatDateStr(year, month, day);
 
   const getEventsForDay = (day: number): CalendarEventData[] => {
     return eventsByDay[day] || [];
@@ -134,8 +145,9 @@ const CalendarGrid: React.FC<CalendarGridProps> = ({
   }, []);
 
   // Mouse handlers for period drag
-  const handleMouseDown = useCallback((day: number) => {
-    const dateStr = getDateString(day);
+  const handleMouseDown = useCallback((e: React.MouseEvent, day: number) => {
+    if (e.button !== 0) return;
+    const dateStr = formatDateStr(year, month, day);
     dragRef.current = { startDate: dateStr, startDay: day };
     longPressTimer.current = setTimeout(() => {
       setDragging(true);
@@ -145,7 +157,7 @@ const CalendarGrid: React.FC<CalendarGridProps> = ({
   }, [year, month]);
 
   const handleMouseEnter = useCallback((day: number) => {
-    const dateStr = getDateString(day);
+    const dateStr = formatDateStr(year, month, day);
     if (dragging && dragRef.current) {
       const startDay = dragRef.current.startDay;
       const endDay = day;
@@ -179,14 +191,15 @@ const CalendarGrid: React.FC<CalendarGridProps> = ({
   const handleContextMenu = useCallback((e: React.MouseEvent, day: number) => {
     e.preventDefault();
     e.stopPropagation();
-    const dateStr = getDateString(day);
-    const events = getEventsForDay(day);
+    const dateStr = formatDateStr(year, month, day);
+    const events = eventsByDay[day] || [];
     const periodEvent = events.find(ev => ev.event_type === 'period');
     const memorialEvent = events.find(ev => ev.event_type === 'memorial');
     const restEvent = events.find(ev => ev.event_type === 'rest_day');
+    const pos = clampFloatPosition(e.clientX, e.clientY, 180, 170);
     setContextMenu({
-      x: e.clientX,
-      y: e.clientY,
+      x: pos.x,
+      y: pos.y,
       dateStr,
       hasPeriod: !!periodEvent,
       periodEventId: periodEvent?.id,
@@ -218,8 +231,9 @@ const CalendarGrid: React.FC<CalendarGridProps> = ({
   const showTooltip = (e: React.MouseEvent, day: number) => {
     const evts = getEventsForDay(day);
     if (evts.length > 0 && !dragging) {
-      const rect = (e.target as HTMLElement).getBoundingClientRect();
-      setTooltip({ x: rect.right + 8, y: rect.bottom + 4, events: evts });
+      const rect = (e.currentTarget as HTMLElement).getBoundingClientRect();
+      const pos = clampFloatPosition(rect.right + 8, rect.bottom + 4, 270, 180);
+      setTooltip({ x: pos.x, y: pos.y, events: evts });
     }
   };
   const hideTooltip = () => setTooltip(null);
@@ -238,9 +252,20 @@ const CalendarGrid: React.FC<CalendarGridProps> = ({
     <div className="calendar-container" onMouseUp={handleMouseUp} onMouseLeave={handleMouseLeave}>
       {/* Header */}
       <div className="calendar-header">
-        <button className="calendar-nav-btn" onClick={goPrev}>‹</button>
-        <span className="calendar-month-label">{formatMonthYear(year, month)}</span>
-        <button className="calendar-nav-btn" onClick={goNext}>›</button>
+        <button type="button" className="calendar-nav-btn" onClick={goPrev} aria-label="上个月">‹</button>
+        <div className="cal-calendar-title-group">
+          <span className="calendar-month-label">{formatMonthYear(year, month)}</span>
+          {!isCurrentMonth && (
+            <button
+              type="button"
+              className="calendar-today-btn"
+              onClick={() => onMonthChange(today.getFullYear(), today.getMonth() + 1)}
+            >
+              今天
+            </button>
+          )}
+        </div>
+        <button type="button" className="calendar-nav-btn" onClick={goNext} aria-label="下个月">›</button>
       </div>
 
       {/* Weekday labels */}
@@ -266,6 +291,7 @@ const CalendarGrid: React.FC<CalendarGridProps> = ({
               const periodDayNum = periodEvent ? parseInt(periodEvent.emotion || '0', 10) : 0;
               const isFirstTwo = periodDayNum >= 1 && periodDayNum <= 2;
               const isLaterPeriod = periodDayNum >= 3;
+              const hasPeriod = Boolean(periodEvent);
               const isRestDay = events.some(e => e.event_type === 'rest_day');
               const inRange = isInDragRange(day);
               const todayClass = isToday(day) ? ' today' : '';
@@ -274,8 +300,12 @@ const CalendarGrid: React.FC<CalendarGridProps> = ({
               return (
                 <div
                   key={dateStr}
-                  className={`calendar-cell${todayClass}${inRange ? ' period-dragging' : ''}${hasEvents ? ' has-events' : ''}${dragging ? ' drag-mode' : ''}`}
-                  onMouseDown={() => handleMouseDown(day)}
+                  className={
+                    `calendar-cell${todayClass}${inRange ? ' period-dragging' : ''}` +
+                    `${hasEvents ? ' has-events' : ''}${hasMemorial ? ' has-memorial' : ''}` +
+                    `${hasPeriod ? ' is-period' : ''}${isRestDay ? ' is-rest' : ''}${dragging ? ' drag-mode' : ''}`
+                  }
+                  onMouseDown={(e) => handleMouseDown(e, day)}
                   onMouseEnter={(e) => { handleMouseEnter(day); showTooltip(e, day); }}
                   onMouseMove={(e) => showTooltip(e, day)}
                   onMouseLeave={hideTooltip}
@@ -287,12 +317,13 @@ const CalendarGrid: React.FC<CalendarGridProps> = ({
                   onContextMenu={(e) => handleContextMenu(e, day)}
                 >
                   <span className="calendar-day-num">{day}</span>
-                  {hasEvents && <>
+                  <span className="calendar-dots" aria-hidden="true">
                     {hasMemorial && <span className="calendar-dot dot-memorial" />}
                     {isFirstTwo && <span className="calendar-dot dot-period-deep" />}
                     {isLaterPeriod && <span className="calendar-dot dot-period-light" />}
+                    {!isFirstTwo && !isLaterPeriod && hasPeriod && <span className="calendar-dot dot-period-deep" />}
                     {isRestDay && <span className="calendar-dot dot-rest" />}
-                  </>}
+                  </span>
                 </div>
               );
             })}
@@ -314,7 +345,7 @@ const CalendarGrid: React.FC<CalendarGridProps> = ({
                 <span className={`tooltip-type-badge ${ev.event_type}`}>
                   {ev.event_type === 'memorial' ? '纪念日' : ev.event_type === 'period' ? '生理期' : '休息日'}
                 </span>
-                <span className="tooltip-creator">{ev.creator === 'AI' ? 'AI创建' : '人类伙伴创建'}</span>
+                <span className="tooltip-creator">{ev.creator === 'AI' ? 'K创建' : '人类伙伴创建'}</span>
               </div>
               <div className="tooltip-title">{ev.title}</div>
               {ev.description && <div className="tooltip-desc">{ev.description}</div>}
@@ -327,7 +358,7 @@ const CalendarGrid: React.FC<CalendarGridProps> = ({
       {dragging && (
         <div className="calendar-drag-bar">
           <span className="calendar-drag-hint">拖动选择生理期范围，松手确认</span>
-          <button className="calendar-drag-cancel" onClick={cancelDrag}>取消</button>
+          <button type="button" className="calendar-drag-cancel" onClick={cancelDrag}>取消</button>
         </div>
       )}
 
@@ -340,45 +371,49 @@ const CalendarGrid: React.FC<CalendarGridProps> = ({
           <div className="context-menu-header">{contextMenu.dateStr}</div>
           {contextMenu.memorialEventId && (
             <button
+              type="button"
               className="context-menu-item danger"
               onClick={() => {
                 onDeleteEvent(contextMenu.memorialEventId!);
                 setContextMenu(null);
               }}
             >
-              🗓️ 删除纪念日
+              删除纪念日
             </button>
           )}
           {contextMenu.restEventId && (
             <button
+              type="button"
               className="context-menu-item danger"
               onClick={() => {
                 onDeleteEvent(contextMenu.restEventId!);
                 setContextMenu(null);
               }}
             >
-              🌙 删除休息日
+              删除休息日
             </button>
           )}
           {contextMenu.hasPeriod ? (
             <button
+              type="button"
               className="context-menu-item danger"
               onClick={() => {
                 if (contextMenu.periodEventId) onDeleteEvent(contextMenu.periodEventId);
                 setContextMenu(null);
               }}
             >
-              🩸 取消生理期
+              取消生理期标记
             </button>
           ) : (
             <button
+              type="button"
               className="context-menu-item"
               onClick={() => {
                 onCreatePeriodDay(contextMenu.dateStr);
                 setContextMenu(null);
               }}
             >
-              🩸 标记生理期
+              标记生理期
             </button>
           )}
         </div>

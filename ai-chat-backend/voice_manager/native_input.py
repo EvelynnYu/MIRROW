@@ -49,7 +49,7 @@ async def transcript_fallback(user_input, history):
 def model_accepts_audio(model, base_url):
     # Main-chat Gemini profiles use native audio transport when selected.
     return bool(urlsplit(base_url).hostname and re.fullmatch(
-        r'(?:google/)?gemini-(?:4-(?:argon|carbon|hydrogen|neon|oxygen|helium)(?:-(?:high(?:-ci)?|thinking))?|3\.8-flash(?:-high)?)',
+        r'(?:google/)?gemini-(?:4-(?:argon|carbon|hydrogen|neon|oxygen)(?:-(?:high(?:-ci)?|thinking))?|(?:4-)?helium(?:-(?:high(?:-ci)?|thinking))?|3\.8-flash(?:-high)?)',
         str(model)))
 
 def record_mode(*, profile_id='', message_id='', mode='', reason=''):

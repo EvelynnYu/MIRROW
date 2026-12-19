@@ -254,6 +254,8 @@ def assess_input_origin_restriction(
 
     if not (state and state.available) or system_idle is None:
         return False, None
+    if getattr(state, "resume_suppressed", False):
+        return False, None
 
     last_packet_age = getattr(state, "last_packet_age", None)
     listening_seconds = getattr(state, "listening_seconds", None)

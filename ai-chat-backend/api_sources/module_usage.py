@@ -1,7 +1,7 @@
 """Day-level model usage and paged provider attempts, grouped by the recorded node."""
 from datetime import date, datetime, time, timedelta, timezone
 
-from .audit import DB_PATH, _db
+from .audit import DB_PATH, _ro_db
 from .catalog import AUDIT_NODE_LABELS, NODE_DETAILS, NODE_LABELS, RETIRED_WANDER_NODES
 
 MODULES = ("main", "wander", "sentinel")
@@ -24,8 +24,9 @@ def snapshot(day: date, module=None, before="", path=DB_PATH):
     cards = {key: dict(calls=0, input_reports=0, output_reports=0, input_tokens=None, output_tokens=None) for key in MODULES}
     nodes = []
     attempts = []
-    with _db(path) as db:
-        db.execute("BEGIN")
+    with _ro_db(path) as db:
+        if db is None:
+            return {"date": day.isoformat(), "cards": cards, "attempts": [], "next_cursor": None}
         for row in db.execute(f"""SELECT node, COUNT(*) calls, COUNT(input_tokens) input_reports,
                 COUNT(output_tokens) output_reports, SUM(input_tokens) input_tokens, SUM(output_tokens) output_tokens
                 FROM attempts WHERE {period} GROUP BY node""", bounds):

@@ -91,16 +91,17 @@ def box_label(row):
     return first if len(first) <= 44 else first[:43] + '…'
 
 
-def _focus(rows, question, scorer):
-    from .material_routing import DAY_PERIODS
+def _focus(rows, question, scorer, *, period=(), active_date=''):
+    from .material_routing import match_day_period, matches_active_period
     if not question or scorer is None or len(rows) < 2:
         return None
     titles = scorer.score(question, [box_label(r) for r in rows])
     leader = max(range(len(rows)), key=titles.__getitem__)
-    periods = [hours for pattern, hours in DAY_PERIODS if re.search(pattern, question)]
-    zone = ZoneInfo(TIMEZONE)
-    choices = [i for i, r in enumerate(rows) if len(periods) != 1 or
-               instant(r['reported_at']).astimezone(zone).hour in periods[0]]
+    hours = tuple(period) if period else ((match_day_period(question) or (None, ()))[1])
+    if hours:
+        choices = [i for i, r in enumerate(rows) if matches_active_period(r['reported_at'], active_date, hours)]
+    else:
+        choices = list(range(len(rows)))
     if leader not in choices or titles[leader] < .40:
         return None
     details = scorer.score(question, [rows[i]['summary'] for i in choices])
@@ -110,29 +111,51 @@ def _focus(rows, question, scorer):
     return None
 
 
-def focused_day_box(source, paths, day, before, excluded, question, scorer):
+def focused_day_box(source, paths, day, before, excluded, question, scorer, *, period=(), active_date_only=False):
     projection = load_day_boxes(day, memory_paths=paths, authority_source=source)
     if not projection or instant(projection['created_at']) >= before:
         return ''
-    rows = [r for r in projection['items'] if not excluded.intersection(r['message_ids']) and
-            instant(r['reported_at']).astimezone(ZoneInfo(TIMEZONE)).date().isoformat() == day]
-    match = _focus(rows, question, scorer)
+    zone = ZoneInfo(TIMEZONE)
+    rows = [
+        r for r in projection['items']
+        if not excluded.intersection(r['message_ids'])
+        and (active_date_only or instant(r['reported_at']).astimezone(zone).date().isoformat() == day)
+    ]
+    match = _focus(rows, question, scorer, period=period, active_date=day)
     return 'event:' + rows[match]['event_ids'][0] if match is not None else ''
 
 
-def day_materials(day, rows, *, question='', scorer=None, full=False):
+def day_materials(day, rows, *, question='', scorer=None, full=False, summary_limit=1800, period=()):
     """One timeline with one place per box. Long days use the published titles."""
     from .material_readers import Material
     if not rows:
         return []
-    use_summaries = full or sum(len(r['summary']) + 4 for r in rows) <= 1800
-    focus = None if use_summaries else _focus(rows, question, scorer)
+    use_summaries = full or sum(len(r['summary']) + 4 for r in rows) <= summary_limit
+    focus = None if use_summaries else _focus(rows, question, scorer, period=period, active_date=day)
+    is_dialogue = [int(r.get('user_source_count') or 0) > 0 for r in rows]
+    use_dialogue_summaries = (
+        not use_summaries
+        and any(is_dialogue)
+        and not all(is_dialogue)
+        and sum(
+            (len(r['summary']) if (dialogue or i == focus) else len(box_label(r))) + 4
+            for i, (r, dialogue) in enumerate(zip(rows, is_dialogue))
+        ) <= summary_limit
+    )
     zone = ZoneInfo(TIMEZONE)
     sections = {}
     for i, r in enumerate(rows):
         stamp = instant(r['reported_at']).astimezone(zone)
-        group = stamp.strftime('%Y-%m-%d') + (' 凌晨', ' 上午', ' 下午', ' 晚间')[stamp.hour // 6]
-        sections.setdefault(group, []).append((r, r['summary'] if use_summaries or i == focus else box_label(r)))
+        if stamp.date().isoformat() > day:
+            group = f"{day} 晚间（次日凌晨）"
+        else:
+            group = stamp.strftime('%Y-%m-%d') + (' 凌晨', ' 上午', ' 下午', ' 晚间')[stamp.hour // 6]
+        body = (
+            r['summary']
+            if (use_summaries or i == focus or (use_dialogue_summaries and is_dialogue[i]))
+            else box_label(r)
+        )
+        sections.setdefault(group, []).append((r, body))
     result = []
     for group, items in sections.items():
         text = group + ' · ' + ' / '.join(body for _, body in items)

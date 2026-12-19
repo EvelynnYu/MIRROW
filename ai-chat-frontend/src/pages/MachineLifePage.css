@@ -1,9 +1,9 @@
 .machine-life { --life-ink: #41362f; --life-muted: #786b61; --life-line: rgba(117,83,64,.18); min-height: 100%; overflow-y: auto; padding: 28px clamp(16px,4vw,52px) 80px; color: var(--life-ink); background: radial-gradient(circle at 90% 2%, rgba(236,183,142,.3), transparent 28%), radial-gradient(circle at 0 70%, rgba(193,167,204,.18), transparent 31%), #f8f4ed; }
 .machine-life-inner { max-width: 1100px; margin: 0 auto; }
 .machine-life-header { display: flex; align-items: flex-start; gap: clamp(16px,3vw,34px); padding: 28px 32px 32px; position: relative; border: 1px solid #e9d9c9; border-radius: 28px 28px 9px 9px; background: linear-gradient(110deg,#fffaf3 10%,#fbefe4 100%); box-shadow: 0 16px 50px rgba(90,57,39,.08); }
-.machine-life-back,.machine-life-section-head button { flex-shrink: 0; border: 1px solid var(--life-line); border-radius: 999px; padding: 8px 14px; background: rgba(255,255,255,.72); color: inherit; cursor: pointer; }
-.machine-life-back:hover,.machine-life-section-head button:hover { background: #fff; border-color: #bb8065; }
-.machine-life-heading { flex: 1; }.machine-life-heading small,.machine-life-section-head small { letter-spacing: .18em; font-weight: 700; font-size: .68rem; color: #a96a57; }
+.machine-life-back { flex-shrink: 0; border: 1px solid var(--life-line); border-radius: 999px; padding: 8px 14px; background: rgba(255,255,255,.72); color: inherit; cursor: pointer; }
+.machine-life-back:hover { background: #fff; border-color: #bb8065; }
+.machine-life-heading { flex: 1; }.machine-life-heading small { letter-spacing: .18em; font-weight: 700; font-size: .68rem; color: #a96a57; }
 .machine-life-heading h1 { display: flex; align-items: baseline; gap: 15px; margin: 8px 0; font-size: clamp(2rem,4vw,3.25rem); letter-spacing: .06em; line-height: 1.2; }.machine-life-heading h1 span { color: #c88c67; font-size: .57em; }
 .machine-life-heading p { margin: 0; color: var(--life-muted); line-height: 1.65; }
 .machine-life-intro { margin: 24px 4px 14px; color: var(--life-muted); font-size: .9rem; }
@@ -23,23 +23,13 @@
 .machine-life-portal-grid { display: grid; grid-template-columns: repeat(2,minmax(0,1fr)); gap: 12px; padding-top: 17px; }
 .machine-life-portal { display: flex; align-items: center; gap: 14px; min-height: 82px; border: 1px solid var(--life-line); border-radius: 17px; padding: 15px; background: #fff; color: inherit; text-align: left; cursor: pointer; transition: transform .18s ease,box-shadow .18s ease,border-color .18s ease; }
 .machine-life-portal:hover { transform: translateY(-2px); border-color: var(--chapter-accent); box-shadow: 0 8px 20px rgba(85,57,47,.08); }.machine-life-portal-icon { display: grid; place-items: center; flex: 0 0 43px; height: 43px; border-radius: 12px; background: var(--chapter-tint); font-size: 1.35rem; }.machine-life-portal>span:nth-child(2) { display: grid; gap: 5px; flex: 1; }.machine-life-portal strong { font-size: .98rem; }.machine-life-portal small { color: var(--life-muted); font-size: .78rem; }.machine-life-portal>span:last-child { color: var(--chapter-accent); font-size: 1.1rem; }
-.machine-life-games { padding-top: 18px; }
-.machine-life-section-head { display: flex; justify-content: space-between; align-items: flex-start; gap: 12px; margin-bottom: 17px; }.machine-life-section-head h2 { margin: 2px 0 5px; }.machine-life-section-head p { margin: 0; color: var(--life-muted); }
-.machine-life-game-grid { display: grid; grid-template-columns: repeat(2,minmax(0,1fr)); gap: 16px; }
-.machine-life-game { border: 1px solid rgba(130,105,171,.24); border-radius: 20px; padding: 20px; background: var(--bg-secondary,rgba(255,255,255,.8)); box-shadow: 0 8px 30px rgba(56,35,82,.04); }
-.machine-life-game-title { display: flex; align-items: center; gap: 12px; }.machine-life-game-title>span { font-size: 2rem; }.machine-life-game-title h3 { margin: 0 0 3px; }.machine-life-game-title small,.machine-life-game-caption,.machine-life-invite-note,.machine-life-footnote { opacity: .68; }
-.machine-life-game-caption { margin: 13px 0; }.machine-life-slots { border-top: 1px solid rgba(130,105,171,.15); padding-top: 14px; }.machine-life-slots>div { display: flex; flex-wrap: wrap; gap: 7px; margin: 9px 0 16px; }.machine-life-slots span { padding: 5px 8px; border-radius: 9px; background: rgba(130,105,171,.10); font-size: .82rem; }.machine-life-slots span.occupied { background: rgba(106,160,128,.2); }
-.machine-life-invite { width: 100%; border: 0; border-radius: 12px; padding: 12px; background: #7856a4; color: white; font-weight: 700; cursor: pointer; }.machine-life-invite:disabled { opacity: .5; cursor: not-allowed; }.machine-life-invite-note { display: block; margin-top: 9px; line-height: 1.4; }
-.machine-life-history { margin-top: 20px; border-top: 1px solid rgba(130,105,171,.15); padding-top: 13px; }.machine-life-history details { margin-top: 9px; padding: 9px 10px; border-radius: 10px; background: rgba(130,105,171,.08); }.machine-life-history summary { cursor: pointer; }.machine-life-history summary small { float: right; opacity: .65; }.machine-life-history p { white-space: pre-wrap; line-height: 1.5; }
-.machine-life-notice,.machine-life-active,.machine-life-empty { padding: 11px 14px; border-radius: 12px; background: rgba(130,105,171,.12); }.machine-life-footnote { margin-top: 18px; font-size: .84rem; }.machine-life-footnote a { color: inherit; text-decoration: underline; }
-.machine-life-playthrough-summary { opacity: .8; }.machine-life-chapter { margin: 12px 0 2px 10px !important; background: rgba(106,160,128,.10) !important; }.machine-life-step { margin: 10px 0 2px 10px !important; background: var(--bg-secondary,rgba(255,255,255,.8)) !important; border: 1px solid rgba(130,105,171,.18); }.machine-life-step section { margin: 13px 0; }.machine-life-step strong { font-size: .83rem; opacity: .72; }.machine-life-step p { margin: 5px 0; overflow-wrap: anywhere; }.machine-life-step ol { padding-left: 22px; line-height: 1.55; }.machine-life-step li { margin: 5px 0; overflow-wrap: anywhere; }.machine-life-step li.selected { color: #7856a4; font-weight: 700; }.machine-life-step li em { font-size: .8rem; font-style: normal; }
 .machine-life[data-theme="dark"] { --life-ink: #f3ebe4; --life-muted: #c6b8aa; --life-line: rgba(229,194,169,.23); background: radial-gradient(circle at 90% 2%,rgba(152,103,81,.2),transparent 28%),#211f26; }
 .machine-life[data-theme="dark"] .machine-life-header,.machine-life[data-theme="dark"] .machine-life-chapter { background: #302b31; border-color: var(--life-line); }
 .machine-life[data-theme="dark"] .machine-life-header { background: linear-gradient(110deg,#302b31,#3d302f); }
 .machine-life[data-theme="dark"] .machine-life-chapter-toggle { background: linear-gradient(90deg,rgba(196,142,117,.13),#302b31 62%); color: var(--life-ink); }
-.machine-life[data-theme="dark"] .machine-life-portal,.machine-life[data-theme="dark"] .machine-life-game,.machine-life[data-theme="dark"] .machine-life-back,.machine-life[data-theme="dark"] .machine-life-section-head button { background: #39333a; color: var(--life-ink); }
+.machine-life[data-theme="dark"] .machine-life-portal,.machine-life[data-theme="dark"] .machine-life-back { background: #39333a; color: var(--life-ink); }
 .machine-life[data-theme="dark"] .machine-life-chapter-icon,.machine-life[data-theme="dark"] .machine-life-portal-icon { background: rgba(255,255,255,.08); }
-@media(max-width:760px) { .machine-life { padding: 16px 12px 86px; }.machine-life-header { display: block; padding: 20px 22px 25px; }.machine-life-back { margin-bottom: 20px; }.machine-life-heading { padding-right: 8px; }.machine-life-heading h1 { margin-top: 10px; }.machine-life-chapter-toggle { min-height: 83px; gap: 11px; padding: 12px 15px; }.machine-life-chapter-number { min-width: 25px; padding-right: 8px; }.machine-life-chapter-icon { flex-basis: 39px; height: 39px; font-size: 1.3rem; }.machine-life-chapter-copy small { font-size: .72rem; }.machine-life-chapter-panel { padding: 4px 14px 20px; }.machine-life-portal-grid,.machine-life-game-grid { grid-template-columns: 1fr; }.machine-life-portal { min-height: 74px; }.machine-life-section-head h2 { font-size: 1.16rem; } }
+@media(max-width:760px) { .machine-life { padding: 16px 12px 86px; }.machine-life-header { display: block; padding: 20px 22px 25px; }.machine-life-back { margin-bottom: 20px; }.machine-life-heading { padding-right: 8px; }.machine-life-heading h1 { margin-top: 10px; }.machine-life-chapter-toggle { min-height: 83px; gap: 11px; padding: 12px 15px; }.machine-life-chapter-number { min-width: 25px; padding-right: 8px; }.machine-life-chapter-icon { flex-basis: 39px; height: 39px; font-size: 1.3rem; }.machine-life-chapter-copy small { font-size: .72rem; }.machine-life-chapter-panel { padding: 4px 14px 20px; }.machine-life-portal-grid { grid-template-columns: 1fr; }.machine-life-portal { min-height: 74px; } }
 @media(prefers-reduced-motion:reduce) { .machine-life-chapter-panel { animation: none; }.machine-life-portal,.machine-life-chapter-arrow { transition: none; } }
 
 /* 琉璃镜日间机生活（保留 [data-theme="dark"] 与 .app.night-mode 原暖暗夜色） */
@@ -60,27 +50,21 @@
   border-radius: 24px;
   background-color: #f6fbff;
   background-image:
-    linear-gradient(96deg, rgba(252, 254, 255, 0.96) 0%, rgba(246, 250, 255, 0.84) 44%, rgba(246, 250, 255, 0.16) 100%),
-    linear-gradient(125deg, rgba(127, 225, 238, 0.24), rgba(198, 176, 255, 0.24));
-  background-position: center, right center;
-  background-size: cover, cover;
-  box-shadow: var(--ms-bevel, inset 0 1px 0 rgba(255, 255, 255, 0.95)), var(--ms-shadow-md, 0 14px 36px -16px rgba(60, 90, 140, 0.38));
+    linear-gradient(96deg, rgba(252, 254, 255, 0.96) 0%, rgba(246, 250, 255, 0.84) 44%, rgba(246, 250, 255, 0.16) 100%);
+    box-shadow: var(--ms-bevel, inset 0 1px 0 rgba(255, 255, 255, 0.95)), var(--ms-shadow-md, 0 14px 36px -16px rgba(60, 90, 140, 0.38));
 }
-.app:not(.night-mode) .machine-life:not([data-theme="dark"]) .machine-life-back,
-.app:not(.night-mode) .machine-life:not([data-theme="dark"]) .machine-life-section-head button {
+.app:not(.night-mode) .machine-life:not([data-theme="dark"]) .machine-life-back {
   border: 1px solid var(--ms-hair-2, rgba(70, 110, 160, 0.22));
   background: rgba(255, 255, 255, 0.88);
   color: var(--ms-ink-2, #2e3a4e);
   box-shadow: var(--ms-bevel, inset 0 1px 0 rgba(255, 255, 255, 0.95));
 }
-.app:not(.night-mode) .machine-life:not([data-theme="dark"]) .machine-life-back:hover,
-.app:not(.night-mode) .machine-life:not([data-theme="dark"]) .machine-life-section-head button:hover {
+.app:not(.night-mode) .machine-life:not([data-theme="dark"]) .machine-life-back:hover {
   border-color: rgba(18, 169, 196, 0.45);
   color: var(--ms-cyan-deep, #0e8ba3);
   background: rgba(236, 251, 253, 0.95);
 }
-.app:not(.night-mode) .machine-life:not([data-theme="dark"]) .machine-life-heading small,
-.app:not(.night-mode) .machine-life:not([data-theme="dark"]) .machine-life-section-head small {
+.app:not(.night-mode) .machine-life:not([data-theme="dark"]) .machine-life-heading small {
   font-family: var(--ms-mono, ui-monospace, monospace);
   color: var(--ms-cyan-deep, #0e8ba3);
 }
@@ -123,9 +107,7 @@
   border: 1px solid rgba(255, 255, 255, 0.95);
   box-shadow: var(--ms-bevel);
 }
-.app:not(.night-mode) .machine-life:not([data-theme="dark"]) .machine-life-portal,
-.app:not(.night-mode) .machine-life:not([data-theme="dark"]) .machine-life-game,
-.app:not(.night-mode) .machine-life:not([data-theme="dark"]) .machine-life-step {
+.app:not(.night-mode) .machine-life:not([data-theme="dark"]) .machine-life-portal {
   border: 1px solid rgba(255, 255, 255, 0.92);
   background: rgba(255, 255, 255, 0.88);
   box-shadow: var(--ms-bevel), var(--ms-shadow-sm);
@@ -137,30 +119,9 @@
 .app:not(.night-mode) .machine-life:not([data-theme="dark"]) .machine-life-portal-icon {
   border: 1px solid rgba(70, 110, 160, 0.14);
 }
-.app:not(.night-mode) .machine-life:not([data-theme="dark"]) .machine-life-invite {
-  background: var(--ms-btn-iris, linear-gradient(120deg, #0e9eb8, #4d7fe6 52%, #754ee0));
-  box-shadow: 0 8px 20px -10px var(--ms-violet-glow, rgba(125, 88, 224, 0.28));
-}
-.app:not(.night-mode) .machine-life:not([data-theme="dark"]) .machine-life-history details,
-.app:not(.night-mode) .machine-life:not([data-theme="dark"]) .machine-life-notice,
-.app:not(.night-mode) .machine-life:not([data-theme="dark"]) .machine-life-active,
-.app:not(.night-mode) .machine-life:not([data-theme="dark"]) .machine-life-empty,
-.app:not(.night-mode) .machine-life:not([data-theme="dark"]) .machine-life-slots span {
-  background: rgba(236, 246, 253, 0.82);
-  border: 1px solid var(--ms-hair, rgba(70, 110, 160, 0.13));
-}
-.app:not(.night-mode) .machine-life:not([data-theme="dark"]) .machine-life-slots span.occupied {
-  background: var(--ms-success-bg, rgba(21, 153, 114, 0.1));
-  color: var(--ms-success, #159972);
-}
-.app:not(.night-mode) .machine-life:not([data-theme="dark"]) .machine-life-step li.selected {
-  color: var(--ms-cyan-deep, #0e8ba3);
-}
 @media (max-width: 760px) {
   .app:not(.night-mode) .machine-life:not([data-theme="dark"]) .machine-life-header {
     background-image:
-      linear-gradient(180deg, rgba(252, 254, 255, 0.94) 0%, rgba(246, 250, 255, 0.72) 55%, rgba(246, 250, 255, 0.28) 100%),
-      linear-gradient(125deg, rgba(127, 225, 238, 0.24), rgba(198, 176, 255, 0.24));
-    background-position: center, right bottom;
+      linear-gradient(180deg, rgba(252, 254, 255, 0.94) 0%, rgba(246, 250, 255, 0.72) 55%, rgba(246, 250, 255, 0.28) 100%);
   }
 }

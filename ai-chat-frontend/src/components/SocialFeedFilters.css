@@ -56,26 +56,61 @@ button.social-source-label { cursor:pointer; min-height:36px; }
   .social-feed-comments { margin-top:8px; }
 }
 
-.app:not(.night-mode) .social-feed-filters {
+.app:not(.night-mode) .social-feed-page:not([data-md-theme="ink"]):not([data-md-theme="graphite"]):not([data-md-theme="aurora"]) .social-feed-filters {
   border-bottom: 1px solid var(--ms-hair, rgba(70, 110, 160, 0.13));
-  background: rgba(247, 251, 255, 0.9);
-  -webkit-backdrop-filter: blur(10px);
-  backdrop-filter: blur(10px);
+  background: rgba(247, 251, 255, 0.92);
+  -webkit-backdrop-filter: blur(12px);
+  backdrop-filter: blur(12px);
 }
-.app:not(.night-mode) .social-feed-filter-segments {
+.app:not(.night-mode) .social-feed-page:not([data-md-theme="ink"]):not([data-md-theme="graphite"]):not([data-md-theme="aurora"]) .social-feed-filter-segments {
   border: 1px solid var(--ms-hair, rgba(70, 110, 160, 0.13));
-  background: rgba(235, 243, 251, 0.88);
+  background: rgba(235, 243, 251, 0.9);
 }
-.app:not(.night-mode) .social-feed-filter-segments button {
-  color: var(--ms-ink-soft, #66768e);
+.app:not(.night-mode) .social-feed-page:not([data-md-theme="ink"]):not([data-md-theme="graphite"]):not([data-md-theme="aurora"]) .social-feed-filter-segments button {
+  color: #506179;
 }
-.app:not(.night-mode) .social-feed-filter-segments button[aria-pressed=true] {
+.app:not(.night-mode) .social-feed-page:not([data-md-theme="ink"]):not([data-md-theme="graphite"]):not([data-md-theme="aurora"]) .social-feed-filter-segments button[aria-pressed=true] {
   color: var(--ms-cyan-deep, #0e8ba3);
   background: #ffffff;
   box-shadow: inset 0 -1.5px 0 var(--ms-cyan, #12a9c4), 0 4px 10px -6px rgba(60, 90, 140, 0.32);
 }
-.app:not(.night-mode) .social-timeline-shelf {
+.app:not(.night-mode) .social-feed-page:not([data-md-theme="ink"]):not([data-md-theme="graphite"]):not([data-md-theme="aurora"]) .social-timeline-shelf {
   border-color: rgba(255, 255, 255, 0.92);
-  background: var(--ms-glass, linear-gradient(160deg, rgba(255, 255, 255, 0.92), rgba(255, 255, 255, 0.66)));
+  background: rgba(255, 255, 255, 0.92);
+  -webkit-backdrop-filter: blur(14px);
+  backdrop-filter: blur(14px);
   box-shadow: var(--ms-bevel), var(--ms-shadow-sm);
+}
+.app:not(.night-mode) .social-feed-page:not([data-md-theme="ink"]):not([data-md-theme="graphite"]):not([data-md-theme="aurora"]) .social-timeline-shelf > button,
+.app:not(.night-mode) .social-feed-page:not([data-md-theme="ink"]):not([data-md-theme="graphite"]):not([data-md-theme="aurora"]) .social-timeline-shelf .md-panel {
+  color: var(--ms-ink, #1d2738);
+}
+
+/* Dark decor presets (ink / graphite / aurora) */
+.app:not(.night-mode) .social-feed-page:is([data-md-theme="ink"], [data-md-theme="graphite"], [data-md-theme="aurora"]) .social-feed-filters {
+  border-bottom: 1px solid rgba(180, 198, 232, 0.2);
+  background: rgba(26, 31, 43, 0.88);
+  -webkit-backdrop-filter: blur(12px);
+  backdrop-filter: blur(12px);
+}
+.app:not(.night-mode) .social-feed-page:is([data-md-theme="ink"], [data-md-theme="graphite"], [data-md-theme="aurora"]) .social-feed-filter-segments {
+  border: 1px solid rgba(180, 198, 232, 0.2);
+  background: rgba(16, 20, 30, 0.72);
+}
+.app:not(.night-mode) .social-feed-page:is([data-md-theme="ink"], [data-md-theme="graphite"], [data-md-theme="aurora"]) .social-feed-filter-segments button {
+  color: #bac4d6;
+}
+.app:not(.night-mode) .social-feed-page:is([data-md-theme="ink"], [data-md-theme="graphite"], [data-md-theme="aurora"]) .social-feed-filter-segments button[aria-pressed=true] {
+  color: #ffffff;
+  background: rgba(140, 202, 232, 0.22);
+  box-shadow: inset 0 -1.5px 0 #7ce2ee;
+}
+.app:not(.night-mode) .social-feed-page:is([data-md-theme="ink"], [data-md-theme="graphite"], [data-md-theme="aurora"]) .social-timeline-shelf {
+  border-color: rgba(180, 198, 232, 0.22);
+  background: rgba(26, 31, 43, 0.88);
+  -webkit-backdrop-filter: blur(14px);
+  backdrop-filter: blur(14px);
+}
+.app:not(.night-mode) .social-feed-page:is([data-md-theme="ink"], [data-md-theme="graphite"], [data-md-theme="aurora"]) .social-timeline-shelf > button {
+  color: #eef2fa;
 }

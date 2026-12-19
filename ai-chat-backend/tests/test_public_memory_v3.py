@@ -101,7 +101,7 @@ class PublishedBoxTests(unittest.IsolatedAsyncioTestCase):
         result = await self.compile()
         self.assertEqual(result['status'], 'complete')
         self.assertEqual(result['request_count'], 2)
-        self.assertEqual([c['max_tokens'] for c in self.calls], [32768,32768])
+        self.assertEqual([c['max_tokens'] for c in self.calls], [65536, 32768])
         self.assertEqual(self.calls[0]['timeout_seconds'], 300)
         events = self.events()
         self.assertEqual(len(events), 2)

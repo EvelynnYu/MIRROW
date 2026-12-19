@@ -1,4 +1,6 @@
-/** 偏离时间线 — AI 注意到你今天和平时不太一样 */
+/** 状态波动时间线 — 注意到你今天和平时不太一样的瞬间 */
+
+import { formatDeviationSeverity } from '../lib/sentinelDisplay';
 
 interface Deviation {
   timestamp: string;
@@ -18,19 +20,19 @@ interface Props {
   data: { days: number; count: number; deviations: Deviation[]; compound_groups: Record<string, string[]> } | null;
 }
 
-const SEVERITY_COLORS: Record<string, string> = {
-  mild: '#f59e0b',
-  moderate: '#f97316',
-  severe: '#ef4444',
-};
-
 const DIM_LABELS: Record<string, string> = {
-  steps: '步数', heart_rate: '心率', sleep: '睡眠',
-  pc_active: 'PC活跃', reply_interval: '回复间隔', outing: '外出步数', push_feedback: '推送反馈',
+  steps: '每日步数',
+  heart_rate: '心率节奏',
+  sleep: '睡眠时长',
+  pc_active: '电脑使用',
+  reply_interval: '回复间隔',
+  outing: '外出步行',
+  push_feedback: '提醒互动',
 };
 
 const DIR_LABELS: Record<string, string> = {
-  high: '偏高', low: '偏低',
+  high: '高于平时',
+  low: '低于平时',
 };
 
 function fmtTs(ts: string) {
@@ -44,67 +46,57 @@ function fmtTs(ts: string) {
 
 export default function DeviationTimeline({ data }: Props) {
   if (!data || data.count === 0) {
-    return <div style={{ textAlign: 'center', padding: 20, color: '#888' }}>近 7 天无偏离记录 🎉</div>;
+    return <div className="sentinel-empty">近 7 天节律平稳，没有出现明显偏离 ✨</div>;
   }
 
   const { deviations, compound_groups } = data;
-
-  // 按日期分组
   const byDate: Record<string, Deviation[]> = {};
-  for (const d of deviations) {
-    const date = d.timestamp?.slice(0, 10) || 'unknown';
+  for (const item of deviations) {
+    const date = item.timestamp?.slice(0, 10) || '近期';
     if (!byDate[date]) byDate[date] = [];
-    byDate[date].push(d);
+    byDate[date].push(item);
   }
 
   return (
-    <div>
+    <div className="sentinel-list-stack" style={{ gap: 12 }}>
       {Object.entries(byDate).map(([date, items]) => (
-        <div key={date} style={{ marginBottom: 12 }}>
-          <div style={{
-            fontSize: '0.8em', fontWeight: 600, color: '#666',
-            marginBottom: 4, paddingBottom: 2, borderBottom: '1px solid rgba(0,0,0,0.06)',
-          }}>
-            {date}
+        <section key={date} className="sentinel-group">
+          <div className="sentinel-group-head">
+            <h4 className="sentinel-group-title">{date}</h4>
+            <span className="sentinel-group-sub">{items.length} 条记录</span>
           </div>
-          {items.map((d, i) => {
-            const color = SEVERITY_COLORS[d.severity] || '#888';
-            const dimLabel = DIM_LABELS[d.dimension] || d.dimension;
-            const dirLabel = DIR_LABELS[d.deviation_direction] || d.deviation_direction;
-            const pct = d.baseline_mean > 0 ? Math.round((d.current_value - d.baseline_mean) / d.baseline_mean * 100) : 0;
-            const hasCompound = d.compound_group_id && compound_groups?.[d.compound_group_id]?.length >= 2;
+          <div className="sentinel-list-stack">
+            {items.map((d, i) => {
+              const sev = formatDeviationSeverity(d.severity);
+              const dimLabel = DIM_LABELS[d.dimension] || '生活节律';
+              const dirLabel = DIR_LABELS[d.deviation_direction] || '有波动';
+              const pct = d.baseline_mean > 0 ? Math.round(((d.current_value - d.baseline_mean) / d.baseline_mean) * 100) : 0;
+              const related = d.compound_group_id ? compound_groups?.[d.compound_group_id] : undefined;
+              const hasCompound = Boolean(related && related.length >= 2);
 
-            return (
-              <div key={i} style={{
-                padding: '4px 8px', marginBottom: 3, borderRadius: 4, fontSize: '0.85em',
-                borderLeft: `3px solid ${color}`,
-                background: hasCompound ? 'rgba(239,68,68,0.04)' : 'transparent',
-              }}>
-                <div style={{ display: 'flex', justifyContent: 'space-between' }}>
-                  <span>
-                    <span style={{ color, fontWeight: 600 }}>
-                      {d.severity === 'severe' ? '🔴' : d.severity === 'moderate' ? '🟠' : '🟡'} {dimLabel}{dirLabel}
+              return (
+                <div key={i} className={`sentinel-timeline-item ${sev.tone}`}>
+                  <div className="sentinel-timeline-top">
+                    <span className={`sentinel-pill ${sev.tone}`}>
+                      <span>{sev.icon}</span>
+                      <span>{dimLabel} · {sev.label}</span>
                     </span>
-                    <span style={{ marginLeft: 6, color: '#666' }}>
-                      {pct > 0 ? '+' : ''}{pct}% (z={d.z_score?.toFixed(1)})
-                    </span>
-                  </span>
-                  <span style={{ color: '#888', fontSize: '0.8em' }}>{fmtTs(d.timestamp)}</span>
+                    <span className="sentinel-group-sub">{fmtTs(d.timestamp)}</span>
+                  </div>
+                  <div className="sentinel-subcopy" style={{ color: 'inherit' }}>
+                    比平时{dirLabel}约 <strong>{Math.abs(pct)}%</strong>
+                    {d.repeat_count > 1 ? ` · 同日重复关注 ${d.repeat_count} 次` : ''}
+                  </div>
+                  {hasCompound && related && (
+                    <div className="sentinel-group-sub">
+                      同时关联变化：{related.map(dim => DIM_LABELS[dim] || '节律').join('、')}
+                    </div>
+                  )}
                 </div>
-                {d.repeat_count > 1 && (
-                  <div style={{ fontSize: '0.75em', color: '#999', marginTop: 1 }}>
-                    重复 {d.repeat_count} 次{hasCompound ? ` · 复合信号[${d.compound_group_id!.slice(0, 6)}]` : ''}
-                  </div>
-                )}
-                {hasCompound && d.repeat_count <= 1 && (
-                  <div style={{ fontSize: '0.75em', color: '#999', marginTop: 1 }}>
-                    复合信号[{d.compound_group_id!.slice(0, 6)}]: {compound_groups![d.compound_group_id!].map(dim => DIM_LABELS[dim] || dim).join(', ')}
-                  </div>
-                )}
-              </div>
-            );
-          })}
-        </div>
+              );
+            })}
+          </div>
+        </section>
       ))}
     </div>
   );

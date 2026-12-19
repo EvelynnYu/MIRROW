@@ -71,8 +71,13 @@ async def run(rows, *, path, rid, source_date, session_id, evidence, other_evide
                 if not integrated:
                     from .habit_discovery import feedback
                     findings = feedback(source_date, session_id, domain)
+                period_evidence = []
+                if domain in {"self", "other"}:
+                    from .period_growth import due_period_background
+                    period_evidence = due_period_background(source_date, domain)
                 evidence = digestion_materials.sources(context['evidence'],
-                    *(f['evidence'] for f in findings), *(p['evidence'] for p in packets))
+                    *(f['evidence'] for f in findings), *(p['evidence'] for p in packets),
+                    period_evidence)
                 material = digestion_materials.prepare(domain, evidence, context['memory'], context['brief'],
                                                        source_date, findings)
                 if integrated:

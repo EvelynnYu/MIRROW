@@ -51,6 +51,12 @@ type GoogleCreditSnapshot = {
     cached_input_per_m: number;
     output_per_m: number;
   };
+  pricing_by_model?: Record<string, {
+    model: string;
+    input_per_m: number;
+    cached_input_per_m: number;
+    output_per_m: number;
+  }>;
   refreshed_at: string;
   actual_source_note: string;
 };
@@ -192,7 +198,7 @@ export default function GoogleCreditPanel() {
       <div className="api-section-title">
         <div>
           <h4>Google 官方赠金余额（AI Studio + Vertex 共用）</h4>
-          <p>主聊天走官方 `gemini-4-carbon` 时自动按量合并扣减，不占后台或次级表达额度。</p>
+          <p>主聊天走官方 `gemini-4-carbon` / `gemini-helium` 时自动按量合并扣减，不占后台或次级表达额度。</p>
         </div>
         <button type="button" disabled={loading || saving} onClick={() => void loadSnapshot(true)}>
           {loading ? '刷新中…' : '余额刷新'}
@@ -300,7 +306,11 @@ export default function GoogleCreditPanel() {
           </details>
 
           <p className="api-footnote">
-            {data.actual_source_note} 计费按 `gemini-4-carbon` 官方标准价估算：输入 ${data.pricing.input_per_m} / 缓存读 ${data.pricing.cached_input_per_m} / 输出 ${data.pricing.output_per_m} 每百万 token。
+            {data.actual_source_note} 计费按官方标准价估算：`gemini-4-carbon` 输入 ${data.pricing.input_per_m} / 缓存读 ${data.pricing.cached_input_per_m} / 输出 ${data.pricing.output_per_m}
+            {data.pricing_by_model?.['gemini-helium']
+              ? `；\`gemini-helium\` 输入 $${data.pricing_by_model['gemini-helium'].input_per_m} / 缓存读 $${data.pricing_by_model['gemini-helium'].cached_input_per_m} / 输出 $${data.pricing_by_model['gemini-helium'].output_per_m}`
+              : ''}
+            {' '}每百万 token。
           </p>
         </>
       )}

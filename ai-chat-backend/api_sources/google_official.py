@@ -47,6 +47,18 @@ CARBON_PRICING = {
     "output_per_m": 20.0,
 }
 
+HELIUM_PRICING = {
+    "model": "gemini-helium",
+    "input_per_m": 1.50,
+    "cached_input_per_m": 0.075,
+    "output_per_m": 7.50,
+}
+
+
+def pricing_for_model(model: str = "") -> dict[str, Any]:
+    """Return official per-1M-token USD tariffs for the selected Google model."""
+    return HELIUM_PRICING if "helium" in str(model or "").lower() else CARBON_PRICING
+
 LEDGER_PATH = Path(__file__).resolve().parents[1] / "data" / "google_credit_ledger.json"
 _BACKEND_ROOT = Path(__file__).resolve().parents[1]
 _LEDGER_LOCK = threading.RLock()
@@ -332,17 +344,20 @@ def estimate_attempt_usd(
     input_tokens: int | None,
     cached_input_tokens: int | None,
     output_tokens: int | None,
+    *,
+    model: str = "",
 ) -> float | None:
     if input_tokens is None or output_tokens is None:
         return None
     if input_tokens < 0 or output_tokens < 0:
         return None
+    pricing = pricing_for_model(model)
     cached = min(max(0, cached_input_tokens or 0), input_tokens)
     uncached = input_tokens - cached
     return (
-        uncached * CARBON_PRICING["input_per_m"]
-        + cached * CARBON_PRICING["cached_input_per_m"]
-        + output_tokens * CARBON_PRICING["output_per_m"]
+        uncached * pricing["input_per_m"]
+        + cached * pricing["cached_input_per_m"]
+        + output_tokens * pricing["output_per_m"]
     ) / 1_000_000.0
 
 
@@ -383,16 +398,19 @@ def summarize_spend(*, since: str = "", db_path: Path | None = None) -> dict[str
     since_dt = _parse_iso(since)
     db = None
     try:
-        db = sqlite3.connect(f"file:{target_db.as_posix()}?mode=ro", uri=True, timeout=3)
+        resolved = target_db.resolve()
+        db = sqlite3.connect(f"file:{resolved.as_posix()}?mode=ro", uri=True, timeout=3)
         db.row_factory = sqlite3.Row
-        rows = db.execute(
-            """SELECT station_id, status, http_status, started_at,
+        sql = """SELECT station_id, model, status, http_status, started_at,
                       input_tokens, cached_input_tokens, output_tokens
                FROM attempts
-               WHERE station_id IN (?, ?)
-               ORDER BY started_at ASC""",
-            (AISTUDIO_STATION_ID, VERTEX_STATION_ID),
-        ).fetchall()
+               WHERE station_id IN (?, ?)"""
+        params: list[Any] = [AISTUDIO_STATION_ID, VERTEX_STATION_ID]
+        if since:
+            sql += " AND started_at >= ?"
+            params.append(since[:19])
+        sql += " ORDER BY started_at ASC"
+        rows = db.execute(sql, params).fetchall()
     except sqlite3.Error:
         return result
     finally:
@@ -419,7 +437,7 @@ def summarize_spend(*, since: str = "", db_path: Path | None = None) -> dict[str
             continue
 
         channel_key = "aistudio" if row["station_id"] == AISTUDIO_STATION_ID else "vertex"
-        cost = estimate_attempt_usd(inp, cached, out)
+        cost = estimate_attempt_usd(inp, cached, out, model=str(row["model"] or ""))
         for bucket in (result[channel_key], result["total"]):
             bucket["calls"] += 1
             if started_at and (not bucket["last_call_at"] or started_at > bucket["last_call_at"]):
@@ -485,6 +503,10 @@ def credit_snapshot(
             },
         },
         "pricing": dict(CARBON_PRICING),
+        "pricing_by_model": {
+            "gemini-4-carbon": dict(CARBON_PRICING),
+            "gemini-helium": dict(HELIUM_PRICING),
+        },
         "refreshed_at": now_iso(),
         "actual_source_note": (
             "Google 未提供赠金/预充余额实时查询接口；实际余额以你在控制台核对后手动校准为准，"
@@ -561,6 +583,7 @@ __all__ = [
     "AISTUDIO_STATION_ID",
     "CARBON_PRICING",
     "GoogleCreditLimitReached",
+    "HELIUM_PRICING",
     "LEDGER_PATH",
     "LIMIT_MESSAGE",
     "LIMIT_REASON",
@@ -576,6 +599,7 @@ __all__ = [
     "estimate_attempt_usd",
     "load_ledger",
     "load_vertex_service_account",
+    "pricing_for_model",
     "resolve_vertex_credentials_path",
     "save_ledger",
     "summarize_spend",

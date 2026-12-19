@@ -376,18 +376,27 @@ def _sentinel_stable_params() -> str:
             bits.append("心率当前未连接")
         if snap.behavior_state and snap.behavior_state != "unknown":
             bits.append(f"行为{snap.behavior_state}")
-        # 手机姿态/运动/光线（2026-08-24 AionsHome 移植；陈旧时不臆造）
-        _POSTURE_CN = {
-            "face_up": "平放朝上", "face_down": "扣放", "portrait": "竖屏",
-            "portrait_upside_down": "倒竖屏", "landscape_left": "左横屏",
-            "landscape_right": "右横屏", "landscape": "横屏", "tilted": "倾斜",
-        }
-        _MOTION_CN = {"still": "静止", "slight": "轻微晃动", "moving": "移动中", "strong": "明显晃动"}
-        if getattr(snap, 'phone_posture', None) and not snap.is_stale("sensor", 600):
-            bits.append(f"手机{_POSTURE_CN.get(snap.phone_posture, snap.phone_posture)}")
+        # 手机姿态/运动/光线（2026-08-24 AionsHome 移植，2026-12 对齐双光感；陈旧时不臆造）
+        if not snap.is_stale("sensor", 600):
+            from silicon_perception.analysis.phone_sensor_format import (
+                MOTION_CN as _MOTION_CN,
+                POSTURE_CN as _POSTURE_CN,
+                format_light_observation,
+            )
+            posture = getattr(snap, 'phone_posture', None)
+            if posture:
+                bits.append(f"手机{_POSTURE_CN.get(posture, posture)}")
             motion = _MOTION_CN.get(getattr(snap, 'phone_motion', None) or "")
             if motion:
                 bits.append(motion)
+            light_text = format_light_observation(
+                getattr(snap, 'phone_light', None),
+                lux=getattr(snap, 'phone_light_lux', None),
+                occluded=bool(getattr(snap, 'phone_light_occluded', False)),
+                source=getattr(snap, 'phone_light_source', None),
+            )
+            if light_text:
+                bits.append(f"手机光线传感器：{light_text}")
         # 远程控制软件进程只表示能力存在；当前远控行为由 Raw Input
         # 最近一次 GVINPUT/RDP 输入证明，避免常驻 UU 被描述成正在控制。
         remote_idle = getattr(snap, "remote_input_idle_seconds", None)
@@ -1251,6 +1260,9 @@ def get_ingredient(name: str) -> Optional[Callable]:
     if name == "cognition_brief":
         from cognition.brief import read_context
         return read_context
+    if name == "recent_period_brief":
+        from memory_v2.recent_period_brief import read_recent_period_context
+        return read_recent_period_context
     if name == "cognitive_core":
         from cognition.books import core_context
         return core_context

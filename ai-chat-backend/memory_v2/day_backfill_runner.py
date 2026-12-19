@@ -156,7 +156,8 @@ async def run_backfill_day(
         formal = for_day(active_date, memory_db_path=resolved_work_db)
         if formal and not repaired:
             from .formal_box_day import compile_day
-            compiled = await compile_day(source, planner, day, store, completed_before=settlement_cutoff)
+            compiled = await compile_day(source, planner, day, store, completed_before=settlement_cutoff,
+                                         explicit_retry=explicit_retry)
             encoding_reports.extend(compiled['reports'])
             if compiled['status'] not in {'complete', 'cached'}:
                 return {**base, 'status': 'formal_box_' + compiled['status'],

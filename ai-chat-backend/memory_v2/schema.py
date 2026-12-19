@@ -3,7 +3,7 @@
 from __future__ import annotations
 
 
-SCHEMA_VERSION = 16
+SCHEMA_VERSION = 18
 COMPACT_COUNT_CHECK = """CHECK (compact_item_count >= 0 AND (
     compact_item_count > 0 OR settlement_version = 'completed-active-day-boxes-v11'
     OR settlement_version GLOB 'completed-active-day-boxes-v11+day-repair-v2-*'))"""
@@ -400,7 +400,7 @@ CREATE TABLE IF NOT EXISTS continuation_page_judgments (
 CREATE TABLE IF NOT EXISTS period_summary_versions (
     id TEXT PRIMARY KEY,
     namespace TEXT NOT NULL,
-    period_kind TEXT NOT NULL CHECK (period_kind IN ('day', 'week', 'month')),
+    period_kind TEXT NOT NULL CHECK (period_kind IN ('day', 'week', 'month', 'quarter', 'year')),
     date_basis TEXT NOT NULL CHECK (date_basis IN ('active_date', 'calendar_date')),
     period_key TEXT NOT NULL,
     revision INTEGER NOT NULL CHECK (revision > 0),
@@ -411,6 +411,7 @@ CREATE TABLE IF NOT EXISTS period_summary_versions (
     input_digest TEXT NOT NULL,
     output_digest TEXT NOT NULL,
     item_count INTEGER NOT NULL CHECK (item_count >= 0),
+    metadata_json TEXT NOT NULL DEFAULT '{}',
     created_at TEXT NOT NULL,
     UNIQUE (namespace, period_kind, date_basis, period_key, revision),
     CHECK (date_from <= date_to)
@@ -469,7 +470,7 @@ CREATE TABLE IF NOT EXISTS period_item_parent_sources (
 CREATE TABLE IF NOT EXISTS period_generation_jobs (
     id TEXT PRIMARY KEY,
     namespace TEXT NOT NULL,
-    period_kind TEXT NOT NULL CHECK (period_kind IN ('day', 'week', 'month')),
+    period_kind TEXT NOT NULL CHECK (period_kind IN ('day', 'week', 'month', 'quarter', 'year')),
     date_basis TEXT NOT NULL CHECK (date_basis IN ('active_date', 'calendar_date')),
     reference_date TEXT NOT NULL,
     generator_version TEXT NOT NULL,
@@ -896,5 +897,132 @@ END;
 CREATE TRIGGER IF NOT EXISTS day_repair_receipts_no_delete
 BEFORE DELETE ON day_repair_receipts BEGIN
     SELECT RAISE(ABORT, 'day repair receipts are immutable');
+END;
+
+CREATE TABLE IF NOT EXISTS episode_nodes (
+    id TEXT PRIMARY KEY,
+    event_id TEXT NOT NULL REFERENCES events(id),
+    local_id TEXT NOT NULL,
+    source_namespace TEXT NOT NULL,
+    active_date TEXT NOT NULL,
+    actor TEXT NOT NULL CHECK (actor IN ('human', 'k', 'other')),
+    matter TEXT NOT NULL,
+    phase TEXT NOT NULL DEFAULT '',
+    evidence_kind TEXT NOT NULL CHECK (
+        evidence_kind IN ('own', 'receipt', 'mixed', 'relayed')
+    ),
+    reported_at TEXT NOT NULL,
+    anchors_json TEXT NOT NULL,
+    omitted_context_count INTEGER NOT NULL DEFAULT 0 CHECK (omitted_context_count >= 0),
+    created_at TEXT NOT NULL,
+    UNIQUE (event_id, local_id)
+);
+
+CREATE TABLE IF NOT EXISTS episode_node_sources (
+    node_id TEXT NOT NULL REFERENCES episode_nodes(id),
+    message_id TEXT NOT NULL,
+    span_start INTEGER NOT NULL CHECK (span_start >= 0),
+    span_end INTEGER NOT NULL CHECK (span_end > span_start),
+    span_digest TEXT NOT NULL,
+    speaker TEXT NOT NULL,
+    reported_at TEXT NOT NULL,
+    is_direct INTEGER NOT NULL CHECK (is_direct IN (0, 1)),
+    source_order INTEGER NOT NULL CHECK (source_order >= 0),
+    PRIMARY KEY (node_id, source_order)
+);
+
+CREATE TABLE IF NOT EXISTS episode_node_links (
+    id TEXT PRIMARY KEY,
+    source_namespace TEXT NOT NULL,
+    active_date TEXT NOT NULL,
+    prev_node_id TEXT NOT NULL REFERENCES episode_nodes(id),
+    child_node_id TEXT NOT NULL REFERENCES episode_nodes(id),
+    matched_node_id TEXT NOT NULL REFERENCES episode_nodes(id),
+    confidence REAL NOT NULL CHECK (confidence >= 0 AND confidence <= 1),
+    reason_codes_json TEXT NOT NULL,
+    basis TEXT NOT NULL DEFAULT '',
+    proof_digest TEXT NOT NULL,
+    created_at TEXT NOT NULL,
+    CHECK (prev_node_id <> child_node_id),
+    UNIQUE (prev_node_id, child_node_id, proof_digest)
+);
+
+CREATE TABLE IF NOT EXISTS episode_node_link_status_log (
+    id TEXT PRIMARY KEY,
+    link_id TEXT NOT NULL REFERENCES episode_node_links(id),
+    status TEXT NOT NULL CHECK (status IN ('active', 'retracted', 'superseded')),
+    reason_code TEXT NOT NULL DEFAULT '',
+    source_key TEXT NOT NULL,
+    created_at TEXT NOT NULL,
+    UNIQUE (link_id, source_key)
+);
+
+CREATE TABLE IF NOT EXISTS episode_node_review_batches (
+    id TEXT PRIMARY KEY,
+    source_namespace TEXT NOT NULL,
+    active_date TEXT NOT NULL,
+    prompt_version TEXT NOT NULL,
+    input_digest TEXT NOT NULL,
+    pair_count INTEGER NOT NULL CHECK (pair_count >= 0),
+    accepted_count INTEGER NOT NULL CHECK (accepted_count >= 0),
+    status TEXT NOT NULL CHECK (status IN ('completed', 'empty', 'error')),
+    judgments_json TEXT NOT NULL DEFAULT '[]',
+    diagnostics_json TEXT NOT NULL DEFAULT '{}',
+    created_at TEXT NOT NULL,
+    UNIQUE (source_namespace, active_date, prompt_version, input_digest)
+);
+
+CREATE INDEX IF NOT EXISTS idx_episode_nodes_event
+    ON episode_nodes(event_id);
+CREATE INDEX IF NOT EXISTS idx_episode_nodes_ns_date
+    ON episode_nodes(source_namespace, active_date);
+CREATE INDEX IF NOT EXISTS idx_episode_node_sources_message
+    ON episode_node_sources(message_id);
+CREATE INDEX IF NOT EXISTS idx_episode_node_links_ns_date
+    ON episode_node_links(source_namespace, active_date);
+CREATE INDEX IF NOT EXISTS idx_episode_node_links_prev
+    ON episode_node_links(prev_node_id);
+CREATE INDEX IF NOT EXISTS idx_episode_node_links_child
+    ON episode_node_links(child_node_id);
+
+CREATE TRIGGER IF NOT EXISTS episode_nodes_no_update
+BEFORE UPDATE ON episode_nodes BEGIN
+    SELECT RAISE(ABORT, 'episode nodes are immutable');
+END;
+CREATE TRIGGER IF NOT EXISTS episode_nodes_no_delete
+BEFORE DELETE ON episode_nodes BEGIN
+    SELECT RAISE(ABORT, 'episode nodes are immutable');
+END;
+CREATE TRIGGER IF NOT EXISTS episode_node_sources_no_update
+BEFORE UPDATE ON episode_node_sources BEGIN
+    SELECT RAISE(ABORT, 'episode node sources are immutable');
+END;
+CREATE TRIGGER IF NOT EXISTS episode_node_sources_no_delete
+BEFORE DELETE ON episode_node_sources BEGIN
+    SELECT RAISE(ABORT, 'episode node sources are immutable');
+END;
+CREATE TRIGGER IF NOT EXISTS episode_node_links_no_update
+BEFORE UPDATE ON episode_node_links BEGIN
+    SELECT RAISE(ABORT, 'episode node links are immutable');
+END;
+CREATE TRIGGER IF NOT EXISTS episode_node_links_no_delete
+BEFORE DELETE ON episode_node_links BEGIN
+    SELECT RAISE(ABORT, 'episode node links are immutable');
+END;
+CREATE TRIGGER IF NOT EXISTS episode_node_link_status_log_no_update
+BEFORE UPDATE ON episode_node_link_status_log BEGIN
+    SELECT RAISE(ABORT, 'episode node link status records are immutable');
+END;
+CREATE TRIGGER IF NOT EXISTS episode_node_link_status_log_no_delete
+BEFORE DELETE ON episode_node_link_status_log BEGIN
+    SELECT RAISE(ABORT, 'episode node link status records are immutable');
+END;
+CREATE TRIGGER IF NOT EXISTS episode_node_review_batches_no_update
+BEFORE UPDATE ON episode_node_review_batches BEGIN
+    SELECT RAISE(ABORT, 'episode node review batches are immutable');
+END;
+CREATE TRIGGER IF NOT EXISTS episode_node_review_batches_no_delete
+BEFORE DELETE ON episode_node_review_batches BEGIN
+    SELECT RAISE(ABORT, 'episode node review batches are immutable');
 END;
 """

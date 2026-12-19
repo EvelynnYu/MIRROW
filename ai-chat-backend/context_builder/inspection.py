@@ -4,6 +4,7 @@ from types import SimpleNamespace
 
 SOURCES = {
     'cognition_brief': ('领域认知画像', 'cognition.brief.read_context', '只读当前认知书的预生成领域投影；主体和领域由配方选择，实时状态、事件及详细认识仍来自各自原料。'),
+    'recent_period_brief': ('近期阶段概况', 'memory_v2.recent_period_brief.read_recent_period_context', '只读最近已完成自然周的客观汇总与核实统计；不替代原话检索或实时状态。'),
     'other_core': ('他者书核心认识与旧关系兼容材料', 'cognition.other_legacy.core_context → cognition.other_book.context(core=True)', '只选本轮交互实体的有效核心词条；普通他者词条由 other_details 检索。完成认知迁移后不再注入旧画像/反馈。'),
     'cognitive_core': ('AI 的核心自我认识', 'cognition.books.core_context', '认知书的核心自我层，属于稳定身份材料。'),
     'other_details': ('他者书相关认识', 'cognition.other_book.context', '只为本轮实际交互者和当前话语明确提到的实体检索非核心认识；召回材料不扩张人物范围。'),
@@ -26,6 +27,8 @@ def record_builder_inspection(builder, result):
     for index, raw in enumerate(result.formatted_messages):
         message = {key: value for key, value in raw.items() if not key.startswith('_')}
         message['section'] = raw.get('_section') or ('system_content' if index == 0 and raw.get('role') == 'system' else 'unclassified')
+        if raw.get('_message_id'):
+            message['source_message_id'] = raw['_message_id']
         message['layer'] = 'stable_prefix' if message['section'] == 'system_content' and split else 'mixed_system' if message['section'] == 'system_content' else 'history_or_interleaved'
         messages.append(message)
     if result.dynamic_content:

@@ -21,6 +21,8 @@
 .profile-view .profile-selectors nav:first-child button{min-width:68px}
 .profile-view .profile-selectors button[aria-pressed=true]{color:var(--accent);font-weight:600;background:rgba(18, 169, 196, 0.12)}
 .profile-view .profile-selectors nav:first-child button[aria-pressed=true]{color:var(--bg-primary);background:var(--text-primary)}
+.profile-period h3{display:flex;align-items:center;gap:12px;font-size:.9rem;margin:26px 0 12px;color:var(--text-secondary)}
+.profile-period h3::after{content:"";height:1px;flex:1;background:var(--border-color)}
 .profile-view .profile-point{
   margin:0 0 10px;
   padding:16px 18px 10px;
@@ -40,6 +42,28 @@
 .profile-point ul{list-style:none;padding:4px 0 0;margin:0;border-top:1px solid var(--border-color)}
 .profile-point li{margin:8px 0;overflow-wrap:anywhere}
 .profile-empty{color:var(--text-secondary);padding:24px 0;line-height:1.7}
+.profile-top-controls{display:flex;align-items:center;justify-content:space-between;flex-wrap:wrap;gap:10px}
+.profile-view .profile-selectors nav.profile-subview-tabs{background:var(--bg-secondary);border:1px solid var(--border-color);padding:3px;border-radius:999px}
+.period-timeline{display:grid;gap:14px}
+.profile-view .period-card{padding:18px 20px 16px;margin:0}
+.period-card-head{display:flex;align-items:baseline;justify-content:space-between;flex-wrap:wrap;gap:8px;margin-bottom:10px}
+.period-card-head h3{margin:0;font-size:1.08rem;letter-spacing:.02em}
+.period-date-range{font-size:.8rem;color:var(--text-secondary)}
+.period-stats-strip{display:flex;flex-wrap:wrap;gap:6px;margin:0 0 12px}
+.period-stat-chip{display:inline-flex;align-items:center;padding:4px 10px;border-radius:999px;font-size:.78rem;background:rgba(18,169,196,.09);color:var(--text-secondary);border:1px solid var(--border-color)}
+.profile-point ul.period-items-list{border-top:0;padding-top:0;display:grid;gap:10px}
+.profile-point ul.period-items-list li{margin:0;padding:8px 0 0;border-top:1px dashed var(--border-color)}
+.profile-point ul.period-items-list li:first-child{border-top:0;padding-top:0}
+.profile-point ul.period-items-list p{margin:4px 0 0;line-height:1.75}
+.period-item-tags{display:flex;gap:6px;align-items:center}
+.period-tag{font-size:.72rem;padding:2px 8px;border-radius:999px;background:var(--bg-secondary);color:var(--text-secondary);border:1px solid var(--border-color)}
+.period-tag.shared{color:var(--accent);border-color:rgba(18,169,196,.35)}
+.period-card-empty{margin:6px 0 0;color:var(--text-secondary);font-size:.88rem}
+.period-book-links{margin-top:14px;padding-top:12px;border-top:1px solid var(--border-color);display:grid;gap:8px}
+.period-links-label{font-size:.78rem;color:var(--text-secondary)}
+.period-links-row{display:flex;flex-wrap:wrap;gap:6px}
+.app:not(.night-mode) .profile-view nav.profile-subview-tabs{background:rgba(238,244,251,.88);border-color:var(--ms-hair-2,rgba(70,110,160,.22))}
+.app:not(.night-mode) .period-stat-chip{background:rgba(18,169,196,.08);color:var(--ms-cyan-deep,#0e8ba3);border-color:rgba(18,169,196,.2)}
 @media(max-width:700px){.profile-selectors{margin:14px 0}.cognition-profile{padding:4px 0 24px}.profile-view .profile-selectors nav:nth-child(2) button{padding-inline:10px}.profile-point>p{font-size:1rem}}
 
 .app:not(.night-mode) .reading-page.profile-view nav[aria-label="认知书籍"] {
@@ -71,3 +95,7 @@
   background: rgba(18, 169, 196, 0.12);
 }
 .app:not(.night-mode) .profile-point ul,
+.app:not(.night-mode) .profile-period h3::after {
+  border-top-color: var(--ms-hair, rgba(70, 110, 160, 0.13));
+  background: var(--ms-hair, rgba(70, 110, 160, 0.13));
+}

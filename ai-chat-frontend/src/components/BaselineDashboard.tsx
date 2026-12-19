@@ -1,28 +1,61 @@
-/** 基线仪表板 — AI 对人类伙伴身体节律的了解程度 */
+/** 习惯基线 — K 对人类伙伴日常身体与生活节律的熟悉度 */
+
+import { formatDeviationSeverity } from '../lib/sentinelDisplay';
+
+export interface BaselineDimension {
+  available?: boolean;
+  sample_days?: number;
+  summary?: string | number;
+}
+
+export interface BaselineDriftDim {
+  days?: number;
+  severity?: string;
+}
+
+export interface BaselineData {
+  confidence?: number;
+  cold_start?: boolean;
+  dimensions?: Record<string, BaselineDimension>;
+  trend_signals?: Record<string, string>;
+  drift?: {
+    dimensions?: Record<string, BaselineDriftDim>;
+  };
+}
 
 interface Props {
-  baseline: any;
+  baseline: BaselineData | null;
   todaySteps: number;
   todayHr: number | null;
 }
 
 const DIM_LABELS: Record<string, { icon: string; label: string; unit: string }> = {
-  steps: { icon: '🚶', label: '步数', unit: '步/天' },
-  heart_rate: { icon: '💓', label: '静息心率', unit: 'bpm' },
-  sleep: { icon: '😴', label: '睡眠', unit: 'h' },
-  pc_active: { icon: '💻', label: 'PC活跃', unit: 'h/天' },
-  reply_interval: { icon: '⏱️', label: '回复间隔', unit: 's' },
-  outing: { icon: '🏃', label: '外出步数', unit: '步' },
-  push_feedback: { icon: '📨', label: '推送反馈', unit: '%' },
+  steps: { icon: '👣', label: '每日步数', unit: '步/天' },
+  heart_rate: { icon: '♡', label: '静息心率', unit: '次/分' },
+  sleep: { icon: '☾', label: '睡眠时长', unit: '小时' },
+  pc_active: { icon: '💻', label: '电脑活跃', unit: '小时/天' },
+  reply_interval: { icon: '◔', label: '对话间隔', unit: '秒' },
+  outing: { icon: '◎', label: '外出步行', unit: '步' },
+  push_feedback: { icon: '✉', label: '提醒互动', unit: '%' },
 };
 
-const TREND_EMOJI: Record<string, string> = {
-  rising: '↗', falling: '↘', stable: '→', uncertain: '~',
+const TREND_GLYPHS: Record<string, string> = {
+  rising: '↗',
+  falling: '↘',
+  stable: '→',
+  uncertain: '~',
 };
+
+function extractNum(s: unknown): number {
+  if (typeof s === 'number') return s;
+  if (typeof s !== 'string') return NaN;
+  const match = s.match(/[\d.]+/);
+  return match ? parseFloat(match[0]) : NaN;
+}
 
 export default function BaselineDashboard({ baseline, todaySteps, todayHr }: Props) {
   if (!baseline) {
-    return <div style={{ textAlign: 'center', padding: 20, color: '#888' }}>基线数据加载中...</div>;
+    return <div className="sentinel-empty">正在读取习惯基线…</div>;
   }
 
   const { confidence, cold_start, dimensions, trend_signals, drift } = baseline;
@@ -30,102 +63,97 @@ export default function BaselineDashboard({ baseline, todaySteps, todayHr }: Pro
   const trends = trend_signals || {};
   const driftDims = drift?.dimensions || {};
 
-  const pct = Math.round((confidence || 0) * 100);
+  const pct = Math.min(100, Math.max(0, Math.round((confidence || 0) * 100)));
+  const estDays = Math.max(1, Math.round(pct * 0.18));
 
   return (
-    <div>
-      {/* 置信度条 */}
-      <div style={{
-        padding: '6px 10px', borderRadius: 6, marginBottom: 10,
-        background: cold_start ? 'rgba(245,158,11,0.1)' : 'rgba(34,197,94,0.08)',
-        fontSize: '0.85em', display: 'flex', justifyContent: 'space-between', alignItems: 'center',
-      }}>
-        <span>
-          {cold_start ? '🧪' : '✅'} 置信度: {pct}% · 样本: ~{Math.round(pct * 0.18)}天
-        </span>
-        <span style={{ color: cold_start ? '#f59e0b' : '#22c55e', fontSize: '0.8em' }}>
-          {cold_start ? '学习中…' : '就绪'}
-        </span>
+    <div className="sentinel-list-stack" style={{ gap: 12 }}>
+      <div className="sentinel-card">
+        <div className="sentinel-card-head">
+          <span className="sentinel-card-title">
+            {cold_start ? '🌱 习惯熟悉中' : '✦ 已掌握日常节律'}
+          </span>
+          <span className={`sentinel-pill ${cold_start ? 'warn' : 'live'}`}>
+            熟悉度 {pct}% · 约 {estDays} 天样本
+          </span>
+        </div>
+        <div className="sentinel-progress-track">
+          <div className="sentinel-progress-fill" style={{ width: `${pct}%` }} />
+        </div>
+        <p className="sentinel-subcopy">
+          {cold_start
+            ? '还在积累这几天的步行、心率与使用节奏，样本满 3 天后会越来越贴合你的作息。'
+            : '已经记住你平时偏舒缓的节律轮廓，当今天出现明显不同步时才会轻声提醒。'}
+        </p>
       </div>
 
-      {/* 7维度卡片 */}
-      <div style={{ display: 'grid', gridTemplateColumns: '1fr 1fr', gap: 6 }}>
+      <div className="sentinel-source-grid">
         {Object.entries(DIM_LABELS).map(([key, meta]) => {
           const dim = dims[key];
           if (!dim || !dim.available) return null;
           const trend = trends[key];
           const driftDim = driftDims[key];
 
-          // 从摘要字符串中提取数值（如 "工作日均 6441步" → 6441）
-          const extractNum = (s: any): number => {
-            if (typeof s === 'number') return s;
-            if (typeof s !== 'string') return NaN;
-            const m = s.match(/[\d.]+/);
-            return m ? parseFloat(m[0]) : NaN;
-          };
           const baselineVal = extractNum(dim.summary);
           let currentVal: number | null = null;
           let currentPct: number | null = null;
           if (key === 'steps' && todaySteps > 0) {
             currentVal = todaySteps;
-            currentPct = !isNaN(baselineVal) && baselineVal > 0 ? Math.round(todaySteps / baselineVal * 100) : null;
+            currentPct = !isNaN(baselineVal) && baselineVal > 0 ? Math.round((todaySteps / baselineVal) * 100) : null;
           } else if (key === 'heart_rate' && todayHr) {
-            currentVal = todayHr;
-            currentPct = !isNaN(baselineVal) && baselineVal > 0 ? Math.round(todayHr / baselineVal * 100) : null;
+            currentVal = Math.round(todayHr);
+            currentPct = !isNaN(baselineVal) && baselineVal > 0 ? Math.round((todayHr / baselineVal) * 100) : null;
           }
 
-          const pctColor = currentPct !== null
-            ? (currentPct < 30 ? '#ef4444' : currentPct < 60 ? '#f59e0b' : currentPct > 150 ? '#3b82f6' : '#22c55e')
-            : '#888';
+          const tone = currentPct !== null
+            ? (currentPct < 30 ? 'danger' : currentPct < 60 ? 'warn' : currentPct > 150 ? 'cyan' : 'live')
+            : 'muted';
 
           return (
-            <div key={key} style={{
-              padding: '8px 10px', borderRadius: 6, fontSize: '0.85em',
-              background: driftDim ? 'rgba(239,68,68,0.06)' : 'rgba(0,0,0,0.03)',
-              border: driftDim ? '1px solid rgba(239,68,68,0.15)' : 'none',
-            }}>
-              <div style={{ fontWeight: 600, marginBottom: 4 }}>
-                {meta.icon} {meta.label}
-                {driftDim && <span style={{ color: '#ef4444', fontSize: '0.75em', marginLeft: 4 }}>⚠漂移</span>}
+            <div key={key} className="sentinel-source-card" style={{ cursor: 'default' }}>
+              <div className="sentinel-source-top">
+                <div className="sentinel-source-ident">
+                  <span className="sentinel-source-orb">{meta.icon}</span>
+                  <span className="sentinel-source-name">{meta.label}</span>
+                </div>
+                {driftDim && <span className="sentinel-pill danger">节律漂移</span>}
               </div>
-              <div style={{ color: '#333' }}>
-                基线: <b>{dim.summary}</b> {meta.unit}
+              <div className="sentinel-source-reading">
+                平时约 {dim.summary} {meta.unit}
               </div>
               {currentVal !== null && (
-                <div style={{ marginTop: 2, color: pctColor }}>
-                  当前: <b>{currentVal}</b>
-                  {currentPct !== null && <span> ({currentPct}%)</span>}
+                <div className="sentinel-source-foot">
+                  <span>今日已达 {currentVal}</span>
+                  {currentPct !== null && <span className={`sentinel-pill ${tone}`}>{currentPct}%</span>}
                 </div>
               )}
               {trend && (
-                <div style={{ fontSize: '0.8em', marginTop: 2, color: '#888' }}>
-                  {TREND_EMOJI[trend.slice(0, 1) === '↗' ? 'rising' : trend.slice(0, 1) === '↘' ? 'falling' : 'stable']} {trend}
+                <div className="sentinel-source-foot">
+                  <span>{TREND_GLYPHS[trend.slice(0, 1) === '↗' ? 'rising' : trend.slice(0, 1) === '↘' ? 'falling' : 'stable']} {trend}</span>
                 </div>
               )}
               {currentVal === null && !trend && (
-                <div style={{ fontSize: '0.75em', color: '#aaa', marginTop: 2 }}>暂无今日数据</div>
+                <div className="sentinel-source-foot">
+                  <span>今日暂未更新</span>
+                </div>
               )}
             </div>
           );
         })}
       </div>
 
-      {/* 漂移告警 */}
       {Object.keys(driftDims).length > 0 && (
-        <div style={{
-          marginTop: 10, padding: '6px 10px', borderRadius: 6,
-          background: 'rgba(239,68,68,0.08)', fontSize: '0.82em', color: '#b91c1c',
-        }}>
-          ⚠️ 基线漂移: {Object.entries(driftDims).map(([k, v]: [string, any]) => (
-            `${DIM_LABELS[k]?.label || k} 持续偏离(${v?.days || '?'}天)`
-          )).join(' · ')}
+        <div className="sentinel-quote-card">
+          <strong>节律变化提示：</strong>
+          {Object.entries(driftDims).map(([k, v]) => {
+            const sev = formatDeviationSeverity(v?.severity);
+            return `${DIM_LABELS[k]?.label || k}${sev.label}（持续约 ${v?.days || '?'} 天）`;
+          }).join(' · ')}
         </div>
       )}
 
       {Object.keys(dims).length === 0 && (
-        <div style={{ textAlign: 'center', padding: 20, color: '#888' }}>
-          🧪 基线学习中，请等待至少 3 天数据积累
-        </div>
+        <div className="sentinel-empty">还在学习你的生活节奏，等满 3 天记录就会呈现 7 维画像。</div>
       )}
     </div>
   );

@@ -494,6 +494,33 @@ async def _run_memory_v2_online_ingest(
         safe["event_count"],
         safe["refresh_status"],
     )
+    if trigger != "startup":
+        try:
+            from memory_v2.online_ingest import configuration_from_environment
+            from memory_v2.period_service import run_due_period_updates
+            from memory_v2.context_shadow import refresh_context_shadow_for_source_commit
+
+            cfg = configuration_from_environment()
+            if cfg is not None:
+                period_receipt = await run_due_period_updates(
+                    cfg.memory_db_path,
+                    reference_date=cutoff,
+                    max_candidates_per_kind=4,
+                )
+                if period_receipt.get("committed_summary_ids"):
+                    await asyncio.to_thread(
+                        refresh_context_shadow_for_source_commit,
+                        (cfg.memory_db_path, cfg.authority_db_path),
+                    )
+                logger.info(
+                    "Memory V2 due periods: status=%s reference=%s calls=%s committed=%s",
+                    period_receipt.get("status"),
+                    cutoff,
+                    period_receipt.get("model_calls", 0),
+                    len(period_receipt.get("committed_summary_ids") or ()),
+                )
+        except Exception as exc:
+            logger.warning("Memory V2 due period updates failed (%s)", type(exc).__name__)
     return safe
 
 def _schedule_memory_v2_online_ingest(trigger: str, *, closed_active_date: str='', after_tasks: tuple=()) -> bool:

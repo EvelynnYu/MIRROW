@@ -83,6 +83,15 @@ const SOURCE_LABELS: Record<string, string> = {
   conversation: '原始对话窗',
   cognition: '认知记录',
   period: '时期视图',
+  diary: '日记',
+  day: '单日时间线',
+  original: '原始对话',
+  affect: '情绪记忆',
+  frequency: '频次统计',
+  occurrence_day: '发生日记录',
+  address: '称呼线索',
+  closing: '收尾线索',
+  legacy: '旧记忆档案',
 };
 
 const SUPPORT_LABELS: Record<string, string> = {
@@ -97,6 +106,7 @@ const REASON_LABELS: Record<string, string> = {
   selected_summary: '作为摘要进入预计投影',
   selected_evidence: '作为原文证据进入预计投影',
   selected_summary_and_evidence: '摘要与原文证据均进入预计投影',
+  selected_material: '由路由直接选中该类材料',
   overlapping_source_evidence: '与更高位来源重叠',
   raw_reserved_for_source_fallback: '已有摘要，原始对话仅保留作兜底',
   raw_only_source_fallback: '没有摘要，改用原始对话来源兜底',
@@ -119,6 +129,7 @@ const EVIDENCE_REASON_LABELS: Record<string, string> = {
   raw_only_fallback: '没有可用摘要，已用原始对话兜底',
   source_unavailable: '相关摘要没有可展开的原始消息',
   indirect_top_hit: '顶部命中较间接，已核对原文',
+  selected_materials: '本轮由材料路由直读，未另展开事件原文',
 };
 
 const STATUS_LABELS: Record<string, string> = {
@@ -145,11 +156,40 @@ const FEEDBACKS = [
   ['too_much', '带得太多'],
 ] as const;
 
-function summaryFor(candidate: RecallCandidate): string {
+function dateFromFor(candidate: RecallCandidate): string {
+  const explicit = String(candidate.date_from || '').trim();
+  if (explicit) return explicit;
+  const match = String(candidate.document_id || '').match(/(?:^|[^0-9])(20\d{2}-\d{2}-\d{2})(?:[^0-9]|$)/);
+  return match ? match[1] : '';
+}
+
+function fallbackRoutedSummary(candidate: RecallCandidate, projectionText: string): string {
+  if (candidate.reason !== 'selected_material' || !projectionText) return '';
+  const day = dateFromFor(candidate);
+  if (!day) return '';
+  const headerPrefix = `${day} · `;
+  const start = projectionText.startsWith(headerPrefix)
+    ? 0
+    : projectionText.indexOf(`\n\n${headerPrefix}`);
+  if (start < 0) return '';
+  const blockStart = start === 0 ? 0 : start + 2;
+  const rest = projectionText.slice(blockStart + headerPrefix.length);
+  const nextHeaderMatch = rest.match(/\n\n20\d{2}-\d{2}-\d{2} · /);
+  const block = nextHeaderMatch && nextHeaderMatch.index !== undefined
+    ? projectionText.slice(blockStart, blockStart + headerPrefix.length + nextHeaderMatch.index)
+    : projectionText.slice(blockStart);
+  const trimmed = block.trim();
+  if (!trimmed) return '';
+  return trimmed.length > 600 ? `${trimmed.slice(0, 600)}…` : trimmed;
+}
+
+function summaryFor(candidate: RecallCandidate, projectionText: string = ''): string {
   const display = String(candidate.display_text || '').trim();
   if (display) return display;
   const summaries = Array.isArray(candidate.summaries) ? candidate.summaries.filter(Boolean) : [];
-  return summaries.join('；') || '这条候选没有可展示摘要。';
+  if (summaries.length > 0) return summaries.join('；');
+  const fallback = fallbackRoutedSummary(candidate, projectionText);
+  return fallback || '这条候选没有可展示摘要。';
 }
 
 function score(value: number | null | undefined): string {
@@ -257,11 +297,11 @@ export default function MemoryRecallInspector({
 
   return createPortal(
     <div className="memory-recall-backdrop" role="presentation" onMouseDown={onClose}>
-      <section className="memory-recall-card" role="dialog" aria-modal="true" aria-label="这条 AI 消息的记忆召回" onMouseDown={event => event.stopPropagation()}>
+      <section className="memory-recall-card" role="dialog" aria-modal="true" aria-label="这条 K 消息的记忆召回" onMouseDown={event => event.stopPropagation()}>
         <header className="memory-recall-header">
           <div>
             <h3>记忆召回</h3>
-            <p>这条 AI 消息生成时的有界记忆链</p>
+            <p>这条 K 消息生成时的有界记忆链</p>
           </div>
           <button type="button" onClick={onClose} aria-label="关闭">×</button>
         </header>
@@ -316,7 +356,7 @@ export default function MemoryRecallInspector({
                       <span className="memory-recall-score">{score(candidate.score)}</span>
                     </summary>
                     <div className="memory-recall-candidate-body">
-                      <p>{summaryFor(candidate)}</p>
+                      <p>{summaryFor(candidate, trace.expected_projection_text || '')}</p>
                       {candidate.detail_available && <button type="button" disabled={detailLoading !== null}
                         onClick={() => void loadCandidateDetail(candidate.rank)}>
                         {detailLoading === candidate.rank ? '正在读取…' : '读取完整候选明细'}
@@ -324,7 +364,7 @@ export default function MemoryRecallInspector({
                       <dl>
                         <div><dt>原因</dt><dd>{REASON_LABELS[candidate.reason] || candidate.reason}</dd></div>
                         <div><dt>进入位置</dt><dd>摘要 {candidate.summary_selected ? '是' : '否'} · 原文证据 {candidate.evidence_selected ? '是' : '否'}</dd></div>
-                        <div><dt>日期</dt><dd>{candidate.date_from || '未标注'}{candidate.date_to && candidate.date_to !== candidate.date_from ? ` → ${candidate.date_to}` : ''}</dd></div>
+                        <div><dt>日期</dt><dd>{dateFromFor(candidate) || '未标注'}{candidate.date_to && candidate.date_to !== dateFromFor(candidate) ? ` → ${candidate.date_to}` : ''}</dd></div>
                         <div><dt>评分</dt><dd>词法 {score(candidate.lexical_score)} · 模糊 {score(candidate.fuzzy_score)} · 语义 {score(candidate.semantic_score)}</dd></div>
                         <div><dt>字面重叠</dt><dd>{candidate.matched_terms?.join('、') || '无显式词项'}（仅为文字交集）</dd></div>
                         <div><dt>准入依据</dt><dd>{candidate.support_reason ? (SUPPORT_LABELS[candidate.support_reason] || candidate.support_reason) : '旧记录未保存'}{candidate.context_score != null ? ` · 语境分 ${score(candidate.context_score)}` : ''}</dd></div>
@@ -344,7 +384,7 @@ export default function MemoryRecallInspector({
                 <p>{EVIDENCE_REASON_LABELS[String(trace.evidence?.reason || '')] || trace.evidence?.reason || '未记录展开判断'}</p>
                 {groups.flatMap(group => group.messages || []).map(message => (
                   <div className={`memory-evidence-message ${message.is_anchor ? 'anchor' : ''}`} key={`${message.message_id}:${message.timestamp}`}>
-                    <span>{message.role === 'user' ? '人类伙伴' : 'AI'} · {message.timestamp}</span>
+                    <span>{message.role === 'user' ? '人类伙伴' : 'K'} · {message.timestamp}</span>
                     <p>{message.content}</p>
                     <small>{message.is_anchor ? '命中锚点' : '邻近原文'}{message.span_selected ? ' · 精确摘录' : ''}{message.span_fallback ? ' · span 失配后回退整条消息' : ''}{message.content_truncated ? ' · 已触及单条上限' : ''}</small>
                   </div>
@@ -374,7 +414,7 @@ export default function MemoryRecallInspector({
 
             <section className="memory-recall-column actual">
               <div className="memory-recall-section-title">
-                <div><h4>实际注入</h4><span>AI 在这轮真正收到的全部记忆相关段</span></div>
+                <div><h4>实际注入</h4><span>K 在这轮真正收到的全部记忆相关段</span></div>
                 <code>Context Builder snapshot</code>
               </div>
               {trace.actual_sections.length === 0 ? (

@@ -56,6 +56,8 @@ for _key, _recipe in _ALL_RECIPES.items():
         _position = next((i for i, section in enumerate(_recipe.sections) if section.placement == ZONE_TURN or section.ingredient in {'wander_runtime', 'sentinel_event', 'sentinel_intent'}), len(_recipe.sections))
         _brief_placement = ZONE_CONTEXT if _key in {'WANDER_V2', 'WANDER_ACTIVITY', 'WANDER_MUSIC_SELECTION'} else ZONE_PREFIX
         _recipe.sections.insert(_position, RecipeSection('认知画像', 'cognition_brief', params={'task': _task, 'subject_ids': _subjects}, group='C知识', placement=_brief_placement))
+        _period_subjects = ('k',) if _subjects == ['k'] else ('human', 'k', 'shared')
+        _recipe.sections.insert(_position + 1, RecipeSection('近期阶段概况', 'recent_period_brief', params={'subject_ids': _period_subjects}, group='C知识', placement=ZONE_PREFIX))
     if _recipe.pipeline == 'builder':
         for _section in _recipe.sections:
             if _section.ingredient == 'music_cochlea':
@@ -74,7 +76,7 @@ for _key, _recipe in _ALL_RECIPES.items():
     if _key == 'MUSIC_COCHLEA_PUSH':
         _position = next((i for i, s in enumerate(_recipe.sections) if s.group == '对话注入' or s.ingredient == 'wander_runtime'), len(_recipe.sections))
         _recipe.sections.insert(_position, RecipeSection('近期音乐体验', 'music_experiences', params={'subject': 'all'}, group='C知识'))
-_CACHE_IDENTITY = {'persona', 'cognitive_core', 'other_core', 'persona_anchor', 'timeline_anchor', 'yesterday'}
+_CACHE_IDENTITY = {'persona', 'cognitive_core', 'other_core', 'persona_anchor', 'timeline_anchor', 'yesterday', 'recent_period_brief'}
 _CACHE_IDENTITY_WITH_BRIEF = _CACHE_IDENTITY | {'cognition_brief'}
 _CACHE_HISTORY = {'wander_day_history', 'recent_messages'}
 for _key in {'WANDER_V2', 'WANDER_ACTIVITY', 'WANDER_MUSIC_SELECTION', 'WORKSHOP_K', 'PHONE_BROWSE', 'MUSIC_COCHLEA_PUSH'}:

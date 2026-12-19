@@ -66,7 +66,7 @@ def prepare(date, messages, *, db_path=DEFAULT_DB_PATH):
 
 
 def prompt(context):
-    lines = ["\n今晚也回看一下还挂在心里的事："]
+    lines = ["\n今晚也回看一下这段时间留在心里的事："]
     for ref, item in context["refs"].items():
         state = "（暂时放着）" if item["status"] == "snoozed" else ""
         lines.append(f"{ref}：{item['content']}{state}")
@@ -78,18 +78,19 @@ def prompt(context):
         elif item.get('latest_progress'):
             lines.append('此前近况的原话已变更或暂不可核对。')
     if not context["refs"]:
-        lines.append("目前没有特意留下的挂念。")
+        lines.append("目前还没有特意留下的条目。")
     if context.get('contract') in {CONTRACT, 'open-loop-day-review-v3'}:
         lines.append("原条目是过去留下的关注。按现在的进展重新看它：仍想关注但关注内容或时点变了，用 revise 写成此刻的挂念；"
                      "reinforce 保留原句，表示其中的关注和安排现在仍适用。已经好转也可以继续关心，改写时说清此刻惦记什么。")
     if context.get('contract') == CONTRACT:
         lines.extend([
-            "日记仍写今天已经留下的体验；open_loop_updates 记录你此刻对挂念的选择。",
-            "对照今天的原话，决定哪些继续惦记、怎样改写、暂放或放下；也可以用 hold 留下最多三条新挂念。没有变化就填 []。",
+            "日记仍写今天已经留下的体验；open_loop_updates 记录你此刻想留在心里的选择。",
+            "这里不只放牵挂和未完的事，也放短期内想一直记住的想法与念头、这段时间在筹备推进的事，以及想特意提醒自己坚持或留神的事（比如记着人类伙伴近期的身体或情绪状态、这段时间想坚持的节奏、正在准备的计划等）。",
+            "对照今天的原话，先看已有条目哪些要改写、延续、暂放或放下；同时回看今天有没有值得带到接下来几天继续留在心上的新牵挂、新念头或自我提醒，有就用 hold 记下（每次最多三条），确实都没有再填 []。",
             "action 为 hold/revise/reinforce/snooze/release/update_progress；"
-            "已有条目用 ref 填编号（如 O1），hold 或 revise 用 content 写一句自然短话，reason 可简述选择，snooze 写明将来的 wake_at。",
+            "已有条目用 ref 填编号（如 O1），hold 或 revise 用 content 写一句自然短话，reason 简述选择，snooze 写明将来的 wake_at。",
             "source_message_ids 引用支持本次选择的今日消息；只有人类伙伴亲口更新自身近况时，"
-            "附带 fact_source_message_ids 与一句简短客观的 latest_progress（不必重复整段改写后的挂念正文）；不更新近况时可省略。",
+            "附带 fact_source_message_ids 与一句简短客观的 latest_progress（不必重复整段改写后的正文）；不更新近况时可省略。",
         ])
     else:
         lines.extend([

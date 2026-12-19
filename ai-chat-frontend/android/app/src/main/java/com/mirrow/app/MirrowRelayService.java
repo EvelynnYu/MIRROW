@@ -139,17 +139,23 @@ public class MirrowRelayService extends Service {
     private float stepLastKnown = -1;
     private String stepLogicalDate = "";
 
-    // ── 设备姿态/运动/光线（2026-08-24 AionsHome 移植：亮屏注册/熄屏注销）──
+    // ── 设备姿态/运动/光线（2026-08-24 AionsHome 移植，2026-12 对齐双光感与防抖）──
     // MIRROW 是 pull 模型（后端每 tick 拉取 snapshot()），无需手机端主动 push/heartbeat。
     // 单例：本服务后台采集喂数据，MobileToolPlugin 前台读取共享缓存。
+    public static final int TYPE_REAR_LIGHT = 66606;
     private final DeviceContextClassifier sensorClassifier = DeviceContextClassifier.getInstance();
     private Sensor gravitySensor;
     private Sensor linearAccelSensor;
     private Sensor lightSensor;
+    private Sensor rearLightSensor;
     private Sensor proximitySensor;
     private boolean deviceSensorsRegistered = false;
+    private boolean rearLightLoggedOnce = false;
     private static final int SENSOR_SAMPLE_US = 150_000;  // 150ms 采样
     private static final int SENSOR_BATCH_US = 1_000_000; // 1s 批量上报
+    private final Runnable stopSensorsRunnable = this::stopContinuousMotion;
+    private final Runnable lightSettleRunnable = () ->
+        sensorClassifier.flushPendingLight(System.currentTimeMillis());
 
     // ── 广播 ──────────────────────────────────────────
     private ScreenReceiver screenReceiver;
@@ -1974,10 +1980,11 @@ public class MirrowRelayService extends Service {
                 SensorManager.SENSOR_DELAY_NORMAL, mainHandler);
         }
 
-        // 设备姿态/运动/光线（2026-08-24 AionsHome 移植）：亮屏注册/熄屏注销
+        // 设备姿态/运动/光线（2026-08-24 AionsHome 移植，2026-12 对齐双光感）：亮屏注册/熄屏注销
         gravitySensor = sensorManager.getDefaultSensor(Sensor.TYPE_GRAVITY);
         linearAccelSensor = sensorManager.getDefaultSensor(Sensor.TYPE_LINEAR_ACCELERATION);
         lightSensor = sensorManager.getDefaultSensor(Sensor.TYPE_LIGHT);
+        rearLightSensor = findRearLightSensor();
         proximitySensor = sensorManager.getDefaultSensor(Sensor.TYPE_PROXIMITY);
         if (screenOn) startForScreenOn();  // 启动时屏幕可能是亮的
 
@@ -1988,11 +1995,44 @@ public class MirrowRelayService extends Service {
         stepLogicalDate = prefs.getString("step_logical_date", "");
     }
 
-    // ── 设备姿态传感器（2026-08-24 AionsHome PhoneContextCollector 移植）──
+    // ── 设备姿态传感器（2026-08-24 AionsHome PhoneContextCollector 移植，2026-12 对齐双光感）──
+
+    private Sensor findRearLightSensor() {
+        if (sensorManager == null) return null;
+        try {
+            Sensor direct = sensorManager.getDefaultSensor(TYPE_REAR_LIGHT);
+            if (direct != null) return direct;
+            for (Sensor candidate : sensorManager.getSensorList(Sensor.TYPE_ALL)) {
+                String st = candidate.getStringType();
+                if (st != null && st.toLowerCase().contains("rear_light")) {
+                    return candidate;
+                }
+            }
+        } catch (Throwable error) {
+            Log.d(TAG, "rear_light lookup skipped: " + error.getMessage());
+        }
+        return null;
+    }
+
+    private void registerRearLight() {
+        if (rearLightSensor == null || sensorManager == null) {
+            Log.i(TAG, "rear_light sensor not present");
+            return;
+        }
+        try {
+            boolean ok = sensorManager.registerListener(
+                deviceSensorListener, rearLightSensor, SENSOR_SAMPLE_US, SENSOR_BATCH_US);
+            Log.i(TAG, "rear_light register=" + ok + " type=" + rearLightSensor.getType());
+        } catch (Throwable error) {
+            Log.w(TAG, "rear_light register failed: " + error.getMessage());
+        }
+    }
 
     private void startForScreenOn() {
+        mainHandler.removeCallbacks(stopSensorsRunnable);
         if (sensorManager == null || deviceSensorsRegistered) return;
-        if (gravitySensor == null && linearAccelSensor == null) return;
+        if (gravitySensor == null && linearAccelSensor == null
+                && lightSensor == null && rearLightSensor == null && proximitySensor == null) return;
         try {
             if (gravitySensor != null) sensorManager.registerListener(
                 deviceSensorListener, gravitySensor, SENSOR_SAMPLE_US, SENSOR_BATCH_US);
@@ -2000,6 +2040,7 @@ public class MirrowRelayService extends Service {
                 deviceSensorListener, linearAccelSensor, SENSOR_SAMPLE_US, SENSOR_BATCH_US);
             if (lightSensor != null) sensorManager.registerListener(
                 deviceSensorListener, lightSensor, SENSOR_SAMPLE_US, SENSOR_BATCH_US);
+            registerRearLight();
             if (proximitySensor != null) sensorManager.registerListener(
                 deviceSensorListener, proximitySensor, SENSOR_SAMPLE_US, SENSOR_BATCH_US);
             deviceSensorsRegistered = true;
@@ -2012,17 +2053,29 @@ public class MirrowRelayService extends Service {
 
     private void onScreenOff() {
         sensorClassifier.updateScreen(false, System.currentTimeMillis());
+        mainHandler.removeCallbacks(lightSettleRunnable);
+        mainHandler.removeCallbacks(stopSensorsRunnable);
         // 熄屏 5s 后注销（等传感器结算一次），省电
-        mainHandler.postDelayed(this::stopContinuousMotion, 5_000L);
+        mainHandler.postDelayed(stopSensorsRunnable, 5_000L);
     }
 
     private void stopContinuousMotion() {
+        mainHandler.removeCallbacks(stopSensorsRunnable);
+        mainHandler.removeCallbacks(lightSettleRunnable);
         if (sensorManager == null || !deviceSensorsRegistered) return;
         try {
             sensorManager.unregisterListener(deviceSensorListener);
         } catch (Exception ignored) {}
         deviceSensorsRegistered = false;
         Log.d(TAG, "设备传感器已注销（熄屏）");
+    }
+
+    private void scheduleLightSettleIfNeeded(long now) {
+        long remaining = sensorClassifier.pendingLightRemainingMs(now);
+        mainHandler.removeCallbacks(lightSettleRunnable);
+        if (remaining >= 0L) {
+            mainHandler.postDelayed(lightSettleRunnable, remaining + 50L);
+        }
     }
 
     private final SensorEventListener deviceSensorListener = new SensorEventListener() {
@@ -2036,11 +2089,21 @@ public class MirrowRelayService extends Service {
             } else if (type == Sensor.TYPE_LINEAR_ACCELERATION && event.values.length >= 3) {
                 sensorClassifier.updateMotion(
                     magnitude(event.values[0], event.values[1], event.values[2]), now);
-            } else if (type == Sensor.TYPE_LIGHT) {
+            } else if (type == Sensor.TYPE_LIGHT && event.values.length >= 1) {
                 sensorClassifier.updateLight(event.values[0], now);
-            } else if (type == Sensor.TYPE_PROXIMITY) {
+                scheduleLightSettleIfNeeded(now);
+            } else if (rearLightSensor != null && type == rearLightSensor.getType()
+                    && event.values.length >= 1) {
+                if (!rearLightLoggedOnce) {
+                    rearLightLoggedOnce = true;
+                    Log.i(TAG, "rear_light first reading lux=" + event.values[0]);
+                }
+                sensorClassifier.updateRearLight(event.values[0], now);
+                scheduleLightSettleIfNeeded(now);
+            } else if (type == Sensor.TYPE_PROXIMITY && event.values.length >= 1) {
                 sensorClassifier.updateProximity(
                     event.values[0], event.sensor.getMaximumRange(), now);
+                scheduleLightSettleIfNeeded(now);
             }
         }
 

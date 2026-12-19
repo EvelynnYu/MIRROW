@@ -86,6 +86,50 @@ def _similarity(passages, query):
     return float((passages @ query.T).max())
 
 
+def _prepare_vectors_for_scoring(vectors: Sequence[Any]):
+    """Pack single-passage vectors into one contiguous matrix for fast BLAS matmul."""
+    import numpy as np
+
+    if not vectors:
+        return None
+    first_dim = int(vectors[0].shape[1])
+    if all(vec.shape == (1, first_dim) for vec in vectors):
+        return (True, np.concatenate(vectors, axis=0), None, (), len(vectors), first_dim)
+
+    single_indices: list[int] = []
+    single_rows: list[Any] = []
+    multi_items: list[tuple[int, Any]] = []
+    for index, vec in enumerate(vectors):
+        if vec.shape == (1, first_dim):
+            single_indices.append(index)
+            single_rows.append(vec)
+        else:
+            multi_items.append((index, vec))
+    single_matrix = np.concatenate(single_rows, axis=0) if single_rows else None
+    return (False, single_matrix, single_indices, tuple(multi_items), len(vectors), first_dim)
+
+
+def _score_prepared(prepared: Any, query_vector: Any) -> list[float]:
+    if prepared is None:
+        return []
+    uniform_single, single_matrix, single_indices, multi_items, total_len, _dim = prepared
+    if uniform_single:
+        scores = single_matrix @ query_vector.T
+        if query_vector.shape[0] == 1:
+            return scores[:, 0].tolist()
+        return scores.max(axis=1).tolist()
+
+    output = [0.0] * total_len
+    if single_matrix is not None:
+        scores = single_matrix @ query_vector.T
+        batch_vals = scores[:, 0].tolist() if query_vector.shape[0] == 1 else scores.max(axis=1).tolist()
+        for idx, val in zip(single_indices, batch_vals):
+            output[idx] = val
+    for idx, vec in multi_items:
+        output[idx] = _similarity(vec, query_vector)
+    return output
+
+
 class SQLiteSemanticCandidateIndex:
     """Persist document embeddings and provide both shortlist and score hooks."""
 
@@ -137,6 +181,7 @@ class SQLiteSemanticCandidateIndex:
         self._lock = threading.RLock()
         self._revision = ""
         self._ready = False
+        self._text_cache_loaded = False
         self._vectors: dict[str, Any] = {}
         self._vectors_by_digest: dict[str, Any] = {}
         self._query_vectors: dict[str, Any] = {}
@@ -164,6 +209,7 @@ class SQLiteSemanticCandidateIndex:
             ).fetchone()
             if schema_row is not None and str(schema_row["value"]) != _SCHEMA_VERSION:
                 self._connection.execute("DROP TABLE IF EXISTS semantic_documents")
+                self._connection.execute("DROP TABLE IF EXISTS semantic_text_cache")
                 self._connection.execute("DELETE FROM semantic_index_meta")
             self._connection.execute(
                 "CREATE TABLE IF NOT EXISTS semantic_documents ("
@@ -174,6 +220,12 @@ class SQLiteSemanticCandidateIndex:
             self._connection.execute(
                 "CREATE INDEX IF NOT EXISTS idx_semantic_documents_layer "
                 "ON semantic_documents(source_layer)"
+            )
+            self._connection.execute(
+                "CREATE TABLE IF NOT EXISTS semantic_text_cache ("
+                "model_id TEXT NOT NULL, text_digest TEXT NOT NULL, "
+                "dimension INTEGER NOT NULL, passage_count INTEGER NOT NULL, "
+                "vector BLOB NOT NULL, PRIMARY KEY (model_id, text_digest))"
             )
             self._connection.execute(
                 "INSERT INTO semantic_index_meta(key, value) VALUES('schema_version', ?) "
@@ -258,6 +310,24 @@ class SQLiteSemanticCandidateIndex:
             by_digest.setdefault(str(row["text_digest"]), vector)
         self._vectors = vectors
         self._vectors_by_digest = by_digest
+        self._load_text_cache_rows()
+
+    def _load_text_cache_rows(self) -> None:
+        try:
+            rows = self._connection.execute(
+                "SELECT text_digest, dimension, passage_count, vector "
+                "FROM semantic_text_cache WHERE model_id=?",
+                (self.model_id,),
+            ).fetchall()
+        except sqlite3.OperationalError:
+            self._text_cache_loaded = True
+            return
+        for row in rows:
+            self._vectors_by_digest.setdefault(
+                str(row["text_digest"]),
+                self._decode_vector(row),
+            )
+        self._text_cache_loaded = True
 
     def synchronize(self, documents: Sequence[RecallDocument]) -> bool:
         """Synchronize vectors, embedding only changed or previously unseen text."""
@@ -354,6 +424,7 @@ class SQLiteSemanticCandidateIndex:
                 )
             self._vectors = vectors
             self._vectors_by_digest = by_digest
+            self._load_text_cache_rows()
             self._query_vectors.clear()
             self._revision = revision
             self._ready = True
@@ -363,6 +434,7 @@ class SQLiteSemanticCandidateIndex:
         with self._lock:
             self._revision = ""
             self._ready = False
+            self._text_cache_loaded = False
             self._vectors.clear()
             self._vectors_by_digest.clear()
             self._query_vectors.clear()
@@ -383,6 +455,8 @@ class SQLiteSemanticCandidateIndex:
                 if callable(embed_query_passages) or callable(embed_query)
                 else self.embedder.embed_text(text)
             )
+            if len(self._query_vectors) >= 2048:
+                self._query_vectors.clear()
             self._query_vectors[digest] = vector
         return vector
 
@@ -424,6 +498,64 @@ class SQLiteSemanticCandidateIndex:
         from .recurrence import diversify_ranked_documents
         return diversify_ranked_documents([document for _, document in scored], limit)
 
+    def _ensure_vectors_by_digest(
+        self,
+        texts: Sequence[str],
+        *,
+        persist: bool = False,
+    ) -> tuple[list[Any], int]:
+        if not self._text_cache_loaded:
+            self._load_text_cache_rows()
+        missing: list[tuple[str, str]] = []
+        seen_missing: set[str] = set()
+        for text in texts:
+            digest = _text_digest(text)
+            if digest not in self._vectors_by_digest and digest not in seen_missing:
+                seen_missing.add(digest)
+                missing.append((digest, text))
+        if missing:
+            encoded = self._embed_passages(
+                [text for _, text in missing],
+                batch_size=self.batch_size,
+            )
+            if len(encoded) != len(missing):
+                raise ValueError("embedder returned the wrong scoring vector count")
+            persisted_rows: list[tuple[str, str, int, int, bytes]] = []
+            for (digest, _text), value in zip(missing, encoded):
+                vec = _normalised_passages(value)
+                self._vectors_by_digest[digest] = vec
+                if persist and self.allow_rebuild:
+                    persisted_rows.append(
+                        (
+                            self.model_id,
+                            digest,
+                            int(vec.shape[1]),
+                            int(vec.shape[0]),
+                            vec.astype("<f4", copy=False).tobytes(),
+                        )
+                    )
+            if persisted_rows:
+                with self._connection:
+                    self._connection.executemany(
+                        "INSERT OR IGNORE INTO semantic_text_cache("
+                        "model_id, text_digest, dimension, passage_count, vector"
+                        ") VALUES (?, ?, ?, ?, ?)",
+                        persisted_rows,
+                    )
+        vectors = [self._vectors_by_digest[_text_digest(text)] for text in texts]
+        return vectors, len(missing)
+
+    def prewarm_texts(self, texts: Sequence[str], *, persist: bool = True) -> int:
+        """Ensure embeddings for persistent text items exist in memory and SQLite cache."""
+        if not texts:
+            return 0
+        with self._lock:
+            _vectors, embedded_count = self._ensure_vectors_by_digest(
+                texts,
+                persist=persist,
+            )
+            return embedded_count
+
     def score(self, query: str, texts: Sequence[str]) -> Sequence[float]:
         """Score shortlisted text using the same normalized vector cache."""
 
@@ -432,26 +564,43 @@ class SQLiteSemanticCandidateIndex:
                 raise SemanticIndexNotReadyError(
                     "semantic cache has not passed revision validation"
                 )
+            if not texts:
+                return []
             query_vector = self._query_vector(query)
-            missing: list[tuple[str, str]] = []
-            vectors = []
-            for text in texts:
-                digest = _text_digest(text)
-                vector = self._vectors_by_digest.get(digest)
-                if vector is None:
-                    missing.append((digest, text))
-                vectors.append(vector)
-            if missing:
-                encoded = self._embed_passages(
-                    [text for _, text in missing],
-                    batch_size=self.batch_size,
-                )
-                if len(encoded) != len(missing):
-                    raise ValueError("embedder returned the wrong scoring vector count")
-                for (digest, _text), value in zip(missing, encoded):
-                    self._vectors_by_digest[digest] = _normalised_passages(value)
-                vectors = [self._vectors_by_digest[_text_digest(text)] for text in texts]
-            return [_similarity(vector, query_vector) for vector in vectors]
+            vectors, _ = self._ensure_vectors_by_digest(texts, persist=False)
+            return _score_prepared(_prepare_vectors_for_scoring(vectors), query_vector)
+
+    def score_cached(
+        self,
+        query: str,
+        texts: Sequence[str],
+        *,
+        persist: bool = True,
+    ) -> list[float]:
+        """Score persistent text items using cached/persisted digest vectors."""
+        if not texts:
+            return []
+        with self._lock:
+            query_vector = self._query_vector(query)
+            vectors, _ = self._ensure_vectors_by_digest(texts, persist=persist)
+            return _score_prepared(_prepare_vectors_for_scoring(vectors), query_vector)
+
+    def score_many(
+        self,
+        queries: Sequence[str],
+        texts: Sequence[str],
+        *,
+        persist: bool = True,
+    ) -> list[list[float]]:
+        """Score multiple queries against persistent texts with a single vector pack."""
+        if not queries:
+            return []
+        if not texts:
+            return [[] for _ in queries]
+        with self._lock:
+            vectors, _ = self._ensure_vectors_by_digest(texts, persist=persist)
+            prepared = _prepare_vectors_for_scoring(vectors)
+            return [_score_prepared(prepared, self._query_vector(q)) for q in queries]
 
     def score_dialogue(self, query: str, texts: Sequence[str]) -> Sequence[float]:
         """Compare the live exchange without retaining turn-specific passage vectors."""

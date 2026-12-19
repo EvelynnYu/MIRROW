@@ -114,10 +114,15 @@ class DataSnapshot:
     running_apps: list = field(default_factory=list)
     running_apps_summary: Optional[str] = None
 
-    # 🆕 手机姿态/运动/光线（SensorContextSource，AionsHome 移植 2026-08-24）
+    # 🆕 手机姿态/运动/光线（SensorContextSource，AionsHome 移植 2026-08-24，2026-12 对齐双光感）
     phone_posture: Optional[str] = None    # face_up/face_down/portrait/landscape_left/landscape_right/tilted
     phone_motion: Optional[str] = None     # still/slight/moving/strong
-    phone_light: Optional[str] = None      # dark/dim/normal/bright
+    phone_light: Optional[str] = None      # pitch_dark/dark/dim/indoor_soft/indoor_bright/outdoor (legacy: normal/bright)
+    phone_light_lux: Optional[float] = None
+    phone_light_front_lux: Optional[float] = None
+    phone_light_rear_lux: Optional[float] = None
+    phone_light_source: Optional[str] = None
+    phone_light_occluded: Optional[bool] = None
     phone_screen: Optional[str] = None     # on/off
 
     # 🆕 远程会话能力标注（RemoteSessionSource 只表示软件在运行；活动远程

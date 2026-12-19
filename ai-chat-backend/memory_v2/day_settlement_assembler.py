@@ -43,7 +43,7 @@ from .continuation_inventory import freeze_candidate_inventory, ContinuationInve
 
 
 CONTINUITY_THREAD_TYPE = "scene_continuation"
-_SUPPORTED_SCHEMA_VERSIONS = {6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16}
+_SUPPORTED_SCHEMA_VERSIONS = {6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16, 17}
 _REQUIRED_TABLES = {
     "memory_schema",
     "encoding_batches",

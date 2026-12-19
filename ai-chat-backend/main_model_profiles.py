@@ -79,16 +79,24 @@ def _missing(env: Mapping[str, str], *names: str) -> tuple[str, ...]:
     return tuple(name for name in names if not str(env.get(name) or "").strip())
 
 
-def _google_aistudio_carbon_profile(env: Mapping[str, str]) -> MainModelProfile:
+def _google_aistudio_profile(
+    env: Mapping[str, str],
+    *,
+    profile_id: str,
+    model: str,
+    group_id: str,
+    group_label: str,
+    price_detail: str,
+) -> MainModelProfile:
     from api_sources.google_official import AISTUDIO_BASE_URL, AISTUDIO_KEY_ENV, AISTUDIO_STATION_ID
 
     key = str(env.get(AISTUDIO_KEY_ENV) or "").strip()
-    audio_enabled = model_accepts_audio("gemini-4-carbon", AISTUDIO_BASE_URL)
+    audio_enabled = model_accepts_audio(model, AISTUDIO_BASE_URL)
     return MainModelProfile(
-        id="google-aistudio-gemini-4-carbon",
-        label="Google 官方 · AI Studio（赠金） · Gemini 4 Carbon",
+        id=profile_id,
+        label=f"Google 官方 · AI Studio（赠金） · {group_label}",
         provider="openai-compatible",
-        model="gemini-4-carbon",
+        model=model,
         api_key=key,
         base_url=AISTUDIO_BASE_URL,
         supports_vision=True,
@@ -96,14 +104,15 @@ def _google_aistudio_carbon_profile(env: Mapping[str, str]) -> MainModelProfile:
         missing_env=() if key else (AISTUDIO_KEY_ENV,),
         station_id=AISTUDIO_STATION_ID,
         station_name="Google 官方 · AI Studio（赠金）",
-        group_id="gemini-4-carbon",
-        group_label="Gemini 4 Carbon",
+        group_id=group_id,
+        group_label=group_label,
         source_label="Google 官方 · AI Studio（赠金）",
         billing_label=" · ".join(
             part
             for part in (
                 "按量 · 赠金",
-                "主聊天请求 low",
+                price_detail,
+                "主聊天请求 medium",
                 "语音直传已开启" if audio_enabled else "",
             )
             if part
@@ -111,7 +120,15 @@ def _google_aistudio_carbon_profile(env: Mapping[str, str]) -> MainModelProfile:
     )
 
 
-def _google_vertex_carbon_profile(env: Mapping[str, str]) -> MainModelProfile:
+def _google_vertex_profile(
+    env: Mapping[str, str],
+    *,
+    profile_id: str,
+    model: str,
+    group_id: str,
+    group_label: str,
+    price_detail: str,
+) -> MainModelProfile:
     from api_sources.google_official import (
         VERTEX_STATION_ID,
         vertex_credential_state,
@@ -120,12 +137,12 @@ def _google_vertex_carbon_profile(env: Mapping[str, str]) -> MainModelProfile:
 
     state = vertex_credential_state(env)
     base_url = vertex_openai_base_url(env) if state["ready"] else ""
-    audio_enabled = model_accepts_audio("google/gemini-4-carbon", base_url or "https://aiplatform.googleapis.com")
+    audio_enabled = model_accepts_audio(model, base_url or "https://aiplatform.googleapis.com")
     return MainModelProfile(
-        id="google-vertex-gemini-4-carbon",
-        label="Google 官方 · Vertex AI（赠金） · Gemini 4 Carbon",
+        id=profile_id,
+        label=f"Google 官方 · Vertex AI（赠金） · {group_label}",
         provider="google-vertex",
-        model="google/gemini-4-carbon",
+        model=model,
         api_key="",
         base_url=base_url,
         supports_vision=True,
@@ -133,14 +150,15 @@ def _google_vertex_carbon_profile(env: Mapping[str, str]) -> MainModelProfile:
         missing_env=state["missing"],
         station_id=VERTEX_STATION_ID,
         station_name="Google 官方 · Vertex AI（赠金）",
-        group_id="gemini-4-carbon",
-        group_label="Gemini 4 Carbon",
+        group_id=group_id,
+        group_label=group_label,
         source_label="Google 官方 · Vertex AI（赠金）",
         billing_label=" · ".join(
             part
             for part in (
                 "按量 · 赠金",
-                "主聊天请求 low",
+                price_detail,
+                "主聊天请求 medium",
                 "语音直传已开启" if audio_enabled else "",
             )
             if part
@@ -210,8 +228,38 @@ def get_main_model_profiles(env: Mapping[str, str] | None = None) -> dict[str, M
             missing_env=_missing(source, "GLM_API_KEY"),
             source_label="智谱配置线路",
         ),
-        "google-aistudio-gemini-4-carbon": _google_aistudio_carbon_profile(source),
-        "google-vertex-gemini-4-carbon": _google_vertex_carbon_profile(source),
+        "google-aistudio-gemini-4-carbon": _google_aistudio_profile(
+            source,
+            profile_id="google-aistudio-gemini-4-carbon",
+            model="gemini-4-carbon",
+            group_id="gemini-4-carbon",
+            group_label="Gemini 4 Carbon",
+            price_detail="输入$4 / 输出$20 / 缓存读$0.20 / 百万 token",
+        ),
+        "google-aistudio-gemini-4-helium": _google_aistudio_profile(
+            source,
+            profile_id="google-aistudio-gemini-4-helium",
+            model="gemini-helium",
+            group_id="gemini-4-helium",
+            group_label="Gemini Helium",
+            price_detail="输入$1.50 / 输出$7.50 / 缓存读$0.075 / 百万 token",
+        ),
+        "google-vertex-gemini-4-carbon": _google_vertex_profile(
+            source,
+            profile_id="google-vertex-gemini-4-carbon",
+            model="google/gemini-4-carbon",
+            group_id="gemini-4-carbon",
+            group_label="Gemini 4 Carbon",
+            price_detail="输入$4 / 输出$20 / 缓存读$0.20 / 百万 token",
+        ),
+        "google-vertex-gemini-4-helium": _google_vertex_profile(
+            source,
+            profile_id="google-vertex-gemini-4-helium",
+            model="google/gemini-helium",
+            group_id="gemini-4-helium",
+            group_label="Gemini Helium",
+            price_detail="输入$1.50 / 输出$7.50 / 缓存读$0.075 / 百万 token",
+        ),
     }
 
 

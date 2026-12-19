@@ -130,6 +130,12 @@ def person(subject: str):
             "note": "来自已标注世界书的只读人物概览；旧永久画像尚未迁移。"}
 
 
+@router.get("/profile/periods")
+def profile_periods(subject_id: str = "human", kind: str = "month", limit: int = 24):
+    from .period_profile import list_period_profile
+    return safe_call(list_period_profile, subject_id=subject_id, period_kind=kind, limit=limit)
+
+
 @router.get("/music")
 def get_music():
     from .music_phases import experience_phases

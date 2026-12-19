@@ -48,7 +48,7 @@ export default function CognitionPage({ initialBook = 'self', initialSection = '
       <div className="reading-toolbar">
         {section !== 'content' ? <button onClick={() => navigate(() => setSection('content'))}>← 返回书页</button> : <span>{books[book]}</span>}
         <div className="reading-utilities">
-          <button aria-pressed={section === 'profile'} onClick={() => navigate(() => setSection('profile'))}>画像</button>
+          <button aria-pressed={section === 'profile'} onClick={() => navigate(() => setSection('profile'))}>人物画像</button>
           {book === 'other' && <button onClick={() => navigate(() => setSection('names'))}>人物称呼</button>}
           {book === 'other' && <button onClick={() => navigate(() => setSection('voice'))}>声纹录入</button>}
           {book === 'self' && <button onClick={() => navigate(() => setSection('interests'))}>兴趣爱好</button>}

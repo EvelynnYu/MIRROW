@@ -46,6 +46,27 @@ def resolve_target_key(raw_ref, domain, mapping):
     return key
 
 
+def _retained_topics(entries, body, *, renames=None):
+    from .topics import normalize as normalize_topics, sections as body_sections
+    available = {title for title, _ in body_sections(body)}
+    kept, seen = [], set()
+    for entry in entries:
+        if not entry:
+            continue
+        for row in entry.get('topics', []) or []:
+            if not isinstance(row, dict):
+                continue
+            sec = row.get('section', '')
+            if renames and sec in renames:
+                sec = renames[sec]
+                if sec is None:
+                    continue
+            if sec in available and sec not in seen:
+                kept.append({**row, 'section': sec})
+                seen.add(sec)
+    return normalize_topics(kept, body) if kept else []
+
+
 def canonical_target_key(raw_ref, domain, mapping):
     resolved = resolve_target_key(raw_ref, domain, mapping)
     info = mapping.get(resolved)
@@ -470,8 +491,7 @@ def prepare(raw, domain, material, *, first_page_notes=None):
             data = dict(before[0]) if before else {'revision': 'new', 'subject_id': 'k' if domain == 'self' else 'shared',
                 'knower_id': 'k', 'kind': {'self': 'self_reflection', 'world': 'fact', 'scp': 'theory'}[domain]}
             data.update(name=title, body=body)
-            # Annotations for rewritten passages are derived from retained text.
-            data.pop('topics', None)
+            data['topics'] = _retained_topics(before, body)
             plans.append({'domain': domain, 'before': before, 'data': data})
     for page in page_changes.values():
         entry = page['before']
@@ -492,10 +512,12 @@ def prepare(raw, domain, material, *, first_page_notes=None):
         final = [section for section in final if section is not None] + added
         body = overview + ''.join(f'\n\n## {title}\n{content}' for title, content in final)
         other_facets.validate(body)
+        renames = {old_title: (val[0] if val is not None else None) for old_title, val in replacements.items()}
         from .other_book import entities
         data = dict(entry) if entry else {'name': entities()[page['subject']]['name'], 'revision': 'new',
             'subject_id': page['subject'], 'knower_id': 'k', 'kind': 'interpretation'}
-        data.update(body=body); data.pop('topics', None)
+        data.update(body=body)
+        data['topics'] = _retained_topics([entry] if entry else [], body, renames=renames)
         plans.append({'domain': 'other', 'before': [entry] if entry else [], 'data': data})
     titles = set()
     for plan in plans:

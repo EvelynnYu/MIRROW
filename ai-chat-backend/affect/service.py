@@ -23,7 +23,11 @@ from .parser import AffectValidationError, parse_flash_output, parse_flash_outpu
 from .sidecar import CLOSE, OPEN, bind_sidecar, parse_affect_sidecar
 from .self_context import foreground_feelings, background_feelings, background_sentence, render_self_context
 from .feeling_contract import feeling_words
-from .self_contract import FEELING_NAME_INSTRUCTION, CURRENT_FEELING_EVIDENCE_INSTRUCTION
+from .self_contract import (
+    CURRENT_FEELING_EVIDENCE_INSTRUCTION,
+    FEELING_NAME_INSTRUCTION,
+    INTENSITY_AND_PERSISTENCE_INSTRUCTION,
+)
 from .resonance import RESONANCE_EVIDENCE_INSTRUCTION, validate_resonance_roots, resonance_phrase
 from .component_identity import latest_by_identity, matching_component
 from .active_day import read_active_days
@@ -1491,7 +1495,8 @@ class AffectService:
             + RESONANCE_EVIDENCE_INSTRUCTION + "\n"
             + FEELING_NAME_INSTRUCTION + "\n"
             + CURRENT_FEELING_EVIDENCE_INSTRUCTION + "\n"
-            "- 变更判断：已有投影仅作基线对照，由本段新表达决定去向——延续同名状态用 reinforce，理解转变用 reappraise，明确消退用 resolve，无充分新证据用 no_change。延续/改评/结束既有状态时，可将原 component_id 填入 match_component_id。\n"
+            + INTENSITY_AND_PERSISTENCE_INSTRUCTION + "\n"
+            "- 变更判断：已有投影仅作基线对照，由本段新表达决定去向——延续同名状态用 reinforce，理解转变用 reappraise，明确消退或情绪转向落定时用 resolve，无充分新证据用 no_change。延续/改评/结束既有状态时，可将原 component_id 填入 match_component_id。\n"
             "【输出合同（严格 JSON，无 Markdown）】\n"
             "- 顶层字段：operation(add/reinforce/reappraise/resolve/no_change)、owner、components、explicitness、confidence、time_scope、reason。\n"
             "- 枚举逐字输出：explicitness ∈ {explicit, inferred}；time_scope ∈ {current, recent_past, past}；persistence ∈ {momentary, situational, lingering}；target.type ∈ {person, event, activity, unknown}；relation ∈ {causal, corroborating, self_report}。\n"

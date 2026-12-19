@@ -382,7 +382,7 @@ function EmptyState({ page, recognition }: { page: BoardPage; recognition?: Reco
   );
 }
 
-function AffectDetail({
+export function AffectDetail({
   component,
   renderer,
   onClose,
@@ -437,8 +437,9 @@ function AffectDetail({
         label: trimmedLabel,
         family: family.trim() || '复杂/未归类',
         reason: reason.trim(),
-        intensity: INTENSITY_VALUES[intensity],
-        persistence,
+        ...(intensity !== intensityChoice(component.effective_intensity ?? component.initial_intensity)
+          ? { intensity: INTENSITY_VALUES[intensity] } : {}),
+        ...(persistence !== (component.persistence_class || 'situational') ? { persistence } : {}),
         natural_language_form: sourceText.trim() || undefined,
         idempotency_key: correctionKey,
       }),

@@ -29,6 +29,7 @@ def _reflects(later, summary):
 from . import formal_box_contract as contract
 from . import formal_box_corrections as correction_api
 from .encoding import EncodingContractError
+from .formal_box_nodes import NODE_GUIDANCE, extract_box_nodes, node_schema
 from .formal_box_parts import parts
 from .formal_box_sanitize import decode_json_object
 
@@ -36,7 +37,7 @@ from .formal_box_sanitize import decode_json_object
 GUIDANCE = '''把本盒原话写成一段单独读得懂的回忆。旁边的语境只帮认清说的是谁、前后怎么接。小事一句，通常一至三句，转折多再展开。
 
 一、摘要与事实保真
-- 保留可辨识的细节（具体人/物、关键数字、身体部位、日期、工具回执实际进度、最终约定/改期/取消）；重复来回合并概括，回忆旧事交代时间。AI 的感受只记原话明言的，不补猜测或“未说明”。
+- 保留可辨识的细节（具体人/物、关键数字、身体部位、日期、工具回执实际进度、最终约定/改期/取消）；重复来回合并概括，回忆旧事交代时间。K 的感受只记原话明言的，不补猜测或“未说明”。
 - 严格区分现实状态：计划（“去/准备/打算/想/明天买”）≠ 已发生（“吃了/正在吃/买回来了”）；否定（“没去/没修好”）与模糊（“好像好点了”）按原样保留；时间取盒内 time_range 转为自然表述（如“早上八点”），不复制机器时间戳；区分说话人与实际行为者。
 - 盒内含 corrections 时，摘要同时交代原先说法与后来更正。
 - 引语（attributed_quotes）：仅逐字引用本盒原话时加引号，并记录说话人（human / k）；需在本盒原话中一字不差找到，不拼凑改写。
@@ -50,7 +51,7 @@ GUIDANCE = '''把本盒原话写成一段单独读得懂的回忆。旁边的语
 三、其余字段与输出合同
 - 每个 box_id 返回一次（topic 和 source_refs 由程序锁定，不输出）。
 - category 与 event_type 取给定枚举；keywords 取完整名词/动作/情境短语；primary_subject_id 写主要行为者（human/k，资源回执用自身身份），participant_ids 写实际参与者。
-- 只输出合法 JSON，不附解释。'''
+- 只输出合法 JSON，不附解释。''' + NODE_GUIDANCE
 
 
 def schema():
@@ -66,6 +67,7 @@ def schema():
              'speaker': {'type': 'string', 'enum': ['human', 'k']}}
     fields['attributed_quotes'] = {'type': 'array', 'maxItems': 24, 'items': {
         'type': 'object', 'properties': quote, 'required': list(quote), 'additionalProperties': False}}
+    fields['nodes'] = node_schema()
     return {'type': 'object', 'properties': {'boxes': {'type': 'array', 'items': {
         'type': 'object', 'properties': fields, 'required': list(fields), 'additionalProperties': False}}},
         'required': ['boxes'], 'additionalProperties': False}
@@ -336,6 +338,7 @@ def parse(raw, plan, rows, groups):
         refs = tuple(by_ref[ref].as_source_ref() for ref in group['source_refs'])
         if event.sources != refs or event.attributes['topic'] != group['topic']:
             raise EncodingContractError('formal_summary_group_changed')
+    valid_nodes, dropped_nodes = extract_box_nodes(returned, rows, groups)
     from .formal_box_occasions import attributes as occasion_attributes
     return replace(parsed, events=tuple(replace(event,
         summary=include_owned_schedules(event.summary, by_ref, group), attributes={
@@ -362,5 +365,9 @@ def parse(raw, plan, rows, groups):
         **({'formal_quotes_outside_box': outside_quotes[group['box_id']]}
            if group['box_id'] in outside_quotes else {}),
         **({'formal_corrections_unreflected': corrections_unreflected[group['box_id']]}
-           if group['box_id'] in corrections_unreflected else {})})
+           if group['box_id'] in corrections_unreflected else {}),
+        **({'formal_episode_nodes': valid_nodes[group['box_id']]}
+           if group['box_id'] in valid_nodes else {}),
+        **({'formal_nodes_dropped': dropped_nodes[group['box_id']]}
+           if group['box_id'] in dropped_nodes else {})})
         for event, group in zip(parsed.events, expected.values())))

@@ -33,7 +33,7 @@
 .social-remote-comment-box input { min-width: 0; flex: 1; padding: 8px; border: 1px solid #e3d3c6; border-radius: 8px; }
 @media (max-width: 600px) { .social-remote-header { padding: 12px; } .social-remote-body { padding: 12px; } }
 
-.app:not(.night-mode) .social-remote-page {
+.app:not(.night-mode) .social-remote-page:not([data-md-theme="ink"]):not([data-md-theme="graphite"]):not([data-md-theme="aurora"]) {
   --social-accent: var(--ms-cyan-deep, #0e8ba3);
   --social-k: var(--ms-cyan, #12a9c4);
   --social-human: var(--ms-violet, #7d58e0);
@@ -44,54 +44,149 @@
     radial-gradient(46% 32% at 92% 10%, rgba(198, 176, 255, 0.2), transparent 72%),
     linear-gradient(180deg, #f8fbfe, #eef3fa 70%, #f4f7fc);
 }
-.app:not(.night-mode) .social-remote-header {
-  background:
-    radial-gradient(50% 140% at 8% 0%, rgba(127, 225, 238, 0.18), transparent 70%),
-    linear-gradient(180deg, rgba(252, 254, 255, 0.94), rgba(244, 248, 253, 0.88));
-  border-bottom: 1px solid transparent;
-  border-image: linear-gradient(90deg, transparent, rgba(18, 169, 196, 0.34), rgba(125, 88, 224, 0.32), transparent) 1;
+.app:not(.night-mode) .social-remote-page:not([data-md-theme="ink"]):not([data-md-theme="graphite"]):not([data-md-theme="aurora"]) .social-remote-header {
+  background: rgba(255, 255, 255, 0.92);
+  -webkit-backdrop-filter: blur(14px);
+  backdrop-filter: blur(14px);
+  border-image: none;
+  border-bottom: 1px solid rgba(70, 110, 160, 0.16);
 }
-.app:not(.night-mode) .social-remote-header h2 {
+.app:not(.night-mode) .social-remote-page:not([data-md-theme="ink"]):not([data-md-theme="graphite"]):not([data-md-theme="aurora"]) .social-remote-header h2 {
   font-family: var(--ms-serif, Georgia, serif);
   color: var(--ms-ink, #1d2738);
 }
-.app:not(.night-mode) .social-remote-header small,
-.app:not(.night-mode) .social-remote-header label,
-.app:not(.night-mode) .social-feed-site-picker,
-.app:not(.night-mode) .social-remote-boundary,
-.app:not(.night-mode) .social-remote-card time,
-.app:not(.night-mode) .social-remote-comment small {
-  color: var(--ms-ink-soft, #66768e);
+.app:not(.night-mode) .social-remote-page:not([data-md-theme="ink"]):not([data-md-theme="graphite"]):not([data-md-theme="aurora"]) :is(.social-remote-header small, .social-remote-header label, .social-feed-site-picker, .social-remote-card time, .social-remote-comment small) {
+  color: #506179;
 }
-.app:not(.night-mode) .social-remote-compose,
-.app:not(.night-mode) .social-remote-card {
+.app:not(.night-mode) .social-remote-page:not([data-md-theme="ink"]):not([data-md-theme="graphite"]):not([data-md-theme="aurora"]) .social-remote-boundary {
+  padding: 9px 14px;
   border: 1px solid rgba(255, 255, 255, 0.92);
-  background: var(--ms-glass, linear-gradient(160deg, rgba(255, 255, 255, 0.92), rgba(255, 255, 255, 0.66)));
-  box-shadow: var(--ms-bevel), var(--ms-shadow-sm);
+  border-radius: 14px;
+  background: rgba(255, 255, 255, 0.9);
+  -webkit-backdrop-filter: blur(12px);
+  backdrop-filter: blur(12px);
+  color: var(--ms-ink-2, #2e3a4e);
+  box-shadow: 0 4px 12px -6px rgba(45, 70, 110, 0.2);
 }
-.app:not(.night-mode) .social-remote-header select,
-.app:not(.night-mode) .social-feed-site-picker select,
-.app:not(.night-mode) .social-remote-compose textarea,
-.app:not(.night-mode) .social-remote-comment-box input {
+.app:not(.night-mode) .social-remote-page:not([data-md-theme="ink"]):not([data-md-theme="graphite"]):not([data-md-theme="aurora"]) :is(.social-remote-compose, .social-remote-card) {
+  position: relative;
+  overflow: hidden;
+  isolation: isolate;
+  border: 1px solid rgba(255, 255, 255, 0.94);
+  background-color: rgba(255, 255, 255, 0.68);
+  -webkit-backdrop-filter: blur(14px);
+  backdrop-filter: blur(14px);
+  color: var(--ms-ink, #1d2738);
+  box-shadow: var(--ms-bevel), 0 10px 28px -14px rgba(45, 70, 110, 0.34);
+}
+.app:not(.night-mode) .social-remote-page :is(.social-remote-compose, .social-remote-card) > * {
+  position: relative;
+  z-index: 1;
+}
+.app:not(.night-mode) .social-remote-page:not([data-md-theme="ink"]):not([data-md-theme="graphite"]):not([data-md-theme="aurora"]) .social-remote-card::after {
+  content: "";
+  position: absolute;
+  inset: 0;
+  z-index: 0;
+  pointer-events: none;
+  border-radius: inherit;
+  background: rgba(255, 255, 255, 0.74);
+}
+.app:not(.night-mode) .social-remote-page:not([data-md-theme="ink"]):not([data-md-theme="graphite"]):not([data-md-theme="aurora"]) :is(.social-remote-header select, .social-feed-site-picker select, .social-remote-compose textarea, .social-remote-comment-box input) {
   border-color: var(--ms-hair-2, rgba(70, 110, 160, 0.22));
   background: rgba(255, 255, 255, 0.92);
   color: var(--ms-ink, #1d2738);
 }
-.app:not(.night-mode) .social-remote-compose button,
-.app:not(.night-mode) .social-remote-more {
+.app:not(.night-mode) .social-remote-page:not([data-md-theme="ink"]):not([data-md-theme="graphite"]):not([data-md-theme="aurora"]) :is(.social-remote-compose button, .social-remote-more) {
   background: var(--ms-btn-iris, linear-gradient(120deg, #0e9eb8, #4d7fe6 52%, #754ee0));
 }
-.app:not(.night-mode) .social-remote-reactions,
-.app:not(.night-mode) .social-remote-reactions button,
-.app:not(.night-mode) .social-remote-comment button,
-.app:not(.night-mode) .social-remote-comment-box button {
+.app:not(.night-mode) .social-remote-page:not([data-md-theme="ink"]):not([data-md-theme="graphite"]):not([data-md-theme="aurora"]) :is(.social-remote-reactions, .social-remote-reactions button, .social-remote-comment button, .social-remote-comment-box button) {
   color: var(--ms-cyan-deep, #0e8ba3);
 }
-.app:not(.night-mode) .social-remote-comment,
-.app:not(.night-mode) .social-remote-comment-box {
+.app:not(.night-mode) .social-remote-page:not([data-md-theme="ink"]):not([data-md-theme="graphite"]):not([data-md-theme="aurora"]) :is(.social-remote-comment, .social-remote-comment-box) {
   border-top-color: var(--ms-hair, rgba(70, 110, 160, 0.13));
 }
-.app:not(.night-mode) .social-remote-avatar {
+.app:not(.night-mode) .social-remote-page:not([data-md-theme="ink"]):not([data-md-theme="graphite"]):not([data-md-theme="aurora"]) .social-remote-avatar {
   background: rgba(18, 169, 196, 0.14);
   color: var(--ms-cyan-deep, #0e8ba3);
+}
+
+/* Dark decor presets for remote sites */
+.app:not(.night-mode) .social-remote-page:is([data-md-theme="ink"], [data-md-theme="graphite"], [data-md-theme="aurora"]) {
+  --social-accent: #8ccae8;
+  color: #eef2fa;
+}
+.app:not(.night-mode) .social-remote-page:is([data-md-theme="ink"], [data-md-theme="graphite"], [data-md-theme="aurora"]) .social-remote-header {
+  background: rgba(24, 28, 38, 0.88);
+  -webkit-backdrop-filter: blur(14px);
+  backdrop-filter: blur(14px);
+  border-bottom: 1px solid rgba(180, 198, 232, 0.2);
+  color: #eef2fa;
+}
+.app:not(.night-mode) .social-remote-page:is([data-md-theme="ink"], [data-md-theme="graphite"], [data-md-theme="aurora"]) :is(.social-remote-header h2) {
+  font-family: var(--ms-serif, Georgia, serif);
+  color: #f4f7fc;
+}
+.app:not(.night-mode) .social-remote-page:is([data-md-theme="ink"], [data-md-theme="graphite"], [data-md-theme="aurora"]) :is(.social-remote-header small, .social-remote-header label, .social-feed-site-picker, .social-remote-card time, .social-remote-comment small) {
+  color: #bac4d6;
+}
+.app:not(.night-mode) .social-remote-page:is([data-md-theme="ink"], [data-md-theme="graphite"], [data-md-theme="aurora"]) .social-remote-boundary {
+  padding: 9px 14px;
+  border: 1px solid rgba(180, 198, 232, 0.22);
+  border-radius: 14px;
+  background: rgba(26, 31, 43, 0.88);
+  -webkit-backdrop-filter: blur(12px);
+  backdrop-filter: blur(12px);
+  color: #dfe6f2;
+}
+.app:not(.night-mode) .social-remote-page:is([data-md-theme="ink"], [data-md-theme="graphite"], [data-md-theme="aurora"]) :is(.social-remote-compose, .social-remote-card) {
+  position: relative;
+  overflow: hidden;
+  isolation: isolate;
+  background-color: rgba(28, 33, 46, 0.72);
+  border: 1px solid rgba(180, 198, 232, 0.22);
+  -webkit-backdrop-filter: blur(14px);
+  backdrop-filter: blur(14px);
+  color: #eef2fa;
+}
+.app:not(.night-mode) .social-remote-page:is([data-md-theme="ink"], [data-md-theme="graphite"], [data-md-theme="aurora"]) .social-remote-card::after {
+  content: "";
+  position: absolute;
+  inset: 0;
+  z-index: 0;
+  pointer-events: none;
+  border-radius: inherit;
+  background: rgba(22, 26, 38, 0.78);
+}
+.app:not(.night-mode) .social-remote-page:is([data-md-theme="ink"], [data-md-theme="graphite"], [data-md-theme="aurora"]) :is(.social-remote-header select, .social-feed-site-picker select, .social-remote-compose textarea, .social-remote-comment-box input) {
+  border-color: rgba(180, 198, 232, 0.24);
+  background: rgba(18, 22, 32, 0.86);
+  color: #eef2fa;
+}
+.night-mode .md-domain .social-remote-card {
+  position: relative;
+  overflow: hidden;
+  isolation: isolate;
+}
+.night-mode .md-domain .social-remote-card > * {
+  position: relative;
+  z-index: 1;
+}
+.night-mode .md-domain .social-remote-card::after {
+  content: "";
+  position: absolute;
+  inset: 0;
+  z-index: 0;
+  pointer-events: none;
+  border-radius: inherit;
+  background: rgba(28, 24, 31, 0.76);
+}
+.night-mode .md-domain .social-remote-boundary {
+  padding: 9px 14px;
+  border: 1px solid rgba(255, 255, 255, 0.14);
+  border-radius: 14px;
+  background: rgba(28, 24, 31, 0.86);
+  -webkit-backdrop-filter: blur(12px);
+  backdrop-filter: blur(12px);
+  color: var(--text-primary, #eee);
 }

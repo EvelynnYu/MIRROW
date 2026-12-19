@@ -11,12 +11,10 @@ FOREGROUND_MIN_INTENSITY = .3
 
 
 def foreground_feelings(items: list[dict[str, Any]]) -> list[dict[str, Any]]:
-    """Rank cannot turn weak or unrenewed prior-day feelings into current detail."""
+    """Only effective intensity decides foreground vs background; cross-day feelings decay naturally."""
     result = []
     for item in items:
-        freshness = item.get('active_day_freshness', item.get('active_day_continuity'))
-        if (freshness != 'earlier_active_day'
-                and float(item.get('effective_intensity', 0) or 0) >= FOREGROUND_MIN_INTENSITY):
+        if float(item.get('effective_intensity', 0) or 0) >= FOREGROUND_MIN_INTENSITY:
             result.append(item)
             if len(result) == 3:
                 break

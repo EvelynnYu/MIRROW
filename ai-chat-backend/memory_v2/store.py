@@ -139,6 +139,8 @@ class MemoryV2Store:
                     13,
                     14,
                     15,
+                    16,
+                    17,
                     SCHEMA_VERSION,
                 }:
                     raise RuntimeError(
@@ -147,9 +149,12 @@ class MemoryV2Store:
                     )
             if row is not None:
                 self._migrate_day_settlement_compact_check(connection)
+                self._migrate_period_tables_v18(connection)
             connection.executescript("BEGIN IMMEDIATE;\n" + DDL)
             if 'raw_digest' not in {r['name'] for r in connection.execute('PRAGMA table_info(encoding_batch_sources)')}:
                 connection.execute("ALTER TABLE encoding_batch_sources ADD COLUMN raw_digest TEXT NOT NULL DEFAULT ''")
+            if 'metadata_json' not in {r['name'] for r in connection.execute('PRAGMA table_info(period_summary_versions)')}:
+                connection.execute("ALTER TABLE period_summary_versions ADD COLUMN metadata_json TEXT NOT NULL DEFAULT '{}'")
             if row is None:
                 connection.execute(
                     "INSERT INTO memory_schema "
@@ -203,6 +208,52 @@ class MemoryV2Store:
                     connection.execute(obj["sql"])
                 if connection.execute("PRAGMA foreign_key_check").fetchone():
                     raise RuntimeError("day settlement migration foreign key check failed")
+            connection.commit()
+        except Exception:
+            connection.rollback()
+            raise
+        finally:
+            connection.execute("PRAGMA legacy_alter_table=OFF")
+            connection.execute("PRAGMA foreign_keys=ON")
+
+    @staticmethod
+    def _migrate_period_tables_v18(connection) -> None:
+        """Widen period_kind CHECK constraints to include quarter/year while keeping tables intact."""
+        old_check = "CHECK (period_kind IN ('day', 'week', 'month'))"
+        new_check = "CHECK (period_kind IN ('day', 'week', 'month', 'quarter', 'year'))"
+        targets = ("period_summary_versions", "period_generation_jobs")
+        pending = []
+        for table in targets:
+            row = connection.execute(
+                "SELECT sql FROM sqlite_master WHERE type='table' AND name=?",
+                (table,),
+            ).fetchone()
+            if row and old_check in row["sql"]:
+                pending.append((table, row["sql"]))
+        if not pending:
+            return
+        connection.execute("PRAGMA foreign_keys=OFF")
+        connection.execute("PRAGMA legacy_alter_table=ON")
+        try:
+            connection.execute("BEGIN IMMEDIATE")
+            for table, table_sql in pending:
+                objects = list(connection.execute(
+                    "SELECT sql FROM sqlite_master WHERE tbl_name=? "
+                    "AND type IN ('index','trigger') AND sql IS NOT NULL",
+                    (table,),
+                ))
+                definition = table_sql[table_sql.index("("):].replace(old_check, new_check, 1)
+                tmp = f"{table}_v18"
+                connection.execute(f"CREATE TABLE {tmp} " + definition)
+                cols = [r["name"] for r in connection.execute(f"PRAGMA table_info({table})")]
+                names = ",".join('"' + col.replace('"', '""') + '"' for col in cols)
+                connection.execute(f"INSERT INTO {tmp}(rowid,{names}) SELECT rowid,{names} FROM {table}")
+                connection.execute(f"DROP TABLE {table}")
+                connection.execute(f"ALTER TABLE {tmp} RENAME TO {table}")
+                for obj in objects:
+                    connection.execute(obj["sql"])
+            if connection.execute("PRAGMA foreign_key_check").fetchone():
+                raise RuntimeError("period table v18 migration foreign key check failed")
             connection.commit()
         except Exception:
             connection.rollback()
@@ -286,6 +337,14 @@ class MemoryV2Store:
                     event.participant_ids,
                     allow_insert=not batch_completed,
                 )
+                self._insert_or_verify_episode_nodes(
+                    connection,
+                    batch=batch,
+                    event_id=event_id,
+                    event=event,
+                    now=now,
+                    allow_insert=not batch_completed,
+                )
                 event_ids.append(event_id)
             if not batch_completed:
                 connection.execute(
@@ -308,6 +367,8 @@ class MemoryV2Store:
             if row is None:
                 return None
             result = dict(row)
+            raw_meta = result.pop("metadata_json", "{}")
+            result["metadata"] = json.loads(raw_meta or "{}")
             result["attributes"] = json.loads(result.pop("attributes_json"))
             result["sources"] = [
                 dict(source)
@@ -1021,6 +1082,8 @@ class MemoryV2Store:
             if row is None:
                 return None
             result = dict(row)
+            raw_meta = result.pop("metadata_json", "{}")
+            result["metadata"] = json.loads(raw_meta or "{}")
             result["candidates"] = [
                 dict(candidate)
                 for candidate in connection.execute(
@@ -1092,6 +1155,7 @@ class MemoryV2Store:
             parent_summary_ids=draft.input_parent_summary_ids,
         )
         output_digest = _digest(item_payloads)
+        metadata_json = _canonical_json(dict(draft.metadata))
         expected = {
             "id": summary_id,
             "namespace": draft.namespace,
@@ -1106,6 +1170,7 @@ class MemoryV2Store:
             "input_digest": input_digest,
             "output_digest": output_digest,
             "item_count": len(draft.items),
+            "metadata_json": metadata_json,
         }
 
         owns_connection = _connection is None
@@ -1155,7 +1220,7 @@ class MemoryV2Store:
                 "INSERT INTO period_summary_versions "
                 "(id, namespace, period_kind, date_basis, period_key, revision, date_from, date_to, "
                 "generator_version, prompt_version, input_digest, output_digest, "
-                "item_count, created_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
+                "item_count, metadata_json, created_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
                 (
                     summary_id,
                     draft.namespace,
@@ -1170,6 +1235,7 @@ class MemoryV2Store:
                     input_digest,
                     output_digest,
                     len(draft.items),
+                    metadata_json,
                     now,
                 ),
             )
@@ -1247,6 +1313,8 @@ class MemoryV2Store:
             if row is None:
                 return None
             result = dict(row)
+            raw_meta = result.pop("metadata_json", "{}")
+            result["metadata"] = json.loads(raw_meta or "{}")
             result["input_event_ids"] = [
                 item["event_id"]
                 for item in connection.execute(
@@ -1414,7 +1482,7 @@ class MemoryV2Store:
         connection: sqlite3.Connection,
         draft: PeriodSummaryDraft,
     ) -> None:
-        if draft.period_kind == "day":
+        if draft.input_event_ids:
             placeholders = ",".join("?" for _ in draft.input_event_ids)
             rows = connection.execute(
                 "SELECT e.id, e.active_date, e.calendar_date, b.source_namespace, "
@@ -1439,13 +1507,19 @@ class MemoryV2Store:
                     raise SourceBoundaryError(
                         "period summary event input is outside the active period scope"
                     )
-            allowed_events = set(draft.input_event_ids)
-            if any(
-                not set(item.source_event_ids).issubset(allowed_events)
-                for item in draft.items
-            ):
+        allowed_events = set(draft.input_event_ids)
+        if any(
+            not set(item.source_event_ids).issubset(allowed_events)
+            for item in draft.items
+        ):
+            raise SourceBoundaryError(
+                "period item event source is absent from period inputs"
+            )
+
+        if not draft.input_parent_summary_ids:
+            if any(item.source_item_ids for item in draft.items):
                 raise SourceBoundaryError(
-                    "period item event source is absent from period inputs"
+                    "period item parent source is absent from period inputs"
                 )
             return
 
@@ -1458,9 +1532,12 @@ class MemoryV2Store:
         by_id = {str(row["id"]): row for row in rows}
         if len(by_id) != len(draft.input_parent_summary_ids):
             raise SourceBoundaryError("period parent summary input is missing")
-        expected_kinds = (
-            {"day"} if draft.period_kind == "week" else {"day", "week"}
-        )
+        expected_kinds = {
+            "week": {"day"},
+            "month": {"day", "week"},
+            "quarter": {"month"},
+            "year": {"quarter", "month"},
+        }.get(draft.period_kind, set())
         parent_ranges: list[tuple[str, str]] = []
         for parent_id in draft.input_parent_summary_ids:
             row = by_id[parent_id]
@@ -2267,6 +2344,8 @@ class MemoryV2Store:
             if row is None:
                 return None
             result = dict(row)
+            raw_meta = result.pop("metadata_json", "{}")
+            result["metadata"] = json.loads(raw_meta or "{}")
             compact_rows = connection.execute(
                 "SELECT * FROM day_compact_items WHERE settlement_id=? "
                 "ORDER BY item_order",
@@ -2398,6 +2477,8 @@ class MemoryV2Store:
             if row is None:
                 return None
             result = dict(row)
+            raw_meta = result.pop("metadata_json", "{}")
+            result["metadata"] = json.loads(raw_meta or "{}")
             result["reason_codes"] = json.loads(result.pop("reason_codes_json"))
             return result
         finally:
@@ -2412,6 +2493,8 @@ class MemoryV2Store:
             if row is None:
                 return None
             result = dict(row)
+            raw_meta = result.pop("metadata_json", "{}")
+            result["metadata"] = json.loads(raw_meta or "{}")
             result["event_ids"] = [
                 item["event_id"]
                 for item in connection.execute(
@@ -3627,3 +3710,149 @@ class MemoryV2Store:
                     payload["is_primary"],
                 ),
             )
+
+    @staticmethod
+    def _insert_or_verify_episode_nodes(
+        connection: sqlite3.Connection,
+        *,
+        batch: EncodingBatch,
+        event_id: str,
+        event: EventDraft,
+        now: str,
+        allow_insert: bool,
+    ) -> None:
+        raw_nodes = event.attributes.get("formal_episode_nodes") or ()
+        expected_nodes: list[dict] = []
+        expected_sources: dict[str, list[dict]] = {}
+        for node in raw_nodes:
+            node_id = _stable_id("en", event_id, node["local_id"])
+            expected_nodes.append({
+                "id": node_id,
+                "event_id": event_id,
+                "local_id": str(node["local_id"]),
+                "source_namespace": batch.source_namespace,
+                "active_date": event.active_date,
+                "actor": str(node["actor"]),
+                "matter": str(node["matter"]),
+                "phase": str(node.get("phase") or ""),
+                "evidence_kind": str(node["evidence"]),
+                "reported_at": str(node["reported_at"]),
+                "anchors_json": _canonical_json(node["anchors"]),
+                "omitted_context_count": int(node.get("omitted_context", 0)),
+            })
+            expected_sources[node_id] = [
+                {
+                    "node_id": node_id,
+                    "message_id": str(anchor["message_id"]),
+                    "span_start": int(anchor["span_start"]),
+                    "span_end": int(anchor["span_end"]),
+                    "span_digest": str(anchor["span_digest"]),
+                    "speaker": str(anchor["speaker"]),
+                    "reported_at": str(anchor["reported_at"]),
+                    "is_direct": int(bool(anchor["direct"])),
+                    "source_order": idx,
+                }
+                for idx, anchor in enumerate(node["anchors"])
+            ]
+        expected_sorted = sorted(expected_nodes, key=lambda item: item["id"])
+        existing_rows = connection.execute(
+            "SELECT id, event_id, local_id, source_namespace, active_date, actor, "
+            "matter, phase, evidence_kind, reported_at, anchors_json, omitted_context_count "
+            "FROM episode_nodes WHERE event_id=? ORDER BY id",
+            (event_id,),
+        ).fetchall()
+        if not expected_sorted:
+            if existing_rows:
+                raise ImmutableConflictError(f"episode node conflict: {event_id}")
+            return
+        if existing_rows:
+            actual = [dict(row) for row in existing_rows]
+            if actual != expected_sorted:
+                raise ImmutableConflictError(f"episode node conflict: {event_id}")
+            for payload in expected_sorted:
+                actual_sources = [
+                    dict(row)
+                    for row in connection.execute(
+                        "SELECT node_id, message_id, span_start, span_end, span_digest, "
+                        "speaker, reported_at, is_direct, source_order "
+                        "FROM episode_node_sources WHERE node_id=? ORDER BY source_order",
+                        (payload["id"],),
+                    ).fetchall()
+                ]
+                if actual_sources != expected_sources[payload["id"]]:
+                    raise ImmutableConflictError(f"episode node source conflict: {event_id}")
+            return
+        if not allow_insert:
+            raise ImmutableConflictError(
+                f"completed encoding batch is missing episode nodes: {event_id}"
+            )
+        for payload in expected_nodes:
+            connection.execute(
+                "INSERT INTO episode_nodes "
+                "(id, event_id, local_id, source_namespace, active_date, actor, "
+                "matter, phase, evidence_kind, reported_at, anchors_json, "
+                "omitted_context_count, created_at) "
+                "VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
+                (
+                    payload["id"],
+                    payload["event_id"],
+                    payload["local_id"],
+                    payload["source_namespace"],
+                    payload["active_date"],
+                    payload["actor"],
+                    payload["matter"],
+                    payload["phase"],
+                    payload["evidence_kind"],
+                    payload["reported_at"],
+                    payload["anchors_json"],
+                    payload["omitted_context_count"],
+                    now,
+                ),
+            )
+            for src in expected_sources[payload["id"]]:
+                connection.execute(
+                    "INSERT INTO episode_node_sources "
+                    "(node_id, message_id, span_start, span_end, span_digest, "
+                    "speaker, reported_at, is_direct, source_order) "
+                    "VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)",
+                    (
+                        src["node_id"],
+                        src["message_id"],
+                        src["span_start"],
+                        src["span_end"],
+                        src["span_digest"],
+                        src["speaker"],
+                        src["reported_at"],
+                        src["is_direct"],
+                        src["source_order"],
+                    ),
+                )
+
+    def list_episode_nodes(
+        self,
+        *,
+        source_namespace: str = "mainline",
+        active_date: str | None = None,
+    ) -> list[dict]:
+        """List active source-bound episode nodes ordered chronologically."""
+        connection = self._connect()
+        try:
+            clause = "n.source_namespace=? AND " + effective_event_status_sql("e") + "='active'"
+            params: list[object] = [source_namespace]
+            if active_date is not None:
+                clause += " AND n.active_date=?"
+                params.append(active_date)
+            rows = connection.execute(
+                "SELECT n.* FROM episode_nodes n "
+                "JOIN events e ON e.id = n.event_id "
+                f"WHERE {clause} ORDER BY n.reported_at, n.id",
+                tuple(params),
+            ).fetchall()
+            results = []
+            for row in rows:
+                item = dict(row)
+                item["anchors"] = json.loads(item.pop("anchors_json"))
+                results.append(item)
+            return results
+        finally:
+            connection.close()

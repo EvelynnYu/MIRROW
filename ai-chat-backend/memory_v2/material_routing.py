@@ -2,22 +2,34 @@
 from __future__ import annotations
 
 from dataclasses import dataclass, replace
+from datetime import date
 import re
-from typing import TYPE_CHECKING
+from typing import TYPE_CHECKING, Sequence
+from zoneinfo import ZoneInfo
 
+from time_utils import TIMEZONE
 from .recall_routing import RecallRoutingHints, route_recall_query
+from .source_time import instant
 
 if TYPE_CHECKING:
     from .dated_dialogue import DatedFocus
 
 
-ROUTING_VERSION = "memory-v2-material-routing-v13"
+ROUTING_VERSION = "memory-v2-material-routing-v14"
 
 
 # Compare whole questions to different purposes, including ordinary conversation.
 # Dates, clocks and source identifiers are resolved separately by the readers.
 EXAMPLES = {
-    "day": ("那一整天我们从早到晚都做了什么？", "回顾一下昨天都发生了哪些事。", "帮我梳理那天的主要经历。"),
+    "day": ("那一整天我们从早到晚都做了什么？", "回顾一下昨天都发生了哪些事。", "帮我梳理那天的主要经历。",
+            "那天晚上我们都聊了些什么？", "那天我们聊了啥，发生了什么事？", "昨天下午我们都聊了些什么？"),
+    "period": (
+        "那段时间我整体状态怎么样？",
+        "那阵子我的作息、情绪和生活节奏怎么样？",
+        "回顾一下那个阶段你都在忙些什么？",
+        "那段时间你在机生活里都在忙什么、干了哪些事？",
+        "梳理一下那段时期我们都经历了什么？",
+    ),
     "diary": ("上周五，你还记得那一天吗？", "翻翻那天你写的日记。", "回想那一天，你对它的整体印象是什么？"),
     "original": ("找出我当时发的那句话，原句怎么写的？", "把你当时的原消息翻给我看看。",
                  "当时你提议的是几点钟，你是怎么说的？", "你那会儿说的是什么时间？"),
@@ -45,11 +57,52 @@ _NEW_HELP = ("之前也碰到过类似的事，这次我该怎么办？", "现�
 _ROUTING_TEXTS = tuple(text for _, text in _EXAMPLE_ROWS) + _PAST_HELP + _NEW_HELP
 LAST_DIALOGUE = re.compile(r'上(?:一)?次(?:我们|咱俩|咱们)?聊')
 APPROXIMATE = re.compile(r'大概|大约|好像|兴许|可能是|前后|左右')
-DAY_PERIODS = ((r'清晨|早晨|早上|早餐|早饭|上午', range(5, 12)),
+DAY_PERIODS = ((r'清晨|早晨|早上|早餐|早饭|上午|昨早|今早|那早', range(5, 12)),
                (r'中午|午饭|午餐', range(11, 15)), (r'下午', range(13, 19)),
-               (r'晚饭|晚餐|傍晚', range(17, 22)), (r'晚上|夜里', (*range(18, 24), *range(0, 5))))
+               (r'晚饭|晚餐|傍晚', range(17, 22)),
+               (r'昨晚|昨夜|前晚|前夜|当晚|那晚|今晚|今夜|晚上|夜里|深夜|半夜|睡前', (*range(18, 24), *range(0, 5))))
+_PERIOD_KINDS = ('morning', 'noon', 'afternoon', 'dusk', 'night')
 FEELING_CUES = ("心里那股熟悉的安心又回来了，有人等着真好。", "明明舍不得，还是得放手。", "一下子又觉得孤单，好想有人在身边。")
 CLOCK = re.compile(r"(?<![\d:：])([01]?\d|2[0-3])[:：]([0-5]\d)(?![\d:：])")
+
+
+def match_day_period(text: str) -> tuple[str, tuple[int, ...]] | None:
+    """Resolve an unambiguous period of day from unstripped query wording."""
+    if not text:
+        return None
+    matched = [
+        (kind, tuple(hours))
+        for kind, (pattern, hours) in zip(_PERIOD_KINDS, DAY_PERIODS, strict=True)
+        if re.search(pattern, text)
+    ]
+    if not matched:
+        return None
+    if len(matched) == 1:
+        return matched[0]
+    kinds = {kind for kind, _ in matched}
+    if kinds == {'dusk', 'night'}:
+        target = 'dusk' if re.search(r'晚饭|晚餐|傍晚', text) else 'night'
+        return next(item for item in matched if item[0] == target)
+    return None
+
+
+def matches_active_period(timestamp: str, active_date: str, hours: Sequence[int]) -> bool:
+    """Match timestamps within a logical active-day period, including post-midnight night tails."""
+    if not hours:
+        return True
+    try:
+        local = instant(timestamp).astimezone(ZoneInfo(TIMEZONE))
+    except (TypeError, ValueError):
+        return False
+    local_day = local.date().isoformat()
+    local_hour = local.hour
+    if 0 in hours and 23 in hours:
+        if not active_date:
+            return local_hour in hours
+        return (local_day == active_date and local_hour >= 18) or (local_day > active_date)
+    if active_date:
+        return local_day == active_date and local_hour in hours
+    return local_hour in hours
 
 
 def dated_comparison(query, reference_date, *, outcome=False, time_expressions=None):
@@ -210,8 +263,8 @@ def _choose_lanes(query, reference_date, scorer, hints, support, last_dialogue_d
             return MaterialPlan(('closing',))
     if not hints.date_from and re.search(r"那天|当晚|那晚", query):
         # Only an unambiguous date in a preceding user utterance resolves the reference.
-        prior = [route_recall_query(line[3:], reference_date=reference_date)
-                 for line in support.splitlines() if line.startswith('人类伙伴：') and line[3:].strip()]
+        prior = [route_recall_query(line[5:], reference_date=reference_date)
+                 for line in support.splitlines() if line.startswith('人类伙伴：') and line[5:].strip()]
         dated = {(p.date_from, p.date_to): p for p in prior if p.date_from}
         if len(dated) == 1:
             hints = next(iter(dated.values()))
@@ -233,10 +286,21 @@ def _choose_lanes(query, reference_date, scorer, hints, support, last_dialogue_d
     other_history = False
     ambiguous = False
     natural_feeling = False
+    is_multi_day = bool(
+        hints.date_from and hints.date_to and hints.date_from < hints.date_to
+    )
+    span_days = (
+        (date.fromisoformat(hints.date_to) - date.fromisoformat(hints.date_from)).days
+        if is_multi_day
+        else 0
+    )
     try:
         for question in questions:
             original_question = question
-            if hints.date_to and hints.date_to < reference_date.isoformat():
+            if is_multi_day and hints.date_from < reference_date.isoformat():
+                for expression in hints.time_expressions:
+                    question = question.replace(expression, "那段时间")
+            elif hints.date_to and hints.date_to < reference_date.isoformat():
                 for expression in hints.time_expressions:
                     question = question.replace(expression, "那天")
             # Titles identify the episode for retrieval. For routing, the
@@ -261,11 +325,15 @@ def _choose_lanes(query, reference_date, scorer, hints, support, last_dialogue_d
                     best[lane] = max(best.get(lane, -1), float(value) - penalty)
                 if not past_scope:
                     best["present"] = max(best["present"], requested - penalty)
+            if not is_multi_day:
+                best.pop("period", None)
+            if is_multi_day and span_days >= 6:
+                best.pop("day", None)
             if not hints.date_from:
-                best.pop("day")
-                best.pop("dated_event")
+                best.pop("day", None)
+                best.pop("dated_event", None)
             if not hints.date_from or not private_dialogue:
-                best.pop("diary")
+                best.pop("diary", None)
             if private_dialogue and not hints.date_from:
                 # Compare with ordinary conversation before opening the feeling store.
                 feel = max(scorer.score(question, FEELING_CUES))
@@ -298,6 +366,8 @@ def _choose_lanes(query, reference_date, scorer, hints, support, last_dialogue_d
             # count would silently substitute a different period.
             if first == "frequency" and not hints.date_from and re.search(r"那(?:一)?(?:回|次|天|晚)|一个.+另一个", purpose):
                 first = "episode_count"
+            if first == "episode_count" and not asks_about_detail(original_question):
+                first = "dated_event" if hints.date_from else "event"
             if first not in lanes:
                 lanes.append(first)
             if first in ('event', 'dated_event', 'detail'):

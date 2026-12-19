@@ -72,11 +72,28 @@ class SensorContextSource(DataSource):
                     # 每个值需有自身的真实采样时间，缺失/未来/过期不能借其他 slot 续鲜。
                     if not math.isfinite(observed) or not 0 <= now_seconds - observed <= 600:
                         continue
-                    cleaned[key] = {
+                    entry = {
                         "value": str(slot.get("value", ""))[:40],
                         "since": str(slot.get("since", "")),
                         "observed_at": str(slot.get("observed_at", "")),
                     }
+                    if key == "light":
+                        for lux_key in ("lux", "front_lux", "rear_lux"):
+                            raw_lux = slot.get(lux_key)
+                            if raw_lux is not None and not isinstance(raw_lux, bool):
+                                try:
+                                    lux_val = float(raw_lux)
+                                except (TypeError, ValueError):
+                                    continue
+                                if math.isfinite(lux_val) and lux_val >= 0:
+                                    entry[lux_key] = round(lux_val, 1)
+                        source = slot.get("source")
+                        if source in ("front", "rear"):
+                            entry["source"] = source
+                        occluded = slot.get("occluded")
+                        if isinstance(occluded, bool):
+                            entry["occluded"] = occluded
+                    cleaned[key] = entry
                     observed_seconds.append(observed)
             self._last_data = cleaned
             # 一个 bundle 内各 slot 可能来自不同时刻。使用关键 slot 中最旧的

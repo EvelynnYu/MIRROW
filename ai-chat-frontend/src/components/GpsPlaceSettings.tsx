@@ -8,9 +8,7 @@ interface Props {
   onSave: (places: RegisteredPlace[]) => Promise<boolean>;
   showToast: (message: string) => void;
 }
-const environmentNames = { indoor: '室内落脚处', outdoor: '户外地点', unknown: '室内外未知' };
-const inputStyle = { width: '100%', boxSizing: 'border-box' as const, padding: '5px 7px', borderRadius: 4, border: '1px solid #888', background: 'transparent', color: 'inherit' };
-const buttonStyle = { padding: '4px 9px', borderRadius: 4, border: '1px solid #888', background: 'transparent', color: 'inherit', cursor: 'pointer' };
+const environmentNames = { indoor: '室内落脚处', outdoor: '户外地点', unknown: '室内外混合场所' };
 
 export default function GpsPlaceSettings({ places, onSave, showToast }: Props) {
   const [saved, setSaved] = useState(places);
@@ -36,14 +34,15 @@ export default function GpsPlaceSettings({ places, onSave, showToast }: Props) {
   const saveDraft = () => {
     if (!draft) return;
     const name = draft.name.trim(), lat = Number(draft.lat), lng = Number(draft.lng), radius = Number(draft.radius_m);
-    if (!name || name.length > 40 || /[\u0000-\u001f]/.test(name)) { setError('请填写单行地点名称（最多40字）'); return; }
+    const hasControlChar = Array.from(name).some(ch => ch.charCodeAt(0) < 32);
+    if (!name || name.length > 40 || hasControlChar) { setError('请填写单行地点名称（最多40字）'); return; }
     if (!draft.lat.trim() || !draft.lng.trim() || !Number.isFinite(lat) || !Number.isFinite(lng) || lat < -90 || lat > 90 || lng < -180 || lng > 180) { setError('请填写有效的纬度和经度'); return; }
     if (!Number.isFinite(radius) || radius < 20 || radius > 2000) { setError('识别半径为20–2000米'); return; }
     const place: RegisteredPlace = { id: draft.id, name, lat, lng, radius_m: radius, environment: draft.environment };
     const next = saved.some(item => item.id === place.id) ? saved.map(item => item.id === place.id ? place : item) : [...saved, place];
     void commit(next);
   };
-  const useCurrentLocation = async () => {
+  const fillCurrentLocation = async () => {
     setBusy(true); setError('');
     try {
       const response = await fetch(`${getApiBase()}/api/sentinel/gps/test`, { method: 'POST' });
@@ -54,28 +53,74 @@ export default function GpsPlaceSettings({ places, onSave, showToast }: Props) {
     finally { setBusy(false); }
   };
 
-  return <section aria-label="固定落脚处" style={{ padding: '10px 12px', borderRadius: 8, marginBottom: 10, border: '1px solid rgba(0,0,0,0.12)' }}>
-    <div style={{ fontWeight: 600, marginBottom: 6 }}>📍 固定落脚处</div>
-    <p style={{ fontSize: '0.78em', color: '#888', margin: '4px 0 10px' }}>登记家、常去地点等地点，帮助 AI 分清离家与户外。默认室内落脚处；定位识别的是地点范围。</p>
-    {saved.length === 0 && <p style={{ fontSize: '0.82em' }}>尚未登记；其他外出地点的室内外保持未知。</p>}
-    {saved.map(place => <div key={place.id} style={{ display: 'flex', flexWrap: 'wrap', alignItems: 'center', gap: 6, padding: '6px 0' }}>
-      <span style={{ flex: 1, minWidth: 140 }}>{place.name}<small style={{ display: 'block', color: '#888' }}>{environmentNames[place.environment]} · {place.radius_m}米</small></span>
-      <button type="button" style={buttonStyle} disabled={busy} onClick={() => edit(place)} aria-label={`编辑${place.name}`}>编辑</button>
-      <button type="button" style={buttonStyle} disabled={busy} onClick={() => void commit(saved.filter(item => item.id !== place.id))} aria-label={`移除${place.name}`}>移除</button>
-    </div>)}
-    {!draft ? <button type="button" style={buttonStyle} disabled={busy} onClick={() => edit()}>＋ 添加落脚处</button>
-      : <fieldset disabled={busy} style={{ margin: '8px 0 0', padding: 10, border: '1px solid #888', borderRadius: 6 }}>
-        <legend>{saved.some(place => place.id === draft.id) ? '编辑落脚处' : '新增落脚处'}</legend>
-        <label style={{ display: 'block', marginBottom: 8 }}>名称<input style={inputStyle} value={draft.name} maxLength={40} placeholder="例如：家、常去地点" onChange={event => setDraft({ ...draft, name: event.target.value })} /></label>
-        <label style={{ display: 'block', marginBottom: 8 }}>地点环境<select style={inputStyle} value={draft.environment} onChange={event => setDraft({ ...draft, environment: event.target.value as RegisteredPlace['environment'] })}><option value="indoor">室内落脚处</option><option value="outdoor">户外地点</option><option value="unknown">室内外未知／混合场所</option></select></label>
-        <div style={{ display: 'grid', gridTemplateColumns: 'repeat(2, minmax(0, 1fr))', gap: 8 }}>
-          <label>纬度<input type="number" step="any" style={inputStyle} value={draft.lat} onChange={event => setDraft({ ...draft, lat: event.target.value })} /></label>
-          <label>经度<input type="number" step="any" style={inputStyle} value={draft.lng} onChange={event => setDraft({ ...draft, lng: event.target.value })} /></label>
-        </div>
-        <label style={{ display: 'block', marginTop: 8 }}>识别半径（米）<input type="number" min={20} max={2000} style={inputStyle} value={draft.radius_m} onChange={event => setDraft({ ...draft, radius_m: event.target.value })} /></label>
-        <div style={{ display: 'flex', flexWrap: 'wrap', gap: 8, marginTop: 10 }}><button type="button" style={buttonStyle} onClick={() => void useCurrentLocation()}>使用手机当前位置</button><button type="button" style={buttonStyle} onClick={saveDraft}>保存落脚处</button><button type="button" style={buttonStyle} onClick={() => { setDraft(null); setError(''); }}>取消</button></div>
-      </fieldset>}
-    {error && <p role="alert" style={{ color: '#f59e0b', fontSize: '0.82em' }}>{error}</p>}
-    {busy && <p role="status" style={{ fontSize: '0.82em' }}>处理中…</p>}
-  </section>;
+  return (
+    <section aria-label="固定落脚处" className="sentinel-card">
+      <div className="sentinel-card-head">
+        <h4 className="sentinel-card-title">◎ 固定落脚处</h4>
+        {!draft && (
+          <button type="button" className="sentinel-btn" disabled={busy} onClick={() => edit()}>
+            ＋ 添加落脚处
+          </button>
+        )}
+      </div>
+      <p className="sentinel-subcopy">登记常去的室内或户外地点，帮助更准确地区分居家、做客与出行途中。</p>
+      {saved.length === 0 && <p className="sentinel-subcopy">尚未登记；其他外出地点会默认保留为未指定室内外。</p>}
+      <div className="sentinel-list-stack">
+        {saved.map(place => (
+          <div key={place.id} className="sentinel-rule-row" style={{ alignItems: 'center', justifyContent: 'space-between' }}>
+            <div style={{ minWidth: 0, flex: 1 }}>
+              <strong>{place.name}</strong>
+              <span>{environmentNames[place.environment]} · 半径 {place.radius_m} 米</span>
+            </div>
+            <div className="sentinel-btn-row">
+              <button type="button" className="sentinel-btn" disabled={busy} onClick={() => edit(place)} aria-label={`编辑${place.name}`}>编辑</button>
+              <button type="button" className="sentinel-btn" disabled={busy} onClick={() => void commit(saved.filter(item => item.id !== place.id))} aria-label={`移除${place.name}`}>移除</button>
+            </div>
+          </div>
+        ))}
+      </div>
+      {draft && (
+        <fieldset disabled={busy} className="sentinel-metric-body" style={{ border: 'none', padding: 0, margin: 0 }}>
+          <legend className="sentinel-label" style={{ marginBottom: 6 }}>
+            {saved.some(place => place.id === draft.id) ? '编辑落脚处' : '新增落脚处'}
+          </legend>
+          <div className="sentinel-list-stack">
+            <label className="sentinel-field">
+              <span className="sentinel-label">名称</span>
+              <input className="sentinel-input" value={draft.name} maxLength={40} placeholder="例如：家、茶室、常去的咖啡店" onChange={event => setDraft({ ...draft, name: event.target.value })} />
+            </label>
+            <label className="sentinel-field">
+              <span className="sentinel-label">地点环境</span>
+              <select className="sentinel-select" value={draft.environment} onChange={event => setDraft({ ...draft, environment: event.target.value as RegisteredPlace['environment'] })}>
+                <option value="indoor">室内落脚处</option>
+                <option value="outdoor">户外地点</option>
+                <option value="unknown">室内外混合场所</option>
+              </select>
+            </label>
+            <div className="sentinel-field-grid">
+              <label className="sentinel-field">
+                <span className="sentinel-label">纬度</span>
+                <input type="number" step="any" className="sentinel-input" value={draft.lat} onChange={event => setDraft({ ...draft, lat: event.target.value })} />
+              </label>
+              <label className="sentinel-field">
+                <span className="sentinel-label">经度</span>
+                <input type="number" step="any" className="sentinel-input" value={draft.lng} onChange={event => setDraft({ ...draft, lng: event.target.value })} />
+              </label>
+            </div>
+            <label className="sentinel-field">
+              <span className="sentinel-label">识别半径（米）</span>
+              <input type="number" min={20} max={2000} className="sentinel-input" value={draft.radius_m} onChange={event => setDraft({ ...draft, radius_m: event.target.value })} />
+            </label>
+            <div className="sentinel-btn-row">
+              <button type="button" className="sentinel-btn" onClick={() => void fillCurrentLocation()}>使用手机当前位置</button>
+              <button type="button" className="sentinel-btn primary" onClick={saveDraft}>保存落脚处</button>
+              <button type="button" className="sentinel-btn" onClick={() => { setDraft(null); setError(''); }}>取消</button>
+            </div>
+          </div>
+        </fieldset>
+      )}
+      {error && <p role="alert" className="sentinel-subcopy" style={{ color: '#c2415a' }}>{error}</p>}
+      {busy && <p role="status" className="sentinel-subcopy">处理中…</p>}
+    </section>
+  );
 }

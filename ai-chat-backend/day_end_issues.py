@@ -162,6 +162,22 @@ def observed_tasks(state):
                 continue
             observed.pop(key(date, lane), None)
             if status in {'error', 'interrupted'}:
+                code = d.get('lane_errors', {}).get(lane, {}).get('code', 'task_failed')
+                if code not in REASONS:
+                    code = 'validation_rejected'
+                candidate = {'date': date, 'lane': lane, 'code': code,
+                             'updated_at': d.get('completed_at') or d.get('started_at', '')}
+                if d.get('book_contract') == 'four-book-digestion-v1' and lane in {'self', 'interest'}:
+                    candidate['shared_book_root'] = d['id']
+                iid = key(date, lane)
+                old = state['issues'].get(iid)
+                revision = hashlib.sha256(json.dumps(candidate, sort_keys=True).encode()).hexdigest()[:24]
+                if old and old.get('acknowledged') is True:
+                    if old.get('resolved') is True and old.get('updated_at') == candidate['updated_at']:
+                        continue
+                    if old.get('resolved') is False and old.get('revision') == revision:
+                        observed[iid] = candidate
+                        continue
                 from cognition.completion_evidence import find_completion
                 try:
                     completion = find_completion(d, lane, ROOT)
@@ -170,17 +186,10 @@ def observed_tasks(state):
                     # existing error visible while other lanes remain usable.
                     completion = None
                 if completion:
-                    old = state['issues'].get(key(date, lane))
                     if old:
                         old['resolved_by'] = completion
                     continue
-                code = d.get('lane_errors', {}).get(lane, {}).get('code', 'task_failed')
-                if code not in REASONS:
-                    code = 'validation_rejected'
-                observed[key(date, lane)] = {'date': date, 'lane': lane, 'code': code,
-                    'updated_at': d.get('completed_at') or d.get('started_at', '')}
-                if d.get('book_contract') == 'four-book-digestion-v1' and lane in {'self', 'interest'}:
-                    observed[key(date, lane)]['shared_book_root'] = d['id']
+                observed[iid] = candidate
             elif status == 'completed_with_rejections' and lane == 'brief' and date == latest_brief_date:
                 from day_end_issue_evidence import pending_brief_count
                 count = pending_brief_count(ROOT, d['brief'])

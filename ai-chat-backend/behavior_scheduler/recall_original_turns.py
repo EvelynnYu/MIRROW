@@ -8,7 +8,14 @@ from time_utils import parse_ts, TIMEZONE
 
 from .base_tool import ToolResult, ToolStatus
 from .bookshelf_images import _attachments
-from .recall_original import _matching_originals, _open_originals, _original_hit, _spoken_text
+from .recall_original import (
+    _expand_hit_neighbors,
+    _matching_originals,
+    _open_originals,
+    _original_hit,
+    _spoken_text,
+    format_original_group,
+)
 
 
 def _origin_query(db):
@@ -63,9 +70,13 @@ def read_matching_turns(session_id, current_id, clues, *, role, earliest, limit)
     folded = tuple(clue.casefold() for clue in clues)
     with closing(_open_originals()) as db:
         query = _origin_query(db)
+        anchor_cutoff = db.execute(
+            "SELECT local_stamp(timestamp), rowid FROM conversation_messages WHERE session_id=? AND message_id=?",
+            (session_id, current_id),
+        ).fetchone()
         matches = _matching_originals(db, session_id, current_id, clues, role=role, earliest=earliest)
         for order, item in enumerate(matches):
-            row, _, body, _ = item
+            row, stamp, body, _ = item
             origin = _reply_origin(db, query, row)
             texts = [body.casefold()]
             if origin and not role:
@@ -77,20 +88,57 @@ def read_matching_turns(session_id, current_id, clues, *, role, earliest, limit)
                 continue
             hit = _original_hit(*item, clues, 420)
             parent = _original_hit(*origin, clues, 300) if origin else None
-            groups[key] = (rank, hit, parent)
+            groups[key] = (rank, hit, parent, (row, stamp), (origin[0], origin[1]) if origin else None)
             if len(groups) > limit:
                 del groups[max(groups, key=lambda k: groups[k][0])]
             if len(groups) == limit and all(g[0][0] == -len(clues) for g in groups.values()):
                 break
 
+        expanded_entries = []
+        for _, hit, parent, hit_src, parent_src in sorted(groups.values()):
+            before_src, after_src = (parent_src, hit_src) if parent_src is not None else (hit_src, hit_src)
+            prev_turns, _ = _expand_hit_neighbors(
+                db,
+                before_src[0],
+                before_src[1],
+                session_id=session_id,
+                current_id=current_id,
+                anchor_cutoff=anchor_cutoff,
+                before=2,
+                after=0,
+            )
+            _, next_turns = _expand_hit_neighbors(
+                db,
+                after_src[0],
+                after_src[1],
+                session_id=session_id,
+                current_id=current_id,
+                anchor_cutoff=anchor_cutoff,
+                before=0,
+                after=2,
+            )
+            expanded_entries.append((hit, parent, prev_turns, next_turns))
+
     parts, ids = [], []
-    for _, hit, parent in sorted(groups.values()):
-        text = _render(hit)
+    for hit, parent, prev_turns, next_turns in expanded_entries:
         ids.append(hit[0])
         if parent:
-            text += '\n' + _render(parent, origin=True)
             ids.append(parent[0])
-        parts.append(text)
+        if prev_turns or next_turns:
+            by_id = {}
+            for entry in prev_turns:
+                by_id[entry[0]] = (*entry, False)
+            if parent is not None:
+                by_id[parent[0]] = (*parent, True)
+            by_id[hit[0]] = (*hit, True)
+            for entry in next_turns:
+                by_id.setdefault(entry[0], (*entry, False))
+            parts.append(format_original_group(sorted(by_id.values(), key=lambda x: (x[1], x[0]))))
+        else:
+            text = _render(hit)
+            if parent:
+                text += '\n' + _render(parent, origin=True)
+            parts.append(text)
     if parts:
         parts.append('要重看某一条或它的附图，可以用「查原话 #消息编号」。')
     return ToolResult(ToolStatus.SUCCESS, '\n\n'.join(parts) or '当前对话中没有找到符合这些线索的原消息。',

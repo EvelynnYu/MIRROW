@@ -1,6 +1,6 @@
 """Build day-end formal boxes from current raw, independently of daytime drafts."""
 from .encoding import ParsedEncoding
-from .formal_box_calls import GROUPS_REPAIR_HINT, BoxCheckpoint, step
+from .formal_box_calls import DEFAULT_FORMAL_BOX_MODEL, GROUPS_REPAIR_HINT, BoxCheckpoint, step
 from .formal_box_batches import TARGET_BYTES, resume_batches, validate_return, whole_batch
 from .day_settlement_checkpoint import CheckpointError
 from .formal_box_contract import background_allowed
@@ -9,10 +9,31 @@ from .formal_box_tail import join_final_reply
 from .formal_box_summary import parse, schema
 from .formal_box_policy import FINAL_VERSION
 
+GROUPS_MAX_TOKENS = 65536
+
+
+def _is_length_truncated_failure(checkpoint: BoxCheckpoint) -> bool:
+    """Return True only when a saved checkpoint is a confirmed length truncation."""
+    if not checkpoint.path.exists():
+        return False
+    try:
+        import json
+        state = json.loads(checkpoint.path.read_text('utf-8'))
+    except (OSError, ValueError):
+        return False
+    raw_output = state.get('raw_output')
+    return (
+        state.get('status') == 'returned'
+        and isinstance(raw_output, dict)
+        and raw_output.get('status') != 'ok'
+        and raw_output.get('finish_reason') == 'length'
+    )
+
 
 async def compile_day(source, planner, day, store, *, completed_before, model_call=None, directory=None,
-                      source_repair=False, day_model='direct_flash', group_model=None,
-                      summary_batch_bytes=TARGET_BYTES, contract_repair=True, authority_day=None):
+                      source_repair=False, day_model=DEFAULT_FORMAL_BOX_MODEL, group_model=None,
+                      summary_batch_bytes=TARGET_BYTES, contract_repair=True, authority_day=None,
+                      explicit_retry=False):
     """Prepare every session before committing; saved model returns remain reusable.
 
     A returned contract failure uses the existing single correction checkpoint.
@@ -59,13 +80,19 @@ async def compile_day(source, planner, day, store, *, completed_before, model_ca
         group_request = group_messages(rows)
         group_contract = group_schema()
         # The output limit is part of the saved request identity. Resume even
-        # an interrupted old request under its original duplicate-call guard.
-        previous = BoxCheckpoint(directory, kind=FINAL_VERSION + ':groups', sources=storage.batch_sources,
-            messages=group_request, schema=group_contract, max_tokens=16384, model_id=group_model or day_model)
+        # an interrupted old request under its original duplicate-call guard;
+        # only explicit operator retries upgrade confirmed length truncations.
+        group_max_tokens = GROUPS_MAX_TOKENS
+        for candidate_limit in (16384, 32768):
+            previous = BoxCheckpoint(directory, kind=FINAL_VERSION + ':groups', sources=storage.batch_sources,
+                messages=group_request, schema=group_contract, max_tokens=candidate_limit, model_id=group_model or day_model)
+            if previous.path.exists() and (not explicit_retry or not _is_length_truncated_failure(previous)):
+                group_max_tokens = candidate_limit
+                break
         report, groups = await step(source, storage.batch_sources, directory=directory,
             kind=FINAL_VERSION + ':groups', messages=group_request, schema=group_contract,
             parse=lambda raw: group_parse(raw, rows, strict_occasions=False), model_call=model_call,
-            max_tokens=16384 if previous.path.exists() else 32768, timeout_seconds=300, model_id=group_model or day_model,
+            max_tokens=group_max_tokens, timeout_seconds=300, model_id=group_model or day_model,
             allow_repair=contract_repair, repair_hint=GROUPS_REPAIR_HINT)
         reports.append(report)
         if groups is None:

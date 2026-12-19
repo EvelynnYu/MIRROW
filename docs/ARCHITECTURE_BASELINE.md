@@ -35,3 +35,8 @@ Memory V2 使用真实来源构建可追溯的经历与召回；认知书是派�
 
 - 核心策略、托管时间窗口、计划与睡眠/唤醒记录持久化以及 Windows 电源/一次性唤醒定时器操作封装在独立的 `windows_power_mcp`（附带零外部前端依赖的本地 Web 设置界面 `windows_power_mcp/web_ui.py`）。
 - `ai-chat-backend/power_manager` 为 MIRROW 宿主适配层，只桥接漫想 `EventType.POWER_SCHEDULE`、`task_scheduler` 闹钟提前唤醒约束、输入空闲/前台任务保护、哨兵 4 类苏醒触发与记忆召回，以及设置路由 `/api/power-management/*`。系统状态、硬件支持与唤醒归因均以 OS/本地库实测为准，不凭空构造成功回执。
+
+## 阶段记忆、事件节点链与手机双光感同步边界
+
+- Memory V2 支持双主体（人类伙伴、AI 与共同线）周/月/季/年时期状态生成、可核验基线统计与只读时期画像接口（`GET /api/cognition/profile/periods`），并以最近已完成自然周的稳定前缀注入上下文；同时通过 Schema v17 并行事件节点表维护线性续接链与原话回溯。
+- 手机环境光传感与感知汇总统一对齐 6 档照度分类、前后光感与遮挡判定；Android 构建移除未使用的 HMS Health 依赖，仅保留 Google Health Connect。

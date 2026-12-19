@@ -41,15 +41,23 @@ class BoxCheckpoint:
             if value.get('operator_recovery') else {})}
 
 
+DEFAULT_FORMAL_BOX_MODEL = 'direct_flash'
+FORMAL_BOX_CHAINS = {
+    'direct_flash': ('direct_flash',),
+}
+
+
 async def provider(**kwargs):
     from .experiment import _safe_usage
     from .source_notes_provider import call
-    kwargs.pop('schema_name', None)
-    if kwargs.pop('model_id', 'direct_flash') != 'direct_flash':
+    schema_name = kwargs.pop('schema_name', None)
+    model_id = kwargs.pop('model_id', DEFAULT_FORMAL_BOX_MODEL)
+    chain = FORMAL_BOX_CHAINS.get(model_id)
+    if chain is None:
         error = ValueError('unconfigured_formal_box_supplier')
         error.request_dispatched = False
         raise error
-    result = await call(**kwargs)
+    result = await call(source_ids=chain, schema_name=schema_name, **kwargs)
     return {'status': result.status, 'raw_content': result.raw_content, 'model': result.model,
             'finish_reason': result.finish_reason, 'usage': _safe_usage(result.usage) or {},
             'error': result.error, 'duration_ms': result.duration_ms,

@@ -8,6 +8,7 @@ neither mode writes memory authority data.
 from __future__ import annotations
 
 import os
+import re
 import threading
 from dataclasses import dataclass, replace
 from contextlib import contextmanager
@@ -22,6 +23,7 @@ from .conversation_source import ConversationSource
 from .legacy_recall import LegacyArchiveRecallIndex
 from .material_routing import ROUTING_VERSION
 from .multi_source_recall import ConversationWindowRecallIndex, MultiSourceRecallIndex
+from .period_recall import PeriodRecallIndex
 from .recall import EventRecallIndex, RecallQuery
 from .recall_candidates import SQLiteFTSCandidateSelector
 from .recall_context import (
@@ -136,6 +138,10 @@ class MemoryV2ContextShadow:
                 recollections_by_message_id=recollections_by_message_id,
                 source_reviews=EventSourceReviews(authority_path),
             ))
+            indexes.append(PeriodRecallIndex(
+                memory_path,
+                period_kinds=("week", "month", "quarter", "year"),
+            ))
         indexes.append(ConversationWindowRecallIndex(self.source))
         indexes.append(LegacyArchiveRecallIndex(authority_path))
         if cognition_entry_loader is None:
@@ -169,6 +175,16 @@ class MemoryV2ContextShadow:
                 semantic_status = self.selector.semantic_status
                 if semantic_status == "ok" and self.semantic_index is not None:
                     self.semantic_index.score("记忆检索预热", ())
+                    from .episode_node_reading import (
+                        episode_node_recall_enabled,
+                        load_episode_node_read_model,
+                    )
+
+                    if episode_node_recall_enabled():
+                        try:
+                            load_episode_node_read_model(self)
+                        except Exception:
+                            pass
             return ContextShadowObservation(
                 status="ready",
                 duration_ms=(perf_counter() - started) * 1000,
@@ -275,7 +291,13 @@ class MemoryV2ContextShadow:
         if anchor:
             from .source_time import instant
             from zoneinfo import ZoneInfo
-            reference_date = instant(anchor.timestamp).astimezone(ZoneInfo('Asia/Shanghai')).date()
+            if anchor.active_date:
+                try:
+                    reference_date = date.fromisoformat(anchor.active_date)
+                except ValueError:
+                    reference_date = instant(anchor.timestamp).astimezone(ZoneInfo('Asia/Shanghai')).date()
+            else:
+                reference_date = instant(anchor.timestamp).astimezone(ZoneInfo('Asia/Shanghai')).date()
         recent_messages = (
             self.source.read_recent_dialogue_before(current_message_id, include_delivered=private_dialogue)
             if current_message_id
@@ -301,6 +323,46 @@ class MemoryV2ContextShadow:
             execution = run_shadow_recall(self.index, self.source, query, reference_date=reference_date,
                 limit=int(limit), force_source_detail=force_source_detail, query_envelope=query_envelope)
             projection = build_recall_context(execution.result, execution.evidence, policy=context_policy)
+            if self.semantic_index is not None:
+                from datetime import datetime, time
+                import logging
+                import sqlite3
+                from zoneinfo import ZoneInfo
+                from time_utils import TIMEZONE
+                from .episode_node_reading import apply_episode_node_overlay
+                from .material_recall import _merge
+                from .source_time import instant
+
+                full_policy = context_policy or RecallContextPolicy()
+                before = (
+                    instant(anchor.timestamp)
+                    if anchor
+                    else datetime.combine(reference_date, time.max, ZoneInfo(TIMEZONE))
+                )
+                today = anchor.active_date if anchor else reference_date.isoformat()
+                excluded = set(query.exclude_message_ids)
+                try:
+                    projection, node_materials, _ = apply_episode_node_overlay(
+                        self,
+                        query,
+                        execution,
+                        projection,
+                        anchor=anchor,
+                        reference_date=reference_date,
+                        full_policy=full_policy,
+                        episode_policy=full_policy,
+                        lanes=(),
+                        materials=[],
+                        before=before,
+                        today=today,
+                        excluded=excluded,
+                        limit=int(limit),
+                        automatic=False,
+                    )
+                    if node_materials:
+                        projection = _merge(projection, node_materials)
+                except (OSError, sqlite3.Error, ValueError, RuntimeError) as exc:
+                    logging.getLogger(__name__).info("Episode node deep recall unavailable (%s)", type(exc).__name__)
         if current_message_id:
             get_recall_session_cache().store(
                 (current_message_id,),
@@ -477,13 +539,40 @@ def _trace_candidate(
         )
     if projection and projection.routed_materials:
         indexed = {(row['source_layer'], row['document_id']) for row in rows}
+        text_by_identity = {
+            (layer, key): text
+            for layer, key, text in getattr(projection, "routed_material_texts", ())
+        }
         for layer, key, mids, eids in projection.routed_materials:
             if (layer, key) in indexed:
                 continue
-            rows.append({"rank": len(rows) + 1, "source_layer": layer, "document_id": key,
-                         "source_message_ids": list(mids), "event_ids": list(eids),
-                         "decision": "selected", "reason": "selected_material", "summary_selected": layer != "original",
-                         "evidence_selected": layer == "original", "retrieval_decision": "selected"})
+            raw_text = str(text_by_identity.get((layer, key), "") or "").strip()
+            display_text, display_text_truncated = (
+                bounded_text(raw_text, 1_200) if raw_text else ("", False)
+            )
+            day_match = (
+                re.search(r"(?:^|\b|_)(20\d{2}-\d{2}-\d{2})(?:\b|_|$)", display_text[:48])
+                or re.search(r"(?:^|\b|_)(20\d{2}-\d{2}-\d{2})(?:\b|_|$)", str(key))
+            )
+            row: dict[str, object] = {
+                "rank": len(rows) + 1,
+                "source_layer": layer,
+                "document_id": key,
+                "source_message_ids": list(mids),
+                "event_ids": list(eids),
+                "decision": "selected",
+                "reason": "selected_material",
+                "summary_selected": layer != "original",
+                "evidence_selected": layer == "original",
+                "retrieval_decision": "selected",
+            }
+            if display_text:
+                row["display_text"] = display_text
+                row["display_text_truncated"] = display_text_truncated
+            if day_match:
+                row["date_from"] = day_match.group(1)
+                row["date_to"] = day_match.group(1)
+            rows.append(row)
     return rows
 
 
@@ -1274,7 +1363,7 @@ def search_memory_v2_from_environment(
     active_plan: ActiveQueryPlan | None = None,
     stage_metrics: Mapping[str, object] | None = None,
 ) -> tuple[dict[str, object], str]:
-    """Run AI's active deep search over the same summary index as auto recall.
+    """Run K's active deep search over the same summary index as auto recall.
 
     This is a read-only tool boundary, not another memory authority.  It uses a
     larger presentation budget than automatic injection and opens one exact

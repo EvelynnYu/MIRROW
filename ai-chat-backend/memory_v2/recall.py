@@ -524,7 +524,20 @@ class EventRecallIndex:
             grouped.setdefault(key, []).append(row)
 
         from .state_changes import current_messages, validated_changes
-        all_changes = [x for row in rows for x in json.loads(str(row['attributes_json'] or '{}')).get('state_changes', [])]
+        parsed_attributes: dict[str, dict] = {}
+        all_changes = []
+        for row in rows:
+            eid = str(row["id"])
+            raw_attrs = str(row["attributes_json"] or "{}")
+            if eid in reviews:
+                attrs = reviews[eid]["attributes"]
+                if '"state_changes"' in raw_attrs:
+                    all_changes.extend(json.loads(raw_attrs).get("state_changes", []))
+            else:
+                attrs = json.loads(raw_attrs)
+                if "state_changes" in attrs:
+                    all_changes.extend(attrs.get("state_changes", []))
+            parsed_attributes[eid] = attrs
         authority_path = getattr(self.source_reviews, 'authority_path', None)
         progress_messages = current_messages(authority_path, all_changes)
         documents: list[RecallDocument] = []
@@ -532,8 +545,7 @@ class EventRecallIndex:
         from .recurrence import labels_from_attributes
         for document_id, event_rows in grouped.items():
             ids = [str(row["id"]) for row in event_rows]
-            attributes = [reviews[row['id']]['attributes'] if row['id'] in reviews
-                          else json.loads(str(row["attributes_json"] or "{}")) for row in event_rows]
+            attributes = [parsed_attributes[eid] for eid in ids]
             attributes = [{**item, 'state_changes': validated_changes(
                 item.get('state_changes', []), progress_messages,
                 {r['message_id'] for r in source_map.get(str(row['id']), [])})}
@@ -744,9 +756,15 @@ class EventRecallIndex:
         if query.date_from and query.required_report_hours:
             from zoneinfo import ZoneInfo
             from .source_time import instant
-            if not any(node.reported_at and
-                       instant(node.reported_at).astimezone(ZoneInfo('Asia/Shanghai')).hour in query.required_report_hours
-                       for node in document.event_nodes):
+            if query.date_basis == "active_date" and query.date_from == query.date_to:
+                from .material_routing import matches_active_period
+                if not any(node.reported_at and
+                           matches_active_period(node.reported_at, query.date_from, query.required_report_hours)
+                           for node in document.event_nodes):
+                    return False
+            elif not any(node.reported_at and
+                         instant(node.reported_at).astimezone(ZoneInfo('Asia/Shanghai')).hour in query.required_report_hours
+                         for node in document.event_nodes):
                 return False
         return True
 
@@ -804,7 +822,12 @@ class EventRecallIndex:
                     if d.topics or d.keywords]
         if semantic_available and thematic:
             try:
-                values = list(self.semantic_scorer(query.comparison_text or query.text, [text for _, text in thematic]))
+                thematic_texts = [text for _, text in thematic]
+                thematic_query = query.comparison_text or query.text
+                if hasattr(self.semantic_scorer, "score_cached"):
+                    values = list(self.semantic_scorer.score_cached(thematic_query, thematic_texts, persist=True))
+                else:
+                    values = list(self.semantic_scorer(thematic_query, thematic_texts))
                 if len(values) != len(thematic) or any(not math.isfinite(float(v)) for v in values):
                     raise ValueError('invalid topic scores')
                 for (i, _), value in zip(thematic, values):

@@ -6,6 +6,8 @@ import './DayEndIssues.css';
 export type DayEndIssue = { id: string; revision: string; date: string; label: string;
   reason: string; detail_reason?: string; resolved: boolean; updated_at: string; locations?: {index:number;source_count:number}[] };
 
+let cachedIssues: DayEndIssue[] = [];
+
 export function DayEndIssuesPanel({ issues, error, busy, onClose, onRefresh, onRemove }: {
   issues: DayEndIssue[]; error: string; busy: string;
   onClose: () => void; onRefresh: () => void; onRemove: (issue: DayEndIssue) => void;
@@ -56,7 +58,7 @@ export function DayEndIssuesPanel({ issues, error, busy, onClose, onRefresh, onR
 }
 
 export default function DayEndIssues({ expanded = false, inline = false }: { expanded?: boolean; inline?: boolean }) {
-  const [issues, setIssues] = useState<DayEndIssue[]>([]);
+  const [issues, setIssues] = useState<DayEndIssue[]>(() => cachedIssues);
   const [open, setOpen] = useState(false);
   const [error, setError] = useState('');
   const [busy, setBusy] = useState('');
@@ -67,7 +69,9 @@ export default function DayEndIssues({ expanded = false, inline = false }: { exp
       const response = await fetch(`${getApiBase()}/api/system/day-end-issues`, { cache: 'no-store' });
       if (!response.ok) throw new Error();
       const data = await response.json();
-      if (mounted.current) { setIssues(data.issues || []); setError(''); }
+      const next: DayEndIssue[] = data.issues || [];
+      cachedIssues = next;
+      if (mounted.current) { setIssues(next); setError(''); }
     } catch {
       if (mounted.current) setError('暂时无法核对后端状态，已有提醒保留；恢复连接后请刷新。');
     }

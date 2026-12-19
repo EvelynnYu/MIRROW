@@ -872,6 +872,19 @@
   border-radius: 14px;
   border: 1px solid var(--ms-hair);
 }
+.app:not(.night-mode)[data-view="chat"] .chat-container .workshop-gift-html-stage {
+  background: linear-gradient(160deg, rgba(255, 255, 255, 0.96), rgba(238, 247, 252, 0.9));
+}
+.app:not(.night-mode)[data-view="chat"] .chat-container .workshop-gift-attachment .workshop-gift-html-stage {
+  border-color: var(--ms-hair-2);
+}
+.app:not(.night-mode)[data-view="chat"] .chat-container .workshop-gift-html-loading {
+  color: var(--ms-ink-2);
+  background: radial-gradient(90% 80% at 0% 0%, rgba(127, 225, 238, 0.2), transparent 70%), linear-gradient(160deg, rgba(255, 255, 255, 0.96), rgba(238, 247, 252, 0.9));
+}
+.app:not(.night-mode)[data-view="chat"] .chat-container .workshop-gift-html-loading b {
+  color: var(--ms-cyan);
+}
 
 /* 3.10 输入：一条霜白玻璃胶囊；活动状态化作胶囊上沿的一道流光 */
 .app:not(.night-mode)[data-view="chat"] .chat-container .input-area.input-mobile {

@@ -157,6 +157,15 @@ def evidence_for_day(source_date: str, *, game_db_path: Path | None = None,
                 'identity_basis': 'AI 对这次整轮活动的主观判断，不是每首歌或每章各发生一次，也不是长期偏好',
                 'text': purpose,
             })
+    from .machine_life_evidence import machine_life_evidence_for_day
+
+    evidence.extend(
+        machine_life_evidence_for_day(
+            source_date,
+            wander_db_path=path,
+            event_lookup=event_lookup,
+        )
+    )
     return sorted(evidence, key=lambda item: (item["timestamp"], item["id"]))
 
 

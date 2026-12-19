@@ -2,9 +2,11 @@
 
 from __future__ import annotations
 
+import json
 from pathlib import Path
 from typing import Sequence
 
+from .periods import VALID_PERIOD_KINDS
 from .recall import (
     EventRecallIndex,
     RecallDocument,
@@ -22,7 +24,7 @@ class PeriodRecallIndex(EventRecallIndex):
         *,
         namespace: str = "mainline",
         date_basis: str = "active_date",
-        period_kinds: Sequence[str] = ("day", "week", "month"),
+        period_kinds: Sequence[str] = ("day", "week", "month", "quarter", "year"),
         semantic_scorer: SemanticScorer | None = None,
     ):
         clean_kinds = tuple(dict.fromkeys(str(kind) for kind in period_kinds))
@@ -31,9 +33,9 @@ class PeriodRecallIndex(EventRecallIndex):
         if date_basis not in {"active_date", "calendar_date"}:
             raise ValueError("period recall date_basis is invalid")
         if not clean_kinds or any(
-            kind not in {"day", "week", "month"} for kind in clean_kinds
+            kind not in VALID_PERIOD_KINDS for kind in clean_kinds
         ):
-            raise ValueError("period recall kinds must be day, week, or month")
+            raise ValueError("period recall kinds must be day, week, month, quarter, or year")
         super().__init__(db_path, semantic_scorer=semantic_scorer)
         self.namespace = namespace
         self.date_basis = date_basis
@@ -75,9 +77,9 @@ class PeriodRecallIndex(EventRecallIndex):
         try:
             placeholders = ",".join("?" for _ in self.period_kinds)
             rows = connection.execute(
-                "SELECT v.period_kind, v.date_from AS period_date_from, "
+                "SELECT v.period_kind, v.period_key, v.date_from AS period_date_from, "
                 "v.date_to AS period_date_to, i.id AS item_id, i.item_kind, "
-                "i.summary, i.importance, i.confidence "
+                "i.summary, i.importance, i.confidence, i.attributes_json "
                 "FROM period_summary_versions v "
                 "JOIN period_summary_items i ON i.period_summary_id=v.id "
                 "JOIN ("
@@ -164,6 +166,14 @@ class PeriodRecallIndex(EventRecallIndex):
                     for event in ordered_events
                     if event["active_date"]
                 )
+                primary_subjects: list[str] = []
+                try:
+                    attrs = json.loads(row["attributes_json"] or "{}")
+                    if isinstance(attrs, dict) and attrs.get("subject") in {"human", "k", "shared"}:
+                        primary_subjects.append(str(attrs["subject"]))
+                except (ValueError, TypeError):
+                    pass
+                is_higher_period = str(row["period_kind"]) != "day"
                 documents.append(
                     RecallDocument(
                         document_id=f"period:{row['item_id']}",
@@ -172,7 +182,10 @@ class PeriodRecallIndex(EventRecallIndex):
                         summaries=(str(row["summary"]),),
                         subject_ids=tuple(
                             dict.fromkeys(
-                                str(event["subject_id"]) for event in ordered_events
+                                [
+                                    *primary_subjects,
+                                    *(str(event["subject_id"]) for event in ordered_events),
+                                ]
                             )
                         ),
                         participant_ids=tuple(
@@ -187,27 +200,43 @@ class PeriodRecallIndex(EventRecallIndex):
                                 for event in ordered_events
                             )
                         ),
-                        facets=(str(row["period_kind"]), str(row["item_kind"])),
+                        facets=(str(row["period_kind"]), str(row["item_kind"]), str(row["period_key"])),
                         source_kinds=tuple(source_kinds),
                         active_date_from=(
-                            active_dates[0]
-                            if active_dates
-                            else str(row["period_date_from"])
+                            str(row["period_date_from"])
+                            if is_higher_period
+                            else (
+                                active_dates[0]
+                                if active_dates
+                                else str(row["period_date_from"])
+                            )
                         ),
                         active_date_to=(
-                            active_dates[-1]
-                            if active_dates
-                            else str(row["period_date_to"])
+                            str(row["period_date_to"])
+                            if is_higher_period
+                            else (
+                                active_dates[-1]
+                                if active_dates
+                                else str(row["period_date_to"])
+                            )
                         ),
                         date_from=(
-                            calendar_dates[0]
-                            if calendar_dates
-                            else str(row["period_date_from"])
+                            str(row["period_date_from"])
+                            if is_higher_period
+                            else (
+                                calendar_dates[0]
+                                if calendar_dates
+                                else str(row["period_date_from"])
+                            )
                         ),
                         date_to=(
-                            calendar_dates[-1]
-                            if calendar_dates
-                            else str(row["period_date_to"])
+                            str(row["period_date_to"])
+                            if is_higher_period
+                            else (
+                                calendar_dates[-1]
+                                if calendar_dates
+                                else str(row["period_date_to"])
+                            )
                         ),
                         importance=float(row["importance"]),
                         confidence=float(row["confidence"]),

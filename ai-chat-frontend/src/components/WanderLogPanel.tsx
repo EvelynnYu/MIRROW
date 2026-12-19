@@ -46,14 +46,14 @@ function activityStatus(log: any) {
   if (state === 'planned') return { label: '待开始', className: 'running' };
   if (state === 'active_wait') return { label: log.event_type === 'sleep' ? '休息中' : '等待下一步', className: 'running' };
   if (state === 'node_review') return { label: '回顾中', className: 'running' };
-  if (state === 'settling') return { label: '整理感想中', className: 'running' };
+  if (state === 'settling') return { label: '活动收尾中', className: 'running' };
   return { label: '进行中', className: 'running' };
 }
 
 function shareStatus(log: any) {
   const share = log.judgment_result?.share;
   const delivery = String(log.details?.delivery_status || 'not_created');
-  if (delivery === 'sent') return { label: '已分享给你', className: 'sent' };
+  if (delivery === 'sent') return { label: '已分享给人类伙伴', className: 'sent' };
   if (share === false || delivery === 'not_requested' || delivery === 'not_created') {
     return { label: '留在心里 · 未分享', className: 'not-shared' };
   }
@@ -124,7 +124,7 @@ function ActivityLog({ log, fallbackOrder }: { log: any; fallbackOrder: number }
             节点执行合计：{formatDuration(executionDuration)} · 活动生命周期：{formatDuration(log.duration_seconds)} · 节点数：{nodes.length}
             <small>（生命周期包含节点之间等待，不计入执行合计）</small>
           </div>
-          {idleSchedule != null && idleSchedule > 1 && <div className="wander-log-gap">🕰️ 空闲调度：上一 run 结束到本 run 创建，间隔 {formatDuration(idleSchedule)}</div>}
+          {idleSchedule != null && idleSchedule > 1 && <div className="wander-log-gap">🕰️ 空闲调度：上一轮漫想结束到本轮开始，间隔 {formatDuration(idleSchedule)}</div>}
           {log.details?.goal_mode === 'count' && <div className="wander-log-gap">
             {log.details.goal_completion === 'estimate'
               ? `预计目标：${log.details.initial_goal_value ?? log.details.goal_value} → 当前 ${log.details.goal_value}（已续延 ${log.details.extensions_total ?? 0}）`
@@ -143,7 +143,7 @@ function ActivityLog({ log, fallbackOrder }: { log: any; fallbackOrder: number }
               <div className="wander-log-node">
                 <strong>节点 {node.round_index || index + 1} · {nodeStateNames[node.status || node.state] || '状态未识别'}</strong>
                 <div className="wander-log-node-source"><b>{node.shelf_sources?.length ? activityVisual('browse_bookmarks', '', node.shelf_sources).icon + ' ' : ''}取得的材料</b>：{node.source_summary || '暂无来源摘要'}</div>
-                <div className="wander-log-node-reflection"><b>AI 当时的感想</b>：{node.reflection || '未留下节点感想'}</div>
+                <div className="wander-log-node-reflection"><b>K 当时的感想</b>：{node.reflection || '未留下节点感想'}</div>
                 <details className="wander-log-execution">
                   <summary>这一步的执行详情</summary>
                   <span>{node.started_at ? new Date(node.started_at).toLocaleTimeString('zh-CN', { hour: '2-digit', minute: '2-digit' }) : '未开始'}{node.completed_at ? ` → ${new Date(node.completed_at).toLocaleTimeString('zh-CN', { hour: '2-digit', minute: '2-digit' })}` : ''} · {formatDuration(node.duration_seconds)}</span>

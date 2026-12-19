@@ -16,7 +16,8 @@ import json
 from typing import Any, Literal, Mapping
 
 
-PeriodKind = Literal["day", "week", "month"]
+PeriodKind = Literal["day", "week", "month", "quarter", "year"]
+VALID_PERIOD_KINDS = frozenset({"day", "week", "month", "quarter", "year"})
 PeriodItemKind = Literal["timeline", "continuity", "state_change"]
 PeriodDateBasis = Literal["active_date", "calendar_date"]
 PeriodJobState = Literal["planned", "running", "completed", "error"]
@@ -96,8 +97,8 @@ class PeriodGenerationJobDraft:
     def __post_init__(self) -> None:
         if not self.namespace.strip():
             raise ValueError("period job namespace is required")
-        if self.period_kind not in {"day", "week", "month"}:
-            raise ValueError("period job kind must be day, week, or month")
+        if self.period_kind not in VALID_PERIOD_KINDS:
+            raise ValueError("period job kind must be day, week, month, quarter, or year")
         if self.date_basis not in {"active_date", "calendar_date"}:
             raise ValueError("period job date_basis is invalid")
         try:
@@ -131,8 +132,19 @@ def calendar_period_window(kind: PeriodKind, member_date: date) -> PeriodWindow:
         start = member_date.replace(day=1)
         end = member_date.replace(day=monthrange(member_date.year, member_date.month)[1])
         key = f"{member_date.year:04d}-{member_date.month:02d}"
+    elif kind == "quarter":
+        quarter = (member_date.month - 1) // 3 + 1
+        start_month = (quarter - 1) * 3 + 1
+        end_month = start_month + 2
+        start = date(member_date.year, start_month, 1)
+        end = date(member_date.year, end_month, monthrange(member_date.year, end_month)[1])
+        key = f"{member_date.year:04d}-Q{quarter}"
+    elif kind == "year":
+        start = date(member_date.year, 1, 1)
+        end = date(member_date.year, 12, 31)
+        key = f"{member_date.year:04d}"
     else:
-        raise ValueError("period kind must be day, week, or month")
+        raise ValueError("period kind must be day, week, month, quarter, or year")
     return PeriodWindow(
         kind=kind,
         key=key,
@@ -163,6 +175,7 @@ class PeriodSummaryItemDraft:
     source_event_ids: tuple[str, ...] = ()
     source_item_ids: tuple[str, ...] = ()
     attributes: Mapping[str, Any] = field(default_factory=dict)
+    allow_mixed_sources: bool = False
 
     def __post_init__(self) -> None:
         if isinstance(self.ordinal, bool) or not isinstance(self.ordinal, int) or self.ordinal < 0:
@@ -177,7 +190,10 @@ class PeriodSummaryItemDraft:
             raise ValueError("period item confidence must be within 0..1")
         events = _clean_ids(self.source_event_ids, "source_event_ids")
         items = _clean_ids(self.source_item_ids, "source_item_ids")
-        if bool(events) == bool(items):
+        if self.allow_mixed_sources:
+            if not events and not items:
+                raise ValueError("period item must cite at least one event or parent item")
+        elif bool(events) == bool(items):
             raise ValueError(
                 "period item must cite exactly one lineage layer: events or parent items"
             )
@@ -200,12 +216,14 @@ class PeriodSummaryDraft:
     input_parent_summary_ids: tuple[str, ...] = ()
     items: tuple[PeriodSummaryItemDraft, ...] = ()
     summary_id: str = ""
+    allow_direct_events: bool = False
+    metadata: Mapping[str, Any] = field(default_factory=dict)
 
     def __post_init__(self) -> None:
         if not self.namespace.strip():
             raise ValueError("period namespace must not be empty")
-        if self.period_kind not in {"day", "week", "month"}:
-            raise ValueError("period kind must be day, week, or month")
+        if self.period_kind not in VALID_PERIOD_KINDS:
+            raise ValueError("period kind must be day, week, month, quarter, or year")
         if self.date_basis not in {"active_date", "calendar_date"}:
             raise ValueError("period date_basis must be active_date or calendar_date")
         if not self.period_key.strip():
@@ -228,27 +246,39 @@ class PeriodSummaryDraft:
             raise ValueError("period key and bounds must match the calendar period")
         if not self.generator_version.strip() or not self.prompt_version.strip():
             raise ValueError("period generator and prompt versions are required")
+        if not isinstance(self.metadata, Mapping):
+            raise ValueError("period metadata must be an object")
         events = _clean_ids(self.input_event_ids, "input_event_ids")
         parents = _clean_ids(
             self.input_parent_summary_ids, "input_parent_summary_ids"
         )
-        if self.period_kind == "day":
-            if not events or parents:
-                raise ValueError("day summaries require event inputs only")
-        elif events or not parents:
-            raise ValueError("week and month summaries require parent summaries only")
+        if not self.allow_direct_events:
+            if self.period_kind == "day":
+                if not events or parents:
+                    raise ValueError("day summaries require event inputs only")
+            elif events or not parents:
+                raise ValueError("week and month summaries require parent summaries only")
+        elif not events and not parents:
+            raise ValueError("period summaries require event or parent inputs")
         ordinals = tuple(item.ordinal for item in self.items)
         if len(set(ordinals)) != len(ordinals):
             raise ValueError("period item ordinals must be unique")
         if ordinals and sorted(ordinals) != list(range(len(ordinals))):
             raise ValueError("period item ordinals must be contiguous from zero")
-        expected_source = "events" if self.period_kind == "day" else "items"
-        for item in self.items:
-            actual_source = "events" if item.source_event_ids else "items"
-            if actual_source != expected_source:
-                raise ValueError(
-                    f"{self.period_kind} items must cite parent {expected_source}"
-                )
+        if not self.allow_direct_events:
+            expected_source = "events" if self.period_kind == "day" else "items"
+            for item in self.items:
+                actual_source = "events" if item.source_event_ids else "items"
+                if actual_source != expected_source:
+                    raise ValueError(
+                        f"{self.period_kind} items must cite parent {expected_source}"
+                    )
+        else:
+            for item in self.items:
+                if item.source_event_ids and not events:
+                    raise ValueError("item cites events without input_event_ids")
+                if item.source_item_ids and not parents:
+                    raise ValueError("item cites parent items without input_parent_summary_ids")
 
 
 __all__ = [
@@ -261,6 +291,7 @@ __all__ = [
     "PeriodSummaryDraft",
     "PeriodSummaryItemDraft",
     "PeriodWindow",
+    "VALID_PERIOD_KINDS",
     "calendar_period_window",
     "period_input_digest",
 ]

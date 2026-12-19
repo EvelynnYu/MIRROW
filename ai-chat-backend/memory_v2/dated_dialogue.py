@@ -60,8 +60,8 @@ def dated_focus(text, reference_date, scorer):
         return None  # Existing date-qualified question readers own this case.
     words = dated_comparison(clause, reference_date)[0].strip('？? ')
     hours = [tuple(h) for pattern, h in DAY_PERIODS if re.search(pattern, clause)]
-    if re.search(r'昨晚|昨夜|昨天晚上|昨日晚上', clause):
-        hours = [tuple(range(18, 24))]
+    if re.search(r'昨晚|昨夜|昨天晚上|昨日晚上|前晚|前夜', clause):
+        hours = [(*range(18, 24), *range(0, 5))]
     period = hours[0] if len(hours) == 1 else ()
     address = _ADDRESS.search(words)
     quote = _QUOTES.search(words)
@@ -93,8 +93,9 @@ def spoken_source(service, query, focus, before, session):
     """Find an owned original in the same session, day and speaker's voice."""
     if not focus.term or not focus.role:
         return None
-    scope = replace(query, date_basis='calendar_date', use_event_dates=False,
-                    date_from=focus.day, date_to=focus.day)
+    is_night = bool(focus.hours and 0 in focus.hours and 23 in focus.hours)
+    scope = replace(query, date_basis='active_date' if is_night else 'calendar_date',
+                    use_event_dates=False, date_from=focus.day, date_to=focus.day)
     docs = [d for d in service.index.load_documents() if d.source_layer == 'event'
             and len(d.event_ids) == 1 and EventRecallIndex._matches_filters(d, scope)]
     owners = Counter(mid for doc in docs for mid in set(doc.source_message_ids))
@@ -112,10 +113,17 @@ def spoken_source(service, query, focus, before, session):
         else:
             passages = _owned_passages(doc, rows, before, session)
         for row, _, passage in passages:
-            local = instant(row.timestamp).astimezone(ZoneInfo(TIMEZONE))
-            if (row.role != focus.role or row.source_kind != 'chat' or local.date().isoformat() != focus.day
-                    or (focus.hours and local.hour not in focus.hours)):
+            if row.role != focus.role or row.source_kind != 'chat':
                 continue
+            if is_night:
+                from .material_routing import matches_active_period
+                if (getattr(row, 'active_date', '') or focus.day) != focus.day or not matches_active_period(
+                        row.timestamp, focus.day, focus.hours):
+                    continue
+            else:
+                local = instant(row.timestamp).astimezone(ZoneInfo(TIMEZONE))
+                if local.date().isoformat() != focus.day or (focus.hours and local.hour not in focus.hours):
+                    continue
             for part in re.finditer(r'[^，,。！？!?；;\n]+', passage):
                 piece = part[0].strip()
                 if (len(piece) > 160 or focus.term.casefold() not in piece.casefold()

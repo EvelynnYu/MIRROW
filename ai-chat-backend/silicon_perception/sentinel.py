@@ -1013,6 +1013,9 @@ class SiliconSentinel:
                 idle_dp.data.get("physical_available", False),
             ))
             s.last_input_origin = idle_dp.data.get("last_input_origin")
+            s.input_origin_blocked = bool(idle_dp.data.get("input_origin_blocked", False))
+            s.input_origin_block_reason = idle_dp.data.get("input_origin_block_reason")
+            s.system_input_idle_seconds = idle_dp.data.get("system_input_idle_seconds")
             if idle_dp.captured_at:
                 s.field_ts["input_idle"] = idle_dp.captured_at
 
@@ -1262,7 +1265,17 @@ class SiliconSentinel:
             if sc_dp.data.get("available"):
                 s.phone_posture = sc_dp.data.get("posture", {}).get("value") or None
                 s.phone_motion = sc_dp.data.get("motion", {}).get("value") or None
-                s.phone_light = sc_dp.data.get("light", {}).get("value") or None
+                light_slot = sc_dp.data.get("light") or {}
+                s.phone_light = light_slot.get("value") or None
+                if s.phone_light:
+                    s.phone_light_lux = light_slot.get("lux")
+                    s.phone_light_front_lux = light_slot.get("front_lux")
+                    s.phone_light_rear_lux = light_slot.get("rear_lux")
+                    s.phone_light_source = light_slot.get("source") or None
+                    s.phone_light_occluded = light_slot.get("occluded")
+                else:
+                    s.phone_light_lux = s.phone_light_front_lux = s.phone_light_rear_lux = None
+                    s.phone_light_source = s.phone_light_occluded = None
                 s.phone_screen = sc_dp.data.get("screen", {}).get("value") or None
                 if sc_dp.captured_at:
                     s.field_ts["sensor"] = sc_dp.captured_at
@@ -1271,11 +1284,18 @@ class SiliconSentinel:
             else:
                 # 不可用：清空传感器并清时效（防 1 小时前的姿态臆造当前）
                 s.phone_posture = s.phone_motion = s.phone_light = s.phone_screen = None
+                s.phone_light_lux = s.phone_light_front_lux = s.phone_light_rear_lux = None
+                s.phone_light_source = s.phone_light_occluded = None
                 s.field_ts.pop("sensor", None)
         elif self._last_snapshot:
             s.phone_posture = getattr(self._last_snapshot, 'phone_posture', None)
             s.phone_motion = getattr(self._last_snapshot, 'phone_motion', None)
             s.phone_light = getattr(self._last_snapshot, 'phone_light', None)
+            s.phone_light_lux = getattr(self._last_snapshot, 'phone_light_lux', None)
+            s.phone_light_front_lux = getattr(self._last_snapshot, 'phone_light_front_lux', None)
+            s.phone_light_rear_lux = getattr(self._last_snapshot, 'phone_light_rear_lux', None)
+            s.phone_light_source = getattr(self._last_snapshot, 'phone_light_source', None)
+            s.phone_light_occluded = getattr(self._last_snapshot, 'phone_light_occluded', None)
             s.phone_screen = getattr(self._last_snapshot, 'phone_screen', None)
             if self._last_snapshot.field_ts.get("sensor"):
                 s.field_ts["sensor"] = self._last_snapshot.field_ts["sensor"]
@@ -1654,6 +1674,11 @@ class SiliconSentinel:
                 "phone_posture": getattr(s, 'phone_posture', None),
                 "phone_motion": getattr(s, 'phone_motion', None),
                 "phone_light": getattr(s, 'phone_light', None),
+                "phone_light_lux": getattr(s, 'phone_light_lux', None),
+                "phone_light_front_lux": getattr(s, 'phone_light_front_lux', None),
+                "phone_light_rear_lux": getattr(s, 'phone_light_rear_lux', None),
+                "phone_light_source": getattr(s, 'phone_light_source', None),
+                "phone_light_occluded": getattr(s, 'phone_light_occluded', None),
                 "remote_control_active": getattr(s, 'remote_control_active', None),
             }
             # 天气不在 tick snapshot 里（存 daily_health_summary），单独补入供总览展示
@@ -1805,8 +1830,9 @@ def _infer_behavior_state(snapshot) -> str:
         phone_posture = getattr(snapshot, 'phone_posture', None)
         phone_motion = getattr(snapshot, 'phone_motion', None)
         phone_light = getattr(snapshot, 'phone_light', None)
+        phone_light_occluded = getattr(snapshot, 'phone_light_occluded', None)
         if hasattr(snapshot, 'is_stale') and snapshot.is_stale("sensor", 600):
-            phone_posture = phone_motion = phone_light = None
+            phone_posture = phone_motion = phone_light = phone_light_occluded = None
         # 活动远程输入由 Raw Input 设备来源证明；RemoteSessionSource 的
         # process flag 只表示软件能力存在，不能拿来充当行为证据。
         remote_input_idle = getattr(snapshot, "remote_input_idle_seconds", None)
@@ -1846,6 +1872,7 @@ def _infer_behavior_state(snapshot) -> str:
             phone_posture=phone_posture,
             phone_motion=phone_motion,
             phone_light=phone_light,
+            phone_light_occluded=phone_light_occluded,
             input_origin_blocked=input_origin_blocked,
             input_origin_block_reason=input_origin_block_reason,
             system_input_idle_seconds=system_input_idle,
@@ -1862,11 +1889,19 @@ def _phone_sensor_json(snapshot) -> Optional[str]:
         motion = getattr(snapshot, 'phone_motion', None)
         light = getattr(snapshot, 'phone_light', None)
         screen = getattr(snapshot, 'phone_screen', None)
+        light_lux = getattr(snapshot, 'phone_light_lux', None)
+        light_source = getattr(snapshot, 'phone_light_source', None)
+        light_occluded = getattr(snapshot, 'phone_light_occluded', None)
         if not (posture or motion or light or screen):
             return None
-        return _json.dumps(
-            {"posture": posture, "motion": motion, "light": light, "screen": screen},
-            ensure_ascii=False)
+        payload = {"posture": posture, "motion": motion, "light": light, "screen": screen}
+        if light_lux is not None:
+            payload["light_lux"] = light_lux
+        if light_source:
+            payload["light_source"] = light_source
+        if light_occluded is not None:
+            payload["light_occluded"] = light_occluded
+        return _json.dumps(payload, ensure_ascii=False)
     except Exception:
         return None
 
@@ -2012,7 +2047,7 @@ def _build_source_freshness(datapoints: dict, snapshot) -> dict:
         result["running_processes"] = _age(fts.get("running_processes"))
 
     # 手机姿态/运动/光线（SensorContextSource）
-    if getattr(snapshot, 'phone_posture', None):
+    if any(getattr(snapshot, k, None) for k in ("phone_posture", "phone_motion", "phone_light")):
         result["sensor"] = _age(fts.get("sensor"))
 
     # 远程会话标注（RemoteSessionSource）

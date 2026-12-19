@@ -50,6 +50,9 @@ export interface SentinelStatus {
     mobile_observed_window_package?: string | null; mobile_overlay_package?: string | null;
     mobile_underlying_package?: string | null; mobile_foreground_resolution?: string | null;
     phone_posture?: string | null; phone_motion?: string | null; phone_light?: string | null;
+    phone_light_lux?: number | null; phone_light_front_lux?: number | null;
+    phone_light_rear_lux?: number | null; phone_light_source?: string | null;
+    phone_light_occluded?: boolean | null;
     remote_control_active?: boolean | null;
     weather_temp?: number | null; weather_humidity?: number | null; weather_desc?: string | null;
     weather_code?: number | null; weather_cloudcover?: number | null; weather_uv_index?: number | null;

@@ -63,6 +63,7 @@ class RecallContextProjection:
     rendered_source_message_ids: tuple[str, ...] = ()
     rendered_anchor_message_ids: tuple[str, ...] = ()
     routed_materials: tuple = ()
+    routed_material_texts: tuple[tuple[str, str, str], ...] = ()
 
     def safe_observation(self) -> dict[str, object]:
         return {
@@ -230,7 +231,11 @@ def _render_hit_with_points(
     if perspective == "k_second_person":
         when = _date_label(hit)
         if document.source_layer == "period":
-            prefix = f"- {when}那段时间，你大致记得：\n"
+            granularity = {"week": "周度", "month": "月度", "quarter": "季度", "year": "年度"}.get(
+                document.facets[0] if document.facets else "", ""
+            )
+            tag = f"（{granularity}梳理）" if granularity else ""
+            prefix = f"- {when}那段时间，你大致记得{tag}：\n"
         elif document.source_layer == "cognition":
             prefix = f"- 你在{when}前后形成的一项认识：\n"
         elif document.display_text:

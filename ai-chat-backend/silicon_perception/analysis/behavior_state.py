@@ -14,6 +14,8 @@
 import logging
 from typing import Optional
 
+from .phone_sensor_format import DARK_LIGHT_LEVELS, LIGHT_CN
+
 logger = logging.getLogger(__name__)
 
 
@@ -39,6 +41,7 @@ def infer_behavior_state(
     input_origin_blocked: bool = False,
     input_origin_block_reason: Optional[str] = None,
     system_input_idle_seconds: Optional[float] = None,
+    phone_light_occluded: Optional[bool] = None,
 ) -> str:
     """根据多源输入推断当前行为状态，返回自然语言。
 
@@ -119,8 +122,11 @@ def infer_behavior_state(
     if phone_active:
         sensor_notes = []
         if (phone_posture in ("landscape_left", "landscape_right")
-                and phone_light in ("dark", "dim") and not pc_active):
-            sensor_notes.append("手机横屏，手机光线传感器显示环境较暗")
+                and phone_light in DARK_LIGHT_LEVELS
+                and phone_light_occluded is not True
+                and not pc_active):
+            light_desc = LIGHT_CN.get(phone_light, "环境较暗")
+            sensor_notes.append(f"手机横屏，手机光线传感器显示{light_desc}")
         if phone_motion in ("moving", "strong"):
             sensor_notes.append(
                 "手机运动传感器显示设备移动"

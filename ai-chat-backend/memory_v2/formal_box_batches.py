@@ -6,6 +6,7 @@ from types import SimpleNamespace
 
 from .encoding import EncodingContractError
 from .day_settlement_checkpoint import CheckpointError, _digest, atomic_write
+from .formal_box_parts import canonical_part
 from .formal_box_sanitize import decode_json_object
 from .formal_box_summary import messages
 
@@ -138,11 +139,22 @@ def validate_return(raw, storage, rows, groups, *, parser):
                 repair_details=(f'boxes[{idx}] 必须是 JSON 对象，实际类型：{type(box).__name__}',),
             )
         raw_evidence = box.get('behavior_evidence')
-        if not isinstance(raw_evidence, list):
-            continue
-        for evidence in raw_evidence:
-            if isinstance(evidence, dict) and 'evidence_ref' in evidence:
-                evidence['evidence_ref'] = translate_evidence_ref(evidence.get('evidence_ref'))
+        if isinstance(raw_evidence, list):
+            for evidence in raw_evidence:
+                if isinstance(evidence, dict) and 'evidence_ref' in evidence:
+                    evidence['evidence_ref'] = translate_evidence_ref(evidence.get('evidence_ref'))
+        raw_nodes = box.get('nodes')
+        if isinstance(raw_nodes, list):
+            for node in raw_nodes:
+                if not isinstance(node, dict):
+                    continue
+                for key in ('refs', 'context_refs'):
+                    refs = node.get(key)
+                    if isinstance(refs, list):
+                        node[key] = [
+                            translate_evidence_ref(canonical_part(ref.strip()) if isinstance(ref, str) else ref)
+                            for ref in refs
+                        ]
     local_rows = tuple(row for _, row in selected)
     local_plan = SimpleNamespace(batch=storage.batch,
         batch_sources=tuple(row.as_batch_source_ref() for row in local_rows))
