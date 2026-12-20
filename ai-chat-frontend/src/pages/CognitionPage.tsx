@@ -14,14 +14,19 @@ import './CognitionReading.css';
 export type CognitionBook = 'self' | 'other' | 'world';
 const books: Record<CognitionBook, string> = { self: '自我书', other: '他者书', world: '世界书' };
 
-export default function CognitionPage({ initialBook = 'self', initialSection = 'content', onBack, onMachineLife }: {
-  initialBook?: CognitionBook; initialSection?: string; onBack: () => void; onMachineLife?: () => void;
+export default function CognitionPage({ initialBook = 'self', initialSection = 'content', initialEntry = '', onBack, onMachineLife }: {
+  initialBook?: CognitionBook; initialSection?: string; initialEntry?: string; onBack: () => void; onMachineLife?: () => void;
 }) {
   const [book, setBook] = useState<CognitionBook>(initialBook);
   const unread = useCognitionUnread();
   const [section, setSection] = useState(['legacy','feedback','tools','suggestions'].includes(initialSection) ? 'updates' : initialSection);
   const [dirty, setDirty] = useState(false);
-  const [sourceEntry, setSourceEntry] = useState('');
+  const [sourceEntry, setSourceEntry] = useState(initialEntry);
+  useEffect(() => {
+    setBook(initialBook);
+    setSection(['legacy','feedback','tools','suggestions'].includes(initialSection) ? 'updates' : initialSection);
+    setSourceEntry(initialEntry || '');
+  }, [initialBook, initialSection, initialEntry]);
   const [pending, setPending] = useState<Record<string, number> | null>(null);
   useEffect(() => {
     if (book !== 'world') return;

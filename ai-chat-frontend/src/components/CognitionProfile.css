@@ -1,6 +1,7 @@
 .reading-page.profile-view>.cognition-panel{max-width:880px;margin-inline:auto}
-.cognition-profile{padding:12px 0 28px}
+.cognition-profile{padding:12px 0 28px;text-align:left}
 .profile-view .profile-header{display:flex;align-items:center;justify-content:space-between;gap:16px}
+.profile-header>div{text-align:left}
 .profile-header h2{margin:0;font-size:1.55rem;letter-spacing:.05em}
 .profile-header time{display:block;margin-top:4px;color:var(--text-secondary);font-size:.78rem}
 .profile-view .cognition-panel :is(.reading-header,.reading-toolbar,.profile-header,.profile-point) button{
@@ -9,7 +10,7 @@
 .profile-view .reading-toolbar{flex-wrap:wrap}
 .profile-view .reading-utilities{gap:4px;flex-wrap:wrap}
 .profile-view .reading-utilities button[aria-pressed=true]{background:var(--bg-primary);border-color:var(--border-color);color:var(--accent)}
-.reading-page.profile-view nav[aria-label="认知书籍"]{gap:4px;display:grid;grid-template-columns:repeat(4,minmax(0,1fr));padding:4px;border:1px solid var(--border-color);border-radius:16px}
+.reading-page.profile-view nav[aria-label="认知书籍"]{gap:4px;display:grid;grid-template-columns:repeat(3,minmax(0,1fr));padding:4px;border:1px solid var(--border-color);border-radius:16px}
 .reading-page.profile-view nav[aria-label="认知书籍"] button{border:0;border-radius:12px;padding:8px 2px;min-height:38px}
 .reading-page.profile-view nav[aria-label="认知书籍"] button[aria-pressed=true]{background:var(--bg-primary);box-shadow:0 1px 4px #0001}
 .profile-view button:focus-visible{outline:2px solid var(--accent);outline-offset:2px}
@@ -44,26 +45,7 @@
 .profile-empty{color:var(--text-secondary);padding:24px 0;line-height:1.7}
 .profile-top-controls{display:flex;align-items:center;justify-content:space-between;flex-wrap:wrap;gap:10px}
 .profile-view .profile-selectors nav.profile-subview-tabs{background:var(--bg-secondary);border:1px solid var(--border-color);padding:3px;border-radius:999px}
-.period-timeline{display:grid;gap:14px}
-.profile-view .period-card{padding:18px 20px 16px;margin:0}
-.period-card-head{display:flex;align-items:baseline;justify-content:space-between;flex-wrap:wrap;gap:8px;margin-bottom:10px}
-.period-card-head h3{margin:0;font-size:1.08rem;letter-spacing:.02em}
-.period-date-range{font-size:.8rem;color:var(--text-secondary)}
-.period-stats-strip{display:flex;flex-wrap:wrap;gap:6px;margin:0 0 12px}
-.period-stat-chip{display:inline-flex;align-items:center;padding:4px 10px;border-radius:999px;font-size:.78rem;background:rgba(18,169,196,.09);color:var(--text-secondary);border:1px solid var(--border-color)}
-.profile-point ul.period-items-list{border-top:0;padding-top:0;display:grid;gap:10px}
-.profile-point ul.period-items-list li{margin:0;padding:8px 0 0;border-top:1px dashed var(--border-color)}
-.profile-point ul.period-items-list li:first-child{border-top:0;padding-top:0}
-.profile-point ul.period-items-list p{margin:4px 0 0;line-height:1.75}
-.period-item-tags{display:flex;gap:6px;align-items:center}
-.period-tag{font-size:.72rem;padding:2px 8px;border-radius:999px;background:var(--bg-secondary);color:var(--text-secondary);border:1px solid var(--border-color)}
-.period-tag.shared{color:var(--accent);border-color:rgba(18,169,196,.35)}
-.period-card-empty{margin:6px 0 0;color:var(--text-secondary);font-size:.88rem}
-.period-book-links{margin-top:14px;padding-top:12px;border-top:1px solid var(--border-color);display:grid;gap:8px}
-.period-links-label{font-size:.78rem;color:var(--text-secondary)}
-.period-links-row{display:flex;flex-wrap:wrap;gap:6px}
 .app:not(.night-mode) .profile-view nav.profile-subview-tabs{background:rgba(238,244,251,.88);border-color:var(--ms-hair-2,rgba(70,110,160,.22))}
-.app:not(.night-mode) .period-stat-chip{background:rgba(18,169,196,.08);color:var(--ms-cyan-deep,#0e8ba3);border-color:rgba(18,169,196,.2)}
 @media(max-width:700px){.profile-selectors{margin:14px 0}.cognition-profile{padding:4px 0 24px}.profile-view .profile-selectors nav:nth-child(2) button{padding-inline:10px}.profile-point>p{font-size:1rem}}
 
 .app:not(.night-mode) .reading-page.profile-view nav[aria-label="认知书籍"] {
@@ -76,11 +58,56 @@
   color: var(--ms-cyan-deep, #0e8ba3);
   box-shadow: inset 0 -1.5px 0 var(--ms-cyan, #12a9c4), 0 4px 10px -6px rgba(60, 90, 140, 0.32);
 }
+.app:not(.night-mode) .profile-view .cognition-profile {
+  padding: 6px 0 24px;
+}
+.app:not(.night-mode) .profile-view .profile-header h2 {
+  font-family: var(--ms-serif, Georgia, 'Noto Serif SC', serif);
+  font-size: 1.24rem;
+  font-weight: 600;
+  letter-spacing: 0.03em;
+  color: var(--ms-ink, #1d2738);
+}
+.app:not(.night-mode) .profile-view .profile-header time {
+  font-size: 0.74rem;
+  color: var(--ms-ink-soft, #66768e);
+}
+.app:not(.night-mode) .profile-view .profile-selectors {
+  gap: 8px;
+  margin: 12px 0 14px;
+}
+.app:not(.night-mode) .profile-view .profile-selectors button {
+  min-height: 32px;
+  padding: 5px 11px;
+  font-size: 0.8rem;
+}
+.app:not(.night-mode) .profile-view .profile-period h3 {
+  font-size: 0.78rem;
+  font-weight: 600;
+  letter-spacing: 0.05em;
+  margin: 14px 0 8px;
+  color: var(--ms-ink-soft, #66768e);
+}
 .app:not(.night-mode) .profile-status,
 .app:not(.night-mode) .profile-view .profile-point {
   border: 1px solid rgba(255, 255, 255, 0.92);
   background: var(--ms-glass, linear-gradient(160deg, rgba(255, 255, 255, 0.92), rgba(255, 255, 255, 0.66)));
   box-shadow: var(--ms-bevel, inset 0 1px 0 rgba(255, 255, 255, 0.95)), var(--ms-shadow-sm, 0 6px 18px -10px rgba(60, 90, 140, 0.32));
+  text-align: left;
+}
+.app:not(.night-mode) .profile-view .profile-point {
+  padding: 13px 15px 9px;
+  border-radius: 14px;
+}
+.app:not(.night-mode) .profile-view .profile-point > p {
+  font-size: 13.5px;
+  line-height: 1.72;
+  color: var(--ms-ink, #1d2738);
+  margin: 0 0 4px;
+}
+.app:not(.night-mode) .profile-view .profile-point summary {
+  min-height: 28px;
+  font-size: 0.78rem;
 }
 .app:not(.night-mode) .profile-view .profile-selectors nav:first-child {
   background: rgba(238, 244, 251, 0.88);

@@ -59,4 +59,12 @@
 - 隐私与范围扫描：`privacy_scan.py` 全仓扫描仅在既有 `ai-chat-frontend/tests/public-scope.test.mjs`（第 29–30、34–35 行负向断言）存在 4 处既有测试匹配；全仓补充扫描（个人名称、宿主机路径、私有 IP、密钥形态、私有模型与供应商 ID）仅余 1 处 `package-lock.json` 依赖完整性哈希串与 2 处既有错码字面量，其余零命中。
 - 上游基线（`origin/main` `8e780f2`）既有局限说明：独立只读复核同时标出了基线仓中若干未在本轮修改的既有未完备路径（如 `wander_manager/manager.py` 的 `xhs_interaction_runtime.InteractionWatcher` 缺失并由 `main.py` 捕获降级、`cognition/digestion_transport.py` 引用 `BOOK_WRITING_SOURCE`、`api_sources/source_transport.py` 引用 `google_official.access_token`、`session_manager.py` 引用 `legacy_receipt_keys` 及前端 5 条未对应后端的路由调用）；本轮保持既有发布范围边界，未改动这些基线模块。
 
+## 2026-12-20 前端时光手记与事件行排版修复
+
+在独立公开暂存副本与干净导出目录内执行了以下前端验证与全仓扫描（本轮仅更新 Web 前端文件，未连接真实后端或运行 Android Gradle）：
+
+- Web 前端：`npm ci --ignore-scripts` 后，`tests/public-scope.test.mjs` 5 项通过、`tests/wander-display.test.mjs` 3 项通过，`tsc -b && vite build` 零错误完成生产构建（579 个模块，存在产物体积提示）；已同步人物画像内的「时光手记」多周期阅读器（`PeriodArchiveReader` / `CognitionProfile` / `CognitionPage` / `CognitionReading.css` / `cognitionApi.ts`，使用公开 `'human'`/`'k'` 主体与 `'人类伙伴'`/`'AI'` 文案）及事件行排版与样式修复（`LoungeEventCard.css`、`mirrorshadow.css`），样式变更所有新增 `dvh` 均附带前置 `vh` 回退并排除私有页面/选择器。
+- 隐私与增量扫描：`privacy_scan.py` 全仓扫描仅在既有 `ai-chat-frontend/tests/public-scope.test.mjs`（第 29–30、34–35 行负向断言）存在 4 处既有测试匹配；针对 `origin/main..HEAD` 新增 1,491 行的补充扫描（个人称呼、私有选择器、缺失 `.webp` 引用、宿主机路径、私有 IP、密钥形态与无 `vh` 回退的 `dvh`）全部零命中。
+
+
 

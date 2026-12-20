@@ -95,6 +95,7 @@
 
 /* 琉璃镜日间认知阅读馆（保留 .app.night-mode 原夜色纸感） */
 .app:not(.night-mode) .reading-page.cognition-page {
+  text-align: left;
   color: var(--ms-ink, #1d2738);
   background-color: var(--ms-base, #f5f8fc);
   background-image:
@@ -112,8 +113,15 @@
   }
 }
 .app:not(.night-mode) .reading-page .reading-header {
-  padding: 14px 20px;
-  border-radius: 18px;
+  padding: 18px 22px;
+  border-radius: 20px;
+  border: 1px solid rgba(255, 255, 255, 0.94);
+  border-image: none;
+  background-color: #f6faff;
+  background-image:
+    radial-gradient(48% 120% at 8% 0%, rgba(127, 225, 238, 0.16), transparent 68%),
+    linear-gradient(160deg, rgba(255, 255, 255, 0.96), rgba(244, 248, 253, 0.92));
+  box-shadow: var(--ms-bevel, inset 0 1px 0 rgba(255, 255, 255, 0.95)), var(--ms-shadow-sm, 0 6px 18px -10px rgba(60, 90, 140, 0.32));
 }
 .app:not(.night-mode) .reading-page .cognition-panel button {
   border: 1px solid var(--ms-hair-2, rgba(70, 110, 160, 0.22));
@@ -135,30 +143,54 @@
   box-shadow: 0 8px 20px -10px var(--ms-violet-glow, rgba(125, 88, 224, 0.28));
 }
 .app:not(.night-mode) .reading-page nav[aria-label="认知书籍"] {
-  border-bottom: 1px solid var(--ms-hair, rgba(70, 110, 160, 0.13));
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(0, 1fr));
+  gap: 4px;
+  padding: 4px;
+  margin: 0 0 10px;
+  border: 1px solid rgba(255, 255, 255, 0.94);
+  border-radius: 14px;
+  background: rgba(238, 244, 251, 0.84);
+  box-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.85);
 }
 .app:not(.night-mode) .reading-page nav[aria-label="认知书籍"] button {
   border: 0;
-  border-bottom: 2px solid transparent;
-  border-radius: 0;
+  border-bottom: 0;
+  border-radius: 10px;
   background: transparent;
   box-shadow: none;
+  padding: 8px 6px;
+  font-size: 0.9rem;
   color: var(--ms-ink-soft, #66768e);
 }
 .app:not(.night-mode) .reading-page nav[aria-label="认知书籍"] button[aria-pressed=true] {
-  border-bottom-color: var(--ms-cyan, #12a9c4);
+  border-bottom-color: transparent;
+  background: #ffffff;
   color: var(--ms-cyan-deep, #0e8ba3);
-  background: transparent;
+  font-weight: 600;
+  box-shadow: inset 0 -1.5px 0 var(--ms-cyan, #12a9c4), 0 4px 12px -6px rgba(45, 75, 125, 0.28);
+}
+.app:not(.night-mode) .reading-page .reading-toolbar {
+  margin: 4px 0 12px;
+  gap: 8px;
+  font-size: 0.82rem;
+}
+.app:not(.night-mode) .reading-page .reading-toolbar .reading-utilities {
+  gap: 4px;
 }
 .app:not(.night-mode) .reading-page .reading-toolbar button {
   border: 0;
+  border-radius: 999px;
+  padding: 5px 10px;
+  min-height: 32px;
+  font-size: 0.82rem;
   background: transparent;
   box-shadow: none;
   color: var(--ms-ink-soft, #66768e);
 }
 .app:not(.night-mode) .reading-page .reading-toolbar button[aria-pressed=true] {
   color: var(--ms-cyan-deep, #0e8ba3);
-  background: rgba(18, 169, 196, 0.1);
+  background: rgba(18, 169, 196, 0.12);
 }
 .app:not(.night-mode) .reading-index,
 .app:not(.night-mode) .reading-detail,
@@ -168,6 +200,58 @@
   border-radius: 18px;
   background: var(--ms-glass, linear-gradient(160deg, rgba(255, 255, 255, 0.92), rgba(255, 255, 255, 0.66)));
   box-shadow: var(--ms-bevel, inset 0 1px 0 rgba(255, 255, 255, 0.95)), var(--ms-shadow-sm, 0 6px 18px -10px rgba(60, 90, 140, 0.32));
+  text-align: left;
+}
+.app:not(.night-mode) .reading-page .reading-detail {
+  padding: 20px 22px 18px;
+}
+.app:not(.night-mode) .reading-page .entry-titlebar {
+  align-items: center;
+  gap: 10px;
+  margin-bottom: 10px;
+}
+.app:not(.night-mode) .reading-page .reading-detail .wb-entry-title {
+  font-family: var(--ms-serif, Georgia, 'Noto Serif SC', serif);
+  font-size: 1.24rem;
+  line-height: 1.38;
+  font-weight: 600;
+  color: var(--ms-ink, #1d2738);
+  text-align: left;
+}
+.app:not(.night-mode) .reading-page .entry-edit-toggle {
+  min-width: 34px;
+  min-height: 34px;
+  font-size: 1rem;
+  border-radius: 10px;
+  padding: 4px;
+}
+.app:not(.night-mode) .reading-page .reading-tags {
+  gap: 6px;
+  margin-bottom: 14px;
+}
+.app:not(.night-mode) .reading-page .reading-tags span {
+  padding: 3px 9px;
+  font-size: 0.74rem;
+}
+.app:not(.night-mode) .reading-page .reading-detail .wb-entry-body {
+  font-size: 14.5px;
+  line-height: 1.82;
+  color: var(--ms-ink-2, #2e3a4e);
+  text-align: left;
+}
+.app:not(.night-mode) .reading-page .wb-paragraph {
+  margin: 0 0 10px;
+}
+.app:not(.night-mode) .reading-page .entry-identity {
+  margin: 14px 0 4px;
+  padding: 10px 12px;
+  border-radius: 12px;
+  background: rgba(242, 248, 253, 0.84);
+  border: 1px solid rgba(70, 110, 160, 0.16);
+  font-size: 0.8rem;
+  line-height: 1.62;
+  color: var(--ms-ink-2, #2e3a4e);
+  text-align: left;
 }
 .app:not(.night-mode) .reading-page .reading-index .wb-entry-item {
   border: 1px solid transparent;
@@ -231,6 +315,7 @@
   .app:not(.night-mode) .reading-page .reading-header {
     padding: 12px 14px;
     border-radius: 14px;
+    margin-bottom: 12px;
   }
   .app:not(.night-mode) .reading-page .reading-index {
     background: transparent;
@@ -242,7 +327,38 @@
     border: 1px solid rgba(255, 255, 255, 0.92);
     box-shadow: var(--ms-bevel);
   }
+  .app:not(.night-mode) .reading-page .reading-detail {
+    padding: 16px 16px 14px;
+    border-radius: 18px;
+  }
+  .app:not(.night-mode) .reading-page .reading-mobile-back {
+    display: inline-flex;
+    align-items: center;
+    gap: 4px;
+    padding: 4px 10px;
+    margin-bottom: 10px;
+    border-radius: 999px;
+    font-size: 0.78rem;
+    min-height: 30px;
+    color: var(--ms-cyan-deep, #0e8ba3);
+    background: rgba(18, 169, 196, 0.08);
+    border: 1px solid rgba(18, 169, 196, 0.18);
+  }
+  .app:not(.night-mode) .reading-page .entry-titlebar .wb-entry-title {
+    font-size: 1.2rem;
+    line-height: 1.38;
+  }
+  .app:not(.night-mode) .reading-page .reading-detail .wb-entry-body,
+  .app:not(.night-mode) .reading-page .entry-inline-text {
+    font-size: 14.5px;
+    line-height: 1.82;
+  }
   .app:not(.night-mode) .reading-actions {
-    background: rgba(244, 248, 253, 0.94);
+    position: static;
+    margin-top: 12px;
+    padding: 10px 0 0;
+    border-top: 1px solid var(--ms-hair, rgba(70, 110, 160, 0.13));
+    background: transparent;
+    gap: 12px;
   }
 }

@@ -70,7 +70,7 @@ export type PeriodProfileResponse = {
 export async function fetchProfilePeriods(
   subjectId: 'human' | 'k',
   kind: PeriodHorizon,
-  limit = 24,
+  limit = 60,
 ): Promise<PeriodProfileResponse> {
   const params = new URLSearchParams({ subject_id: subjectId, kind, limit: String(limit) });
   return cognitionRequest(`/profile/periods?${params.toString()}`);

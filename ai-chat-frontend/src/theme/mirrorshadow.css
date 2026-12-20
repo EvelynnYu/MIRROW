@@ -484,7 +484,29 @@
 }
 
 /* 所有顶层事件行共用同一水平轨道 [var(--ms-rail) .. 100% - var(--ms-rail-far)] */
-.app:not(.night-mode)[data-view="chat"] .chat-container .lounge-linked-activity .lounge-event-row,
+.app:not(.night-mode)[data-view="chat"] .chat-container .messages :is(.message.notification, .band-notification-row, .lounge-event-row, .music-library-event-row) {
+  display: block;
+  box-sizing: border-box;
+  width: 100% !important;
+  max-width: 100% !important;
+  margin: 0 0 6px !important;
+  padding: 1px var(--ms-rail-far) 1px var(--ms-rail) !important;
+  text-align: left;
+}
+.app:not(.night-mode)[data-view="chat"] .chat-container .messages .event-row-shell > :is(.message.notification, .band-notification-row, .lounge-event-row, .music-library-event-row) {
+  margin-bottom: 0 !important;
+}
+.app:not(.night-mode)[data-view="chat"] .chat-container .messages .message.tool-event-row :is(.lounge-event-row, .band-notification-row),
+.app:not(.night-mode)[data-view="chat"] .chat-container .messages .message.lounge-linked-activity .lounge-event-row,
+.app:not(.night-mode)[data-view="chat"] .chat-container .messages .message .bubble-group .band-notification-row {
+  padding: 0 !important;
+  margin: 0 0 4px !important;
+}
+.app:not(.night-mode)[data-view="chat"] .chat-container .messages .message.tool-event-row > :is(.lounge-event-row, .band-notification-row):last-child,
+.app:not(.night-mode)[data-view="chat"] .chat-container .messages .message.lounge-linked-activity > .lounge-event-row:last-child,
+.app:not(.night-mode)[data-view="chat"] .chat-container .messages .message .bubble-group > .band-notification-row:last-child {
+  margin-bottom: 0 !important;
+}
 
 /* 剥离所有事件的旧气泡、边线、底色，统一图标槽(18px)与 7px 字距 */
 .app:not(.night-mode)[data-view="chat"] .chat-container :is(
@@ -492,13 +514,14 @@
   .notification-line.social-feed-update-line,
   .checkup-observation-summary,
   .ambient-observation-details > summary,
-  .band-event-notice,
-  .band-notification-row .band-event-notice,
+  .band-event-notice:not(details),
+  .band-notification-row .band-event-notice:not(details),
+  details.band-event-notice > summary,
   .lounge-event-trigger,
   .music-library-event summary,
   .music-library-event-static,
   .tool-call-item,
-  .tool-call-item.social-feed-tool-item,
+  .tool-call-item.social-feed-tool-item
 ) {
   display: flex !important;
   align-items: flex-start;
@@ -536,7 +559,7 @@
   margin-right: 0;
   margin-top: 1px;
 }
-.app:not(.night-mode)[data-view="chat"] .chat-container :is(.lounge-event-icon, .music-library-event-icon) {
+.app:not(.night-mode)[data-view="chat"] .chat-container :is(.lounge-event-icon, .music-library-event-icon, .tool-call-icon) {
   display: inline-flex;
   align-items: center;
   justify-content: center;
@@ -548,6 +571,9 @@
   background: transparent !important;
   line-height: 1;
 }
+.app:not(.night-mode)[data-view="chat"] .chat-container :is(.lounge-event-icon, .music-library-event-icon) .mirror-event-glyph {
+  margin-top: 0;
+}
 .app:not(.night-mode)[data-view="chat"] .chat-container .lounge-event-copy {
   flex: 1 1 auto;
   min-width: 0;
@@ -558,9 +584,6 @@
 }
 .app:not(.night-mode)[data-view="chat"] .chat-container .ambient-observation-details { text-align: left; }
 .app:not(.night-mode)[data-view="chat"] .chat-container .band-event-notice > summary {
-  display: flex;
-  align-items: flex-start;
-  gap: 7px;
   list-style: none;
 }
 .app:not(.night-mode)[data-view="chat"] .chat-container .band-event-notice > summary::-webkit-details-marker { display: none; }
@@ -649,29 +672,41 @@
 }
 @media (max-width: 768px) {
   .app:not(.night-mode)[data-view="chat"] .chat-container .event-row-shell,
+  .app:not(.night-mode)[data-view="chat"] .chat-container .messages :is(.message.notification, .band-notification-row, .lounge-event-row, .music-library-event-row) {
+    margin: 0 0 3px !important;
+  }
+  .app:not(.night-mode)[data-view="chat"] .chat-container .messages :is(.message.notification, .band-notification-row, .lounge-event-row, .music-library-event-row) {
+    padding: 0 var(--ms-rail-far) 0 var(--ms-rail) !important;
+  }
   .app:not(.night-mode)[data-view="chat"] .chat-container :is(
     .notification-line,
     .notification-line.social-feed-update-line,
     .checkup-observation-summary,
     .ambient-observation-details > summary,
-    .band-event-notice,
-    .band-notification-row .band-event-notice,
+    .band-event-notice:not(details),
+    .band-notification-row .band-event-notice:not(details),
+    details.band-event-notice > summary,
     .lounge-event-trigger,
     .music-library-event summary,
     .music-library-event-static,
     .tool-call-item,
-    .tool-call-item.social-feed-tool-item,
+    .tool-call-item.social-feed-tool-item
   ) {
     gap: 6px;
     min-height: 19px;
     line-height: 1.42;
   }
-  .app:not(.night-mode)[data-view="chat"] .chat-container :is(.lounge-event-icon, .music-library-event-icon) {
+  .app:not(.night-mode)[data-view="chat"] .chat-container :is(.lounge-event-icon, .music-library-event-icon, .tool-call-icon) {
     flex-basis: 16px;
     width: 16px;
     height: 16px;
   }
   .app:not(.night-mode)[data-view="chat"] .chat-container .tool-calls-record { gap: 2px; }
+  .app:not(.night-mode)[data-view="chat"] .chat-container .messages .message.tool-event-row :is(.lounge-event-row, .band-notification-row):not(:last-child),
+  .app:not(.night-mode)[data-view="chat"] .chat-container .messages .message.lounge-linked-activity .lounge-event-row:not(:last-child),
+  .app:not(.night-mode)[data-view="chat"] .chat-container .messages .message .bubble-group .band-notification-row:not(:last-child) {
+    margin-bottom: 2px !important;
+  }
 }
 
 /* 分享随笔：冷青霜白玻璃卡 */
