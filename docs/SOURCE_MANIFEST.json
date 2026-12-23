@@ -1,6 +1,6 @@
 {
-  "frozen_at_utc": "2026-12-23T07:57:37.975056+00:00",
-  "baseline_commit": "94fa1b513305f567f5f58a8af8e997b2846b3cc3",
+  "frozen_at_utc": "2026-12-23T10:07:34.849280+00:00",
+  "baseline_commit": "51263536dbfb8211bb8f813321842fc8ff8015de",
   "method": "SHA-256 of files in the Git source archive, excluding this manifest. Comparison is by path and bytes against the previous public commit.",
   "files": [
     {
@@ -913,7 +913,7 @@
       "path": "ai-chat-backend/behavior_scheduler/open_loop_tool.py",
       "bytes": 5842,
       "sha256": "79a1cf5a0575b130b205ddeb2295e2ac766bfc827abc9512869fc44831bea7fa",
-      "comparison": "updated"
+      "comparison": "unchanged"
     },
     {
       "path": "ai-chat-backend/behavior_scheduler/package-lock.json",
@@ -2845,7 +2845,7 @@
       "path": "ai-chat-backend/memory_v2/continuation_content.py",
       "bytes": 1001,
       "sha256": "b45801488fc6653cb47b8309050f662df0a143efd1c33b6cacbf762b27067ff1",
-      "comparison": "updated"
+      "comparison": "unchanged"
     },
     {
       "path": "ai-chat-backend/memory_v2/continuation_diagnostics.py",
@@ -3125,14 +3125,14 @@
     },
     {
       "path": "ai-chat-backend/memory_v2/episode_node_reading.py",
-      "bytes": 67497,
-      "sha256": "af782b2349f872d76dfb033e7a87cad84ca467d7cad1732c059e9b3e133de63b",
-      "comparison": "unchanged"
+      "bytes": 66860,
+      "sha256": "761954b24f1f20c3a1a6580a60fb496ab70278a705d447bcc77e3bae17f8ca98",
+      "comparison": "updated"
     },
     {
       "path": "ai-chat-backend/memory_v2/event_rerank.py",
-      "bytes": 19676,
-      "sha256": "1c6eacf4e9bca708f21a3c4d93e75db902ac16e8697a4bea6e152ce60e95d9aa",
+      "bytes": 22498,
+      "sha256": "125050da03eb220d26b4ad805b608fe08eb5207343951106bddef9c069233aa9",
       "comparison": "updated"
     },
     {
@@ -3325,7 +3325,7 @@
       "path": "ai-chat-backend/memory_v2/material_recall.py",
       "bytes": 33560,
       "sha256": "f6d77c41d57cc8ed635adfed7a4fc61133d2a5b28a7767543db7aaece035cad6",
-      "comparison": "updated"
+      "comparison": "unchanged"
     },
     {
       "path": "ai-chat-backend/memory_v2/material_routing.py",
@@ -3347,8 +3347,8 @@
     },
     {
       "path": "ai-chat-backend/memory_v2/multi_source_recall.py",
-      "bytes": 41562,
-      "sha256": "c66104e1151cf1670a49952bdcc6407a51d9a91e0d1f43a786123d8d86c7279b",
+      "bytes": 41829,
+      "sha256": "228d3a7c2a4fe2573c6ffff008885f8eb6a37fa9d498c717ecaf1f0a60afe7d7",
       "comparison": "updated"
     },
     {
@@ -3437,15 +3437,15 @@
     },
     {
       "path": "ai-chat-backend/memory_v2/recall.py",
-      "bytes": 53897,
-      "sha256": "139f986349a91e86d0489c30d73b99d25fefde55f3a79c7678b45c01715b5ca4",
+      "bytes": 54288,
+      "sha256": "d333bfdd6d068b8e03266c657a0860f5907924ba806dacc158ab894b21be24ea",
       "comparison": "updated"
     },
     {
       "path": "ai-chat-backend/memory_v2/recall_admission.py",
-      "bytes": 2275,
-      "sha256": "d3d1f6e425c11a83937dc17c72016c47e8d78196d7efaa8e3cf011a5498f6f92",
-      "comparison": "unchanged"
+      "bytes": 2804,
+      "sha256": "ff1cbe9eeac474df7b1665c9daf1726fb863054d6ff425cf994a65655ba3bc5d",
+      "comparison": "updated"
     },
     {
       "path": "ai-chat-backend/memory_v2/recall_affect.py",
@@ -3467,9 +3467,9 @@
     },
     {
       "path": "ai-chat-backend/memory_v2/recall_context.py",
-      "bytes": 24164,
-      "sha256": "a8fea67d1de848eda77292498a50815ebf5898a04483c72dfe494e3c4cdddddb",
-      "comparison": "unchanged"
+      "bytes": 24389,
+      "sha256": "9f071680aca3f6431d23c65c3e2dce5f994a54220dab2054ce8fd42e34d51455",
+      "comparison": "updated"
     },
     {
       "path": "ai-chat-backend/memory_v2/recall_evidence.py",
@@ -3515,8 +3515,8 @@
     },
     {
       "path": "ai-chat-backend/memory_v2/recall_ranking.py",
-      "bytes": 14147,
-      "sha256": "67568479ceabf2b61e2e777edbe1348ce1f044086d23cbf6b66bc43fa777f237",
+      "bytes": 14940,
+      "sha256": "761b46c93cd581d23fe1a041c6a9d761c27f8b75d1f231d5297b27e1a81b066a",
       "comparison": "updated"
     },
     {
@@ -4279,19 +4279,19 @@
       "path": "ai-chat-backend/open_loops/day_review.py",
       "bytes": 30390,
       "sha256": "5b9ab149b9cb629f7d2ea812da78e1e0dc378aeea91ae8b8d64bbb1037fd6c65",
-      "comparison": "updated"
+      "comparison": "unchanged"
     },
     {
       "path": "ai-chat-backend/open_loops/manager.py",
       "bytes": 25942,
       "sha256": "a7d7756e1fec1eb7df56851e06f8b56a00398203af069ae67dc47191e426acc1",
-      "comparison": "updated"
+      "comparison": "unchanged"
     },
     {
       "path": "ai-chat-backend/open_loops/presentation.py",
       "bytes": 2267,
       "sha256": "43e74b8e4d7bbd347755818b15c9a469af4a3c2649be68b1b1f65b9f4005028c",
-      "comparison": "updated"
+      "comparison": "unchanged"
     },
     {
       "path": "ai-chat-backend/open_loops/progress.py",
@@ -4303,7 +4303,7 @@
       "path": "ai-chat-backend/open_loops/sidecar.py",
       "bytes": 11119,
       "sha256": "f3ae7c99cff23b24c6aecad6b882be4a8dd3734a9bf94eb5ff13a45bc2445bb6",
-      "comparison": "updated"
+      "comparison": "unchanged"
     },
     {
       "path": "ai-chat-backend/persona_evolution.py",
@@ -10781,8 +10781,8 @@
     },
     {
       "path": "docs/VERIFICATION.md",
-      "bytes": 13162,
-      "sha256": "dfbed44259efb006f1b3508565cdd84c9d1d240c6f2f68498afe7a8bc17b546e",
+      "bytes": 14468,
+      "sha256": "8158c2c290dffad9233c6ef74fbb7eb0eef6ac036f4ebbee117b80233e14bf22",
       "comparison": "updated"
     },
     {

@@ -1074,10 +1074,17 @@ class EventRecallIndex:
                     if dkey and dkey not in document_frequency:
                         document_frequency[dkey] = doc_freq(term)
                 known_kw_set = {_normalized(t) for t in matched_keywords if _normalized(t)} | known_pool_keyword_norms
+                rarity_map = {term: rarity(term) for term in evidence_terms if _normalized(term)}
+                q_norm = _normalized(query.text)
+                if 2 <= len(q_norm) <= 3 and q_norm not in rarity_map:
+                    dkey = _df_key(q_norm)
+                    if dkey and dkey not in document_frequency:
+                        document_frequency[dkey] = doc_freq(q_norm)
+                    rarity_map[q_norm] = rarity(q_norm)
                 from .recall_ranking import independent_evidence
                 contextual_reason, strength = independent_evidence(
                     document, query, semantic, context_scores[index], evidence_terms,
-                    {term: rarity(term) for term in evidence_terms if _normalized(term)},
+                    rarity_map,
                     known_keywords=known_kw_set,
                     topic_terms=matched_keywords,
                 )

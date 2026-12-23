@@ -676,6 +676,7 @@ class MultiSourceRecallIndex(EventRecallIndex):
             hit.document.source_layer in {"event", "period", "group", "conversation"}
             for hit in considered_hits
         )
+        secondary_count = 0
         for hit in summary_hits:
             layer = hit.document.source_layer
             source_ids = set(hit.document.source_message_ids)
@@ -698,6 +699,11 @@ class MultiSourceRecallIndex(EventRecallIndex):
                 if level == 'none':
                     pre_eliminated[identity] = reason
                     continue
+                if level == 'secondary':
+                    if secondary_count >= 4:
+                        pre_eliminated[identity] = 'secondary_candidate_limit'
+                        continue
+                    secondary_count += 1
             if layer == "legacy" and has_current_history:
                 pre_eliminated[identity] = "current_source_preferred_over_legacy"
                 continue

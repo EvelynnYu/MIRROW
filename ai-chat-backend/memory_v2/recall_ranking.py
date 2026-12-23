@@ -1,8 +1,34 @@
 """Ranking signals; stored meaningful terms supplement full-summary semantics."""
+from functools import lru_cache
 import re
-from .recall import _normalized, _character_grams, _term_matches, _word_query_terms, _word_coverage
+from .recall import (
+    _STOP_TERMS,
+    _character_grams,
+    _normalized,
+    _term_matches,
+    _word_coverage,
+    _word_query_terms,
+)
 
 _REREAD_QUERY_RE = re.compile(r"日记|书签|收藏|重读|翻看|翻阅|回看|重温")
+_SHORT_GREETING_STOP = frozenset({
+    "早安", "晚安", "午安", "拜拜", "再见", "谢谢", "没事",
+    "好的", "好呀", "行吧", "嗯嗯", "收到", "知道",
+})
+
+
+@lru_cache(maxsize=2048)
+def _is_short_content_phrase(phrase: str) -> bool:
+    """Return True when every segmented token in a short query is a lexical content word."""
+    if not phrase or phrase in _STOP_TERMS or phrase in _SHORT_GREETING_STOP:
+        return False
+    import jieba.posseg as pseg
+
+    pairs = [(word, tag) for word, tag in pseg.cut(phrase) if word.strip()]
+    return bool(pairs) and all(
+        tag.startswith(("n", "v", "a", "i", "l", "z", "j", "b")) or tag == "eng"
+        for _, tag in pairs
+    )
 
 
 def _broad_overlap(query, hit) -> bool:
@@ -66,7 +92,11 @@ def independent_evidence(document, query, semantic, context, matched, rarity, *,
            any(_term_matches(term, topic) for topic in document.topics)
            for term in scoped_topic_terms) and (semantic or 0.) >= .40:
         return 'specific_topic_term', max(.55, semantic)
-    if len(_normalized(query.text)) >= 4 and (semantic or 0.) >= .40:
+    def _is_known_kw(term: str) -> bool:
+        return known_keywords is None or term in known_keywords or _normalized(term) in known_keywords
+
+    q_norm = _normalized(query.text)
+    if len(q_norm) >= 4 and (semantic or 0.) >= .40:
         rare_terms = [
             term for term in matched
             if len(_normalized(term)) >= 2
@@ -79,8 +109,6 @@ def independent_evidence(document, query, semantic, context, matched, rarity, *,
             if any(norm == _normalized(kept) or norm in _normalized(kept) for kept in distinct_rare):
                 continue
             distinct_rare.append(term)
-        def _is_known_kw(term: str) -> bool:
-            return known_keywords is None or term in known_keywords or _normalized(term) in known_keywords
         if (
             any(len(_normalized(term)) >= 3 and rarity.get(term, 0.) >= .62 for term in distinct_rare)
             or len(distinct_rare) >= 2
@@ -93,6 +121,16 @@ def independent_evidence(document, query, semantic, context, matched, rarity, *,
             )
         ):
             return 'rare_stored_keyword', max(.55, semantic)
+    if (
+        2 <= len(q_norm) <= 3
+        and q_norm not in _STOP_TERMS
+        and q_norm not in _SHORT_GREETING_STOP
+        and (semantic or 0.) >= .45
+        and rarity.get(q_norm, 0.) >= .58
+        and _term_matches(q_norm, document.semantic_text)
+        and (_is_known_kw(q_norm) or _is_short_content_phrase(q_norm))
+    ):
+        return 'rare_short_term', max(.55, semantic)
     if (len(document.event_ids) == 1 and query.reply_reference
             and query.date_from and query.date_from == query.date_to
             and (semantic or 0.) >= .43 and (context or 0.) >= .53):
@@ -128,13 +166,11 @@ def check_name_qualification(hits, query, scorer):
             continue
         for i, value in zip(indices, scores, strict=True):
             if value < .50:
-                hits[i] = replace(hits[i], contextual_reason='name_without_topic_support')
-        if len(groups) == 1 and all(hits[i].contextual_reason == 'name_without_topic_support' for i in indices):
-            name = hits[indices[0]].matched_keywords[0]
-            for i, hit in enumerate(hits):
-                if not hit.direct_match and not hit.matched_keywords and not any(
-                        _term_matches(name, field) for field in hit.document.search_fields):
-                    hits[i] = replace(hit, contextual_reason='name_without_topic_support')
+                hits[i] = replace(
+                    hits[i],
+                    contextual_reason='',
+                    score=max(0.0, hits[i].score - 0.05),
+                )
     return hits
 
 

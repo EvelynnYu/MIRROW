@@ -174,12 +174,20 @@ def _hit_text(hit: RecallHit) -> str:
 
 def select_summary_hits(hits, *, max_hits, max_cognition_hits=3, require_query_support=True):
     """Keep relevant groups in rank order; zero is valid, no percentile/cliff."""
-    from .recall_admission import has_recall_support
-    selected, cognition = [], 0
+    from .recall_admission import recall_support_level
+    selected, cognition, secondary = [], 0, 0
     for rank, hit in enumerate(hits, 1):
         layer = hit.document.source_layer
-        if layer == 'conversation' or (require_query_support and not has_recall_support(hit)):
+        if layer == 'conversation':
             continue
+        if require_query_support:
+            level = recall_support_level(hit)
+            if level == 'none':
+                continue
+            if level == 'secondary':
+                if secondary >= 4:
+                    continue
+                secondary += 1
         if layer == 'cognition' and cognition >= max_cognition_hits:
             continue
         selected.append((rank, hit))
@@ -294,7 +302,7 @@ def _render_process_body(hit, points, limit, perspective):
     if hit.document.display_text:
         text = sanitize_archive_text(hit.document.display_text, limit=max(1, len(hit.document.display_text)))
         lines.append(('你当时写下的回忆：『' if perspective == 'k_second_person'
-                      else 'AI当时写下的回忆：『') + text + '』')
+                      else 'K当时写下的回忆：『') + text + '』')
     for point in points:
         node = point.node
         if (node.summary_contract == VERSION or occurrence_key(node)[0] != 0

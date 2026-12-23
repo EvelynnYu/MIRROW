@@ -15,6 +15,11 @@ from .state_changes import search_text as progress_text
 
 MODEL = 'Qwen/Qwen3-Reranker-4B'
 DEFAULT_MIN_RERANK_SCORE = 0.25
+SOFT_EVIDENCE_MIN_SCORE = 0.18
+STRONG_RERANK_SCORE = 0.55
+MAX_MODERATE_RERANK_EVENTS = 6
+MAX_STRONG_RERANK_EVENTS = 12
+MAX_SOFT_RESCUE_EVENTS = 2
 MAX_SUB_BOXES_PER_THREAD = 3
 MAX_SUB_BOXES_TOTAL = 6
 _PROTECTED_CONTEXT_REASONS = frozenset({
@@ -196,11 +201,17 @@ def refine_events(execution, projection, rank=None, *, relaxed_fallback: bool = 
         return projection, {}
     by_id = {(h.document.source_layer, h.document.document_id): h for h in result.hits}
     visible = [by_id[key] for key in projection.rendered_documents if key in by_id]
+    from .recall_admission import recall_support_level
     rare_keyword_present = any(
         getattr(h, 'contextual_reason', '') == 'rare_stored_keyword'
         for h in visible if h.document.source_layer == 'event'
     )
-    if event_count < 2 and not short_query and not node_routed and not rare_keyword_present and not relaxed_fallback:
+    secondary_present = any(
+        recall_support_level(h) == 'secondary'
+        for h in visible if h.document.source_layer == 'event'
+    )
+    if (event_count < 2 and not short_query and not node_routed
+            and not rare_keyword_present and not secondary_present and not relaxed_fallback):
         return projection, {}
     if len(visible) + len(node_routed) != projection.rendered_hit_count:
         return projection, {}
@@ -289,8 +300,7 @@ def refine_events(execution, projection, rank=None, *, relaxed_fallback: bool = 
             keep.update(i for i, hit in enumerate(hits) if hit.direct_match or hit.contextual_reason)
         else:
             min_score = _min_rerank_score()
-            top_score = float(scores.get(order[0], 0.0)) if order else 0.0
-            effective_min = max(min_score, 0.35) if top_score >= 0.80 else min_score
+            effective_min = min_score
             is_dated = bool(getattr(query, 'date_from', '') or getattr(query, 'date_to', ''))
             query_norm_len = len(_normalized(query_text))
             direct_match_indices = (
@@ -339,14 +349,60 @@ def refine_events(execution, projection, rank=None, *, relaxed_fallback: bool = 
                     return 0.0
                 return 0.03 / (1.0 + days / 7.0)
 
-            passing = sorted(
+            ranked_passing = sorted(
                 passing_modes.keys(),
                 key=lambda i: (-(passing_modes[i][1] + _rerank_recency_bonus(hits[i])), event_pos[i]),
-            )[:4]
+            )
+            passing = []
+            for i in ranked_passing:
+                raw_score = passing_modes[i][1]
+                if raw_score >= STRONG_RERANK_SCORE:
+                    if len(passing) < MAX_STRONG_RERANK_EVENTS:
+                        passing.append(i)
+                elif len(passing) < MAX_MODERATE_RERANK_EVENTS:
+                    passing.append(i)
             passing_set = set(passing)
+            base_keep = passing_set | {i for i in event_order if i in protected and i not in passing_set}
+            soft_rescued_indices = []
+            if not short_query and not relaxed_fallback:
+                def _has_strong_local_evidence(hit) -> bool:
+                    return (
+                        getattr(hit, 'contextual_reason', '') in {'rare_stored_keyword', 'specific_topic_term'}
+                        or (
+                            hit.direct_match
+                            and query_norm_len >= 6
+                            and getattr(hit, 'contextual_reason', '') != 'verbatim_source_match'
+                            and (is_dated or len(direct_match_indices) <= 2)
+                        )
+                        or (hit.semantic_score is not None and hit.semantic_score >= 0.60)
+                    )
+
+                for i in event_order:
+                    if i in base_keep:
+                        continue
+                    if (
+                        len(soft_rescued_indices) >= MAX_SOFT_RESCUE_EVENTS
+                        or len(base_keep) + len(soft_rescued_indices) >= MAX_STRONG_RERANK_EVENTS
+                    ):
+                        break
+                    if not _has_strong_local_evidence(hits[i]):
+                        continue
+                    whole_score = float(scores.get(i, 0.0))
+                    best_sub = max(
+                        sub_scores_by_event.get(i, ()),
+                        key=lambda item: item[2],
+                        default=None,
+                    )
+                    best_score = max(whole_score, best_sub[2] if best_sub is not None else 0.0)
+                    if SOFT_EVIDENCE_MIN_SCORE <= best_score < effective_min:
+                        soft_rescued_indices.append(i)
+                        if best_sub is not None and best_sub[2] > whole_score:
+                            passing_modes[i] = ('sub_box', best_sub[2], [best_sub])
+            soft_rescued_set = set(soft_rescued_indices)
             kept_indices = [
                 *passing,
-                *(i for i in event_order if i in protected and i not in passing_set),
+                *soft_rescued_indices,
+                *(i for i in event_order if i in protected and i not in passing_set and i not in soft_rescued_set),
             ]
             keep = set(kept_indices)
             kept_event_hits = []
@@ -376,6 +432,8 @@ def refine_events(execution, projection, rank=None, *, relaxed_fallback: bool = 
             )
             if sub_box_rescued:
                 info['sub_box_rescued'] = sub_box_rescued
+            if soft_rescued_indices:
+                info['soft_rescued'] = len(soft_rescued_indices)
             if node_materials:
                 info.update(
                     kept_nodes=len(kept_node_materials),

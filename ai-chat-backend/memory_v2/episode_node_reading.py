@@ -782,11 +782,15 @@ def choose_direct_nodes(
             eff_sim = raw_sim
             if is_box_hit and raw_sim >= DIRECT_BOX_MIN_SIM:
                 eff_sim = min(1.0, raw_sim + DIRECT_BOX_BOOST)
+            matter = str(node.get("matter") or "")
             if ambiguous_support is not None and not is_box_hit:
-                if eff_sim < ambiguous_support + AMBIGUOUS_MARGIN:
+                if (
+                    eff_sim < ambiguous_support + AMBIGUOUS_MARGIN
+                    and eff_sim < max(clause_threshold, 0.58)
+                    and not _matter_mentioned(matter, clause)
+                ):
                     continue
             root = model.root_by_node[nid]
-            matter = str(node.get("matter") or "")
             prev = chain_best.get(root)
             if prev is None or eff_sim > prev[0] or (eff_sim == prev[0] and raw_sim > prev[1]):
                 chain_best[root] = (eff_sim, raw_sim, nid, is_box_hit, matter)
@@ -801,19 +805,6 @@ def choose_direct_nodes(
         passing.sort(key=lambda item: (-item[1], -item[2], item[0]))
         top_root, top_eff, _top_raw, top_nid, top_box_hit, top_matter = passing[0]
         top_box = str(valid_nodes[top_nid].get("event_id") or "")
-        if len(passing) >= 2:
-            sec_root, sec_eff, _, sec_nid, sec_box_hit, sec_matter = passing[1]
-            sec_box = str(valid_nodes[sec_nid].get("event_id") or "")
-            same_box = bool(top_box and top_box == sec_box)
-            # Hold conservatively only when two different-box chains nearly tie near threshold.
-            if (
-                not same_box
-                and top_eff < clause_threshold + AMBIGUOUS_MARGIN
-                and (top_eff - sec_eff) < AMBIGUOUS_MARGIN
-                and not (top_box_hit and not sec_box_hit)
-                and not (_matter_mentioned(top_matter, clause) and not _matter_mentioned(sec_matter, clause))
-            ):
-                continue
 
         _record_selected(selected_by_root, top_root, top_nid, top_eff)
         if is_start_clause:
@@ -834,8 +825,7 @@ def choose_direct_nodes(
             sec_root, sec_eff, _, sec_nid, _sec_box_hit, _sec_matter = passing[1]
             sec_box = str(valid_nodes[sec_nid].get("event_id") or "")
             if (top_box and top_box == sec_box and sec_eff >= clause_threshold) or (
-                _chain_tail_phase(model, top_root, valid_nodes) in OUTCOME_PHASES
-                and sec_eff >= max(clause_threshold, top_eff - 0.08)
+                sec_eff >= max(clause_threshold, top_eff - 0.08)
             ):
                 _record_selected(selected_by_root, sec_root, sec_nid, sec_eff)
 

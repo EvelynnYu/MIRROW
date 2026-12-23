@@ -18,6 +18,11 @@ def _topic_has_current_anchor(hit):
     return any(re.search(r'[^a-z0-9_.-]', term, re.I) for term in terms) or len(terms) >= 2
 
 
+def _has_meaningful_matched_term(hit) -> bool:
+    terms = tuple(getattr(hit, 'matched_terms', ()) or ())
+    return any(re.search(r'[^a-z0-9_.-]', term, re.I) for term in terms) or len(terms) >= 2
+
+
 def recall_support_reason(hit):
     if getattr(hit, 'contextual_reason', '') == 'name_without_topic_support':
         return 'none', 'name_without_topic_support'
@@ -38,6 +43,11 @@ def recall_support_reason(hit):
     if (semantic is not None and semantic >= .50 and thematic is not None and thematic >= .42
             and _topic_has_current_anchor(hit)):
         return 'strong', 'summary_and_topic_semantic'
+    if semantic is not None and getattr(getattr(hit, 'document', None), 'source_layer', '') == 'event':
+        if (semantic >= .535 and hit.lexical_score >= .05) or (
+            semantic >= .52 and hit.lexical_score >= .08 and _has_meaningful_matched_term(hit)
+        ):
+            return 'secondary', 'semantic_secondary'
     # Optional embeddings can be unavailable; keep genuine lexical recovery.
     if lexical_allowed and semantic is None and hit.lexical_score >= .45:
         return 'strong', 'lexical_without_embeddings'
@@ -50,3 +60,5 @@ def recall_support_level(hit):
 
 def has_recall_support(hit):
     return recall_support_level(hit) != 'none'
+
+
