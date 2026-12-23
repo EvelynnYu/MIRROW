@@ -3,7 +3,7 @@
 from __future__ import annotations
 
 
-SCHEMA_VERSION = 18
+SCHEMA_VERSION = 21
 COMPACT_COUNT_CHECK = """CHECK (compact_item_count >= 0 AND (
     compact_item_count > 0 OR settlement_version = 'completed-active-day-boxes-v11'
     OR settlement_version GLOB 'completed-active-day-boxes-v11+day-repair-v2-*'))"""
@@ -1024,5 +1024,97 @@ END;
 CREATE TRIGGER IF NOT EXISTS episode_node_review_batches_no_delete
 BEFORE DELETE ON episode_node_review_batches BEGIN
     SELECT RAISE(ABORT, 'episode node review batches are immutable');
+END;
+
+CREATE TABLE IF NOT EXISTS episode_node_packet_outputs (
+    id TEXT PRIMARY KEY,
+    source_namespace TEXT NOT NULL,
+    active_date TEXT NOT NULL,
+    prompt_version TEXT NOT NULL,
+    packet_digest TEXT NOT NULL,
+    attempt_no INTEGER NOT NULL DEFAULT 1 CHECK (attempt_no >= 1),
+    pair_count INTEGER NOT NULL CHECK (pair_count >= 0),
+    raw_content TEXT NOT NULL,
+    usage_json TEXT NOT NULL DEFAULT '{}',
+    status TEXT NOT NULL CHECK (status IN ('raw_saved', 'parsed', 'parse_failed')),
+    created_at TEXT NOT NULL,
+    UNIQUE (source_namespace, active_date, prompt_version, packet_digest, attempt_no, status)
+);
+
+CREATE TABLE IF NOT EXISTS episode_node_judgments (
+    id TEXT PRIMARY KEY,
+    source_namespace TEXT NOT NULL,
+    active_date TEXT NOT NULL,
+    prompt_version TEXT NOT NULL,
+    target_node_id TEXT NOT NULL REFERENCES episode_nodes(id),
+    candidate_root_id TEXT NOT NULL REFERENCES episode_nodes(id),
+    matched_node_id TEXT NOT NULL REFERENCES episode_nodes(id),
+    expected_tail_id TEXT NOT NULL REFERENCES episode_nodes(id),
+    source_version_digest TEXT NOT NULL,
+    outcome TEXT NOT NULL CHECK (outcome IN ('continue', 'separate', 'unknown', 'conflict')),
+    confidence REAL NOT NULL CHECK (confidence >= 0 AND confidence <= 1),
+    reason_codes_json TEXT NOT NULL DEFAULT '[]',
+    basis TEXT NOT NULL DEFAULT '',
+    packet_digest TEXT NOT NULL DEFAULT '',
+    link_id TEXT,
+    created_at TEXT NOT NULL,
+    UNIQUE (
+        source_namespace,
+        active_date,
+        prompt_version,
+        target_node_id,
+        candidate_root_id,
+        expected_tail_id,
+        source_version_digest
+    )
+);
+
+CREATE INDEX IF NOT EXISTS idx_episode_node_packet_outputs_lookup
+    ON episode_node_packet_outputs(source_namespace, active_date, prompt_version, packet_digest, attempt_no, created_at);
+CREATE INDEX IF NOT EXISTS idx_episode_node_judgments_lookup
+    ON episode_node_judgments(source_namespace, active_date, prompt_version, target_node_id);
+
+CREATE TRIGGER IF NOT EXISTS episode_node_packet_outputs_no_update
+BEFORE UPDATE ON episode_node_packet_outputs BEGIN
+    SELECT RAISE(ABORT, 'episode node packet outputs are immutable');
+END;
+CREATE TRIGGER IF NOT EXISTS episode_node_packet_outputs_no_delete
+BEFORE DELETE ON episode_node_packet_outputs BEGIN
+    SELECT RAISE(ABORT, 'episode node packet outputs are immutable');
+END;
+CREATE TRIGGER IF NOT EXISTS episode_node_judgments_no_update
+BEFORE UPDATE ON episode_node_judgments BEGIN
+    SELECT RAISE(ABORT, 'episode node judgments are immutable');
+END;
+CREATE TRIGGER IF NOT EXISTS episode_node_judgments_no_delete
+BEFORE DELETE ON episode_node_judgments BEGIN
+    SELECT RAISE(ABORT, 'episode node judgments are immutable');
+END;
+
+CREATE TABLE IF NOT EXISTS episode_node_packet_attempts (
+    id TEXT PRIMARY KEY,
+    source_namespace TEXT NOT NULL,
+    active_date TEXT NOT NULL,
+    prompt_version TEXT NOT NULL,
+    packet_digest TEXT NOT NULL,
+    attempt_no INTEGER NOT NULL CHECK (attempt_no >= 1),
+    phase TEXT NOT NULL CHECK (phase IN ('dispatched', 'returned', 'provider_error', 'dispatch_unknown')),
+    request_dispatched INTEGER NOT NULL DEFAULT 1 CHECK (request_dispatched IN (0, 1)),
+    error_code TEXT NOT NULL DEFAULT '',
+    usage_json TEXT NOT NULL DEFAULT '{}',
+    created_at TEXT NOT NULL,
+    UNIQUE (source_namespace, active_date, prompt_version, packet_digest, attempt_no, phase)
+);
+
+CREATE INDEX IF NOT EXISTS idx_episode_node_packet_attempts_lookup
+    ON episode_node_packet_attempts(source_namespace, active_date, prompt_version, packet_digest, attempt_no);
+
+CREATE TRIGGER IF NOT EXISTS episode_node_packet_attempts_no_update
+BEFORE UPDATE ON episode_node_packet_attempts BEGIN
+    SELECT RAISE(ABORT, 'episode node packet attempts are immutable');
+END;
+CREATE TRIGGER IF NOT EXISTS episode_node_packet_attempts_no_delete
+BEFORE DELETE ON episode_node_packet_attempts BEGIN
+    SELECT RAISE(ABORT, 'episode node packet attempts are immutable');
 END;
 """

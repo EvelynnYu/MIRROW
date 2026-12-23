@@ -87,7 +87,7 @@ def _similarity(passages, query):
 
 
 def _prepare_vectors_for_scoring(vectors: Sequence[Any]):
-    """Pack single-passage vectors into one contiguous matrix for fast BLAS matmul."""
+    """Pack single- and multi-passage vectors into contiguous matrices for fast BLAS matmul."""
     import numpy as np
 
     if not vectors:
@@ -98,21 +98,38 @@ def _prepare_vectors_for_scoring(vectors: Sequence[Any]):
 
     single_indices: list[int] = []
     single_rows: list[Any] = []
-    multi_items: list[tuple[int, Any]] = []
+    multi_indices: list[int] = []
+    multi_rows: list[Any] = []
+    multi_starts: list[int] = []
+    multi_offset = 0
     for index, vec in enumerate(vectors):
         if vec.shape == (1, first_dim):
             single_indices.append(index)
             single_rows.append(vec)
         else:
-            multi_items.append((index, vec))
+            multi_indices.append(index)
+            multi_starts.append(multi_offset)
+            multi_rows.append(vec)
+            multi_offset += int(vec.shape[0])
     single_matrix = np.concatenate(single_rows, axis=0) if single_rows else None
-    return (False, single_matrix, single_indices, tuple(multi_items), len(vectors), first_dim)
+    multi_packed = (
+        (
+            np.concatenate(multi_rows, axis=0),
+            np.asarray(multi_starts, dtype=np.intp),
+            multi_indices,
+        )
+        if multi_rows
+        else ()
+    )
+    return (False, single_matrix, single_indices, multi_packed, len(vectors), first_dim)
 
 
 def _score_prepared(prepared: Any, query_vector: Any) -> list[float]:
+    import numpy as np
+
     if prepared is None:
         return []
-    uniform_single, single_matrix, single_indices, multi_items, total_len, _dim = prepared
+    uniform_single, single_matrix, single_indices, multi_packed, total_len, _dim = prepared
     if uniform_single:
         scores = single_matrix @ query_vector.T
         if query_vector.shape[0] == 1:
@@ -125,8 +142,13 @@ def _score_prepared(prepared: Any, query_vector: Any) -> list[float]:
         batch_vals = scores[:, 0].tolist() if query_vector.shape[0] == 1 else scores.max(axis=1).tolist()
         for idx, val in zip(single_indices, batch_vals):
             output[idx] = val
-    for idx, vec in multi_items:
-        output[idx] = _similarity(vec, query_vector)
+    if multi_packed:
+        multi_matrix, multi_starts, multi_indices = multi_packed
+        scores = multi_matrix @ query_vector.T
+        row_max = scores[:, 0] if query_vector.shape[0] == 1 else scores.max(axis=1)
+        doc_max = np.maximum.reduceat(row_max, multi_starts).tolist()
+        for idx, val in zip(multi_indices, doc_max):
+            output[idx] = val
     return output
 
 
@@ -265,6 +287,11 @@ class SQLiteSemanticCandidateIndex:
                 "semantic cache schema does not match the reader"
             )
 
+    def _effective_text_digest(self, text: str) -> str:
+        salt_fn = getattr(self.embedder, "passage_digest_salt", None)
+        salt = salt_fn(text) if callable(salt_fn) else ""
+        return _text_digest(f"{salt}{text}") if salt else _text_digest(text)
+
     def _documents_revision(self, documents: Sequence[RecallDocument]) -> str:
         digest = hashlib.sha256()
         digest.update(self.model_id.encode("utf-8"))
@@ -272,7 +299,7 @@ class SQLiteSemanticCandidateIndex:
         for document in sorted(documents, key=_document_key):
             digest.update(_document_key(document).encode("utf-8"))
             digest.update(b"\0")
-            digest.update(_text_digest(document.semantic_text).encode("ascii"))
+            digest.update(self._effective_text_digest(document.semantic_text).encode("ascii"))
             digest.update(b"\0")
         return digest.hexdigest()
 
@@ -372,7 +399,7 @@ class SQLiteSemanticCandidateIndex:
             vectors: dict[str, Any] = {}
             for document in indexed_documents:
                 key = _document_key(document)
-                digest = _text_digest(document.semantic_text)
+                digest = self._effective_text_digest(document.semantic_text)
                 cached = reusable.get((key, digest))
                 if cached is None:
                     pending.append((key, digest, document.semantic_text))
@@ -393,7 +420,7 @@ class SQLiteSemanticCandidateIndex:
             by_digest: dict[str, Any] = {}
             for document in indexed_documents:
                 key = _document_key(document)
-                digest = _text_digest(document.semantic_text)
+                digest = self._effective_text_digest(document.semantic_text)
                 vector = vectors[key]
                 by_digest.setdefault(digest, vector)
                 rows.append(
@@ -509,7 +536,7 @@ class SQLiteSemanticCandidateIndex:
         missing: list[tuple[str, str]] = []
         seen_missing: set[str] = set()
         for text in texts:
-            digest = _text_digest(text)
+            digest = self._effective_text_digest(text)
             if digest not in self._vectors_by_digest and digest not in seen_missing:
                 seen_missing.add(digest)
                 missing.append((digest, text))
@@ -542,7 +569,7 @@ class SQLiteSemanticCandidateIndex:
                         ") VALUES (?, ?, ?, ?, ?)",
                         persisted_rows,
                     )
-        vectors = [self._vectors_by_digest[_text_digest(text)] for text in texts]
+        vectors = [self._vectors_by_digest[self._effective_text_digest(text)] for text in texts]
         return vectors, len(missing)
 
     def prewarm_texts(self, texts: Sequence[str], *, persist: bool = True) -> int:
@@ -556,9 +583,13 @@ class SQLiteSemanticCandidateIndex:
             )
             return embedded_count
 
-    def score(self, query: str, texts: Sequence[str]) -> Sequence[float]:
-        """Score shortlisted text using the same normalized vector cache."""
-
+    def _score_ready(
+        self,
+        query: str,
+        texts: Sequence[str],
+        *,
+        persist: bool,
+    ) -> list[float]:
         with self._lock:
             if not self._ready:
                 raise SemanticIndexNotReadyError(
@@ -567,8 +598,16 @@ class SQLiteSemanticCandidateIndex:
             if not texts:
                 return []
             query_vector = self._query_vector(query)
-            vectors, _ = self._ensure_vectors_by_digest(texts, persist=False)
+            vectors, _ = self._ensure_vectors_by_digest(texts, persist=persist)
             return _score_prepared(_prepare_vectors_for_scoring(vectors), query_vector)
+
+    def score(self, query: str, texts: Sequence[str]) -> Sequence[float]:
+        """Score shortlisted text using the same normalized vector cache."""
+        return self._score_ready(query, texts, persist=False)
+
+    def score_documents(self, query: str, texts: Sequence[str]) -> list[float]:
+        """Score persistent recall document texts, persisting missing vectors when rebuild is allowed."""
+        return self._score_ready(query, texts, persist=True)
 
     def score_cached(
         self,

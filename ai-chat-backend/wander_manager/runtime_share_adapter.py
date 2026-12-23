@@ -208,6 +208,8 @@ class RuntimeShareAdapter:
         if self.schedule_checkup_enabled:
             from proactive_checkup import output_instruction as checkup_instruction
             instruction += checkup_instruction()
+        from open_loops.sidecar import OPEN_LOOP_SIDECAR_INSTRUCTION, parse_open_loop_sidecar, apply_open_loop_updates
+        instruction += OPEN_LOOP_SIDECAR_INSTRUCTION
         try:
             if self.expression_enabled:
                 from proactive_expression import registered_tools, output_instruction as expression_instruction
@@ -221,6 +223,8 @@ class RuntimeShareAdapter:
             else:
                 content = str(response or "").strip()
                 reasoning = ""
+            ol_parsed = parse_open_loop_sidecar(content)
+            content = ol_parsed.clean_content
             expression_requests = []
             if self.expression_enabled:
                 from proactive_expression import split_output as split_expression
@@ -277,6 +281,11 @@ class RuntimeShareAdapter:
             delivery["delivery_id"], status="sending", message_id=message_id,
             message_content=content, tool_calls=tool_calls,
         )
+        if ol_parsed.updates:
+            try:
+                apply_open_loop_updates(ol_parsed.updates, source="wander_message")
+            except Exception:
+                pass
         band_touch_call, action_audit = await self._execute_band_touch(
             band_touch_request, action_parse_error,
         )

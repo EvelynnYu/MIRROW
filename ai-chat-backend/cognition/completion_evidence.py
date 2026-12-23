@@ -96,7 +96,40 @@ def _resumed_other_receipts(root_dir, date, session, evidence, after):
     return children, parent
 
 
+def _find_brief_completion(root, root_dir):
+    after = _failure_time(root)
+    if after is None:
+        return None
+    brief_path = Path(root_dir) / 'data/cognition_brief/current.json'
+    if not brief_path.is_file():
+        return None
+    current = json.loads(brief_path.read_text('utf-8'))
+    if not isinstance(current, dict):
+        return None
+    generated_at = current.get('generated_at')
+    if not isinstance(generated_at, str) or not generated_at.strip():
+        return None
+    if datetime.fromisoformat(generated_at).astimezone().timestamp() < after:
+        return None
+    source_revision = current.get('source_revision')
+    if not isinstance(source_revision, str) or not source_revision.strip():
+        return None
+    if int(current.get('pending_theme_count') or 0) != 0:
+        return None
+    if not isinstance(current.get('capsules'), list):
+        return None
+    return {
+        'source': 'cognition_brief_current',
+        'version': str(current.get('version') or ''),
+        'source_revision': str(source_revision),
+        'generated_at': str(generated_at),
+        'source_date': str(current.get('source_date') or ''),
+    }
+
+
 def find_completion(root, lane, root_dir):
+    if lane == 'brief':
+        return _find_brief_completion(root, root_dir)
     if lane not in {'other', 'world'}:
         return None
     after = _failure_time(root)

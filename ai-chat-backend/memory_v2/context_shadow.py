@@ -10,25 +10,28 @@ from __future__ import annotations
 import os
 import re
 import threading
-from dataclasses import dataclass, replace
+from dataclasses import dataclass, field, replace
 from contextlib import contextmanager
 from datetime import date
 from pathlib import Path
 from time import perf_counter
 from typing import Any, Callable, Mapping, Sequence
+from zoneinfo import ZoneInfo
 
+from time_utils import TIMEZONE
 from .active_query_plan import ActiveQueryPlan
 from .cognition_recall import CognitionRecallIndex
 from .conversation_source import ConversationSource
 from .legacy_recall import LegacyArchiveRecallIndex
-from .material_routing import ROUTING_VERSION
+from .material_routing import CLOCK, ROUTING_VERSION, dated_comparison, matches_active_period
 from .multi_source_recall import ConversationWindowRecallIndex, MultiSourceRecallIndex
 from .period_recall import PeriodRecallIndex
-from .recall import EventRecallIndex, RecallQuery
+from .recall import EventRecallIndex, RecallQuery, _normalized
 from .recall_candidates import SQLiteFTSCandidateSelector
 from .recall_context import (
     RecallContextPolicy,
     RecallContextProjection,
+    _human_date,
     build_recall_context,
     select_summary_hits,
 )
@@ -41,9 +44,22 @@ from .semantic_candidates import (
     HybridRecallCandidateSelector,
     SQLiteSemanticCandidateIndex,
 )
+from .source_time import instant
 
 
 _TRUE_VALUES = {"1", "true", "yes", "on"}
+_NON_CONTENT_PLACEHOLDER_QUERIES = frozenset({
+    "🔈 语音消息",
+    "语音消息",
+    "[语音消息]",
+    "[图片消息]",
+    "[包含图片的消息]",
+})
+
+
+def _is_empty_or_placeholder_query(query_text: str) -> bool:
+    cleaned = str(query_text or "").strip()
+    return not cleaned or cleaned in _NON_CONTENT_PLACEHOLDER_QUERIES
 
 
 @dataclass(frozen=True)
@@ -175,6 +191,17 @@ class MemoryV2ContextShadow:
                 semantic_status = self.selector.semantic_status
                 if semantic_status == "ok" and self.semantic_index is not None:
                     self.semantic_index.score("记忆检索预热", ())
+                    if self.semantic_index.allow_rebuild:
+                        extra_texts = [
+                            doc.semantic_text
+                            for doc in documents
+                            if doc.source_layer in {"legacy", "group"} and doc.semantic_text
+                        ]
+                        if extra_texts:
+                            try:
+                                self.semantic_index.prewarm_texts(extra_texts, persist=True)
+                            except Exception:
+                                pass
                     from .episode_node_reading import (
                         episode_node_recall_enabled,
                         load_episode_node_read_model,
@@ -224,6 +251,8 @@ class MemoryV2ContextShadow:
         current_message_id: str = "",
         excluded_message_ids: Sequence[str] = (),
         context_policy: RecallContextPolicy | None = None,
+        relax_required_hours: bool = False,
+        update_session_cache: bool = True,
     ) -> tuple[
         ContextShadowObservation,
         ShadowRecallExecution | None,
@@ -239,6 +268,8 @@ class MemoryV2ContextShadow:
                 current_message_id=current_message_id,
                 excluded_message_ids=excluded_message_ids,
                 context_policy=context_policy,
+                relax_required_hours=relax_required_hours,
+                update_session_cache=update_session_cache,
             )
             return (
                 ContextShadowObservation(
@@ -280,6 +311,8 @@ class MemoryV2ContextShadow:
         force_source_detail: bool | None = None,
         context_policy: RecallContextPolicy | None = None,
         automatic: bool = True,
+        relax_required_hours: bool = False,
+        update_session_cache: bool = True,
     ) -> tuple[ShadowRecallExecution, RecallContextProjection]:
         """Search the shared summary index for automatic or active recall."""
 
@@ -303,9 +336,18 @@ class MemoryV2ContextShadow:
             if current_message_id
             else ()
         )
-        query_envelope = build_recall_query_envelope(query_text, recent_messages)
+        query_envelope = build_recall_query_envelope(
+            query_text,
+            recent_messages,
+            reference_date=reference_date,
+        )
+        query_for_recall = (
+            query_envelope.effective_query
+            if automatic and query_envelope.is_turn_correction and query_envelope.effective_query
+            else query_text
+        )
         query = RecallQuery(
-            text=query_text,
+            text=query_for_recall,
             context_text=query_envelope.context_text,
             support_text=query_envelope.support_text if automatic else None,
             automatic=automatic,
@@ -318,7 +360,8 @@ class MemoryV2ContextShadow:
         if automatic:
             from .material_recall import automatic_projection
             execution, projection = automatic_projection(self, query, query_envelope, reference_date,
-                anchor, int(limit), context_policy, force_source_detail, recent_messages)
+                anchor, int(limit), context_policy, force_source_detail, recent_messages,
+                relax_required_hours=relax_required_hours)
         else:
             execution = run_shadow_recall(self.index, self.source, query, reference_date=reference_date,
                 limit=int(limit), force_source_detail=force_source_detail, query_envelope=query_envelope)
@@ -363,7 +406,7 @@ class MemoryV2ContextShadow:
                         projection = _merge(projection, node_materials)
                 except (OSError, sqlite3.Error, ValueError, RuntimeError) as exc:
                     logging.getLogger(__name__).info("Episode node deep recall unavailable (%s)", type(exc).__name__)
-        if current_message_id:
+        if current_message_id and update_session_cache:
             get_recall_session_cache().store(
                 (current_message_id,),
                 query_text=query_text,
@@ -701,6 +744,7 @@ class _ContextShadowState:
     warmup: ContextShadowObservation | None = None
     error_type: str = ""
     refresh_excluded_message_ids: tuple[str, ...] = ()
+    done_event: threading.Event = field(default_factory=threading.Event)
 
 
 _service_lock = threading.Lock()
@@ -836,53 +880,56 @@ def _run_warmup(
     warmup: ContextShadowObservation | None = None
     error_type = ""
     try:
-        service, warmup = _build_and_prewarm_service(configuration)
-        if warmup.status != "ready":
-            error_type = warmup.error_type or "WarmupError"
-    except Exception as exc:
-        error_type = type(exc).__name__
+        try:
+            service, warmup = _build_and_prewarm_service(configuration)
+            if warmup.status != "ready":
+                error_type = warmup.error_type or "WarmupError"
+        except Exception as exc:
+            error_type = type(exc).__name__
 
-    obsolete = False
-    previous: MemoryV2ContextShadow | None = None
-    reused_previous = False
-    with _service_lock:
-        current = _service_states.get(configuration)
-        if current is not state:
-            obsolete = True
-        else:
-            previous = state.previous_service
-            state.previous_service = None
-            state.warmup = warmup
-            state.error_type = error_type
-            if service is not None and not error_type:
-                state.service = service
-                state.status = "ready"
-                # Results cached against the previous index are no longer current,
-                # including empty results produced during source quarantine.
-                get_recall_session_cache().clear()
-                _source_quarantine_message_ids.difference_update(
-                    state.refresh_excluded_message_ids
-                )
-                state.refresh_excluded_message_ids = ()
-            elif previous is not None:
-                # The prior materialized service remains safe because every
-                # mutated source is filtered at read time while the durable
-                # event status already excludes it.  A failed cache rebuild
-                # must not expose legacy memory as a continuity fallback.
-                state.service = previous
-                state.status = "ready"
-                reused_previous = True
+        obsolete = False
+        previous: MemoryV2ContextShadow | None = None
+        reused_previous = False
+        with _service_lock:
+            current = _service_states.get(configuration)
+            if current is not state:
+                obsolete = True
             else:
-                state.service = None
-                state.status = "error"
-    if obsolete:
-        if service is not None:
+                previous = state.previous_service
+                state.previous_service = None
+                state.warmup = warmup
+                state.error_type = error_type
+                if service is not None and not error_type:
+                    state.service = service
+                    state.status = "ready"
+                    # Results cached against the previous index are no longer current,
+                    # including empty results produced during source quarantine.
+                    get_recall_session_cache().clear()
+                    _source_quarantine_message_ids.difference_update(
+                        state.refresh_excluded_message_ids
+                    )
+                    state.refresh_excluded_message_ids = ()
+                elif previous is not None:
+                    # The prior materialized service remains safe because every
+                    # mutated source is filtered at read time while the durable
+                    # event status already excludes it.  A failed cache rebuild
+                    # must not expose legacy memory as a continuity fallback.
+                    state.service = previous
+                    state.status = "ready"
+                    reused_previous = True
+                else:
+                    state.service = None
+                    state.status = "error"
+        if obsolete:
+            if service is not None:
+                service.close()
+            return
+        if previous is not None and not reused_previous and previous is not service:
+            previous.close()
+        if error_type and service is not None:
             service.close()
-        return
-    if previous is not None and not reused_previous and previous is not service:
-        previous.close()
-    if error_type and service is not None:
-        service.close()
+    finally:
+        state.done_event.set()
 
 
 def _ensure_warmup(
@@ -965,6 +1012,19 @@ def recall_service_snapshot(*, require_ready=False):
         if service is None:
             raise RuntimeError(f"Memory V2 is {state.status}")
         yield service, tuple(_source_quarantine_message_ids)
+
+
+def wait_for_recall_warmup(timeout: float = 0.5) -> bool:
+    """Wait briefly for an in-flight recall index warmup to finish."""
+    configured = _configured_paths()
+    if configured is None or not _enabled():
+        return False
+    with _service_lock:
+        state = _service_states.get(configured)
+        event = state.done_event if state is not None and state.status == "warming" else None
+    if event is None:
+        return False
+    return event.wait(timeout=max(0.0, timeout))
 
 
 def warm_context_shadow_from_environment(
@@ -1092,7 +1152,7 @@ def observe_context_shadow_from_environment(
             session_id=session_id,
             observation=ContextShadowObservation(status="disabled"),
         )
-    if not str(query_text or "").strip():
+    if _is_empty_or_placeholder_query(query_text):
         return _record_trace(
             query_text, reference_date=reference_date,
             current_message_id=current_message_id, session_id=session_id,
@@ -1173,6 +1233,171 @@ def observe_context_shadow_from_environment(
         )
 
 
+_EVENT_RERANK_CONDITIONAL_LANES = True
+
+
+def _should_run_event_rerank(
+    query_text: str,
+    execution: ShadowRecallExecution | None,
+    projection: RecallContextProjection | None,
+) -> bool:
+    return bool(
+        execution
+        and projection
+        and (
+            projection.rendered_hit_count >= 2
+            or ("episode_node" in projection.rendered_layers)
+            or (
+                projection.rendered_hit_count == 1
+                and "event" in projection.rendered_layers
+                and (
+                    len(_normalized(query_text)) < 4
+                    or any(
+                        getattr(h, "contextual_reason", "") == "rare_stored_keyword"
+                        for h in execution.result.hits
+                        if ("event", h.document.document_id) in projection.rendered_documents
+                    )
+                )
+            )
+        )
+    )
+
+
+def _eligible_for_night_window_fallback(
+    observation: ContextShadowObservation,
+    execution: ShadowRecallExecution | None,
+    projection: RecallContextProjection | None,
+    rerank_info: Mapping[str, object],
+    query_text: str,
+    reference_date: date,
+) -> bool:
+    if observation.status != "observed" or execution is None or projection is None:
+        return False
+    query = execution.query
+    if not query.private_dialogue or not query.automatic:
+        return False
+    if execution.material_lanes not in (("event",), ("dated_event",)):
+        return False
+    if (
+        not query.date_from
+        or query.date_from != query.date_to
+        or query.date_basis != "active_date"
+        or query.date_from >= reference_date.isoformat()
+        or query.date_from in query.exclude_active_dates
+    ):
+        return False
+    req_hours = tuple(query.required_report_hours or ())
+    if not req_hours or not (0 in req_hours and 23 in req_hours):
+        return False
+    if query.located_box_id or query.exact_source_match:
+        return False
+    from .clock_reading import CLOCK_QUESTION, _CLOCK
+    from .material_recall import _substantive_dated_content
+
+    if CLOCK.search(query_text) or _CLOCK.search(query_text) or CLOCK_QUESTION.search(query_text):
+        return False
+    time_expressions = execution.routing.time_expressions if execution.routing else None
+    comparison = (
+        query.comparison_text
+        or dated_comparison(query_text, reference_date, time_expressions=time_expressions)[0]
+    )
+    if not _substantive_dated_content(comparison):
+        return False
+    if projection.rendered_hit_count != 0 or projection.text or projection.routed_materials:
+        return False
+    if rerank_info:
+        return rerank_info.get("status") == "ranked" and rerank_info.get("kept", 0) == 0
+    return bool(execution.result and execution.result.semantic_available)
+
+
+def _annotate_out_of_window_projection(
+    execution: ShadowRecallExecution,
+    projection: RecallContextProjection,
+    *,
+    service: MemoryV2ContextShadow | None = None,
+    target_date: str,
+    original_hours: tuple[int, ...],
+) -> tuple[RecallContextProjection, list[str]]:
+    if not projection.text or not target_date or not original_hours:
+        return projection, []
+    zone = ZoneInfo(TIMEZONE)
+    out_of_window = False
+    times: set[str] = set()
+
+    def _inspect_ts(raw_ts: str) -> None:
+        nonlocal out_of_window
+        ts = str(raw_ts or "").strip()
+        if not ts:
+            return
+        if matches_active_period(ts, target_date, original_hours):
+            return
+        out_of_window = True
+        if "T" in ts or ":" in ts:
+            try:
+                local_dt = instant(ts).astimezone(zone)
+                times.add(f"{local_dt.hour:02d}:{local_dt.minute:02d}")
+            except (TypeError, ValueError):
+                pass
+
+    rendered_eids = set(projection.rendered_event_ids)
+    rendered_by_id = {
+        (doc.source_layer, doc.document_id): doc
+        for doc in getattr(projection, "rendered_event_documents", ())
+    }
+    hits_by_id = {
+        (hit.document.source_layer, hit.document.document_id): hit.document
+        for hit in execution.result.hits
+    }
+    for layer, doc_id in projection.rendered_documents:
+        if layer != "event":
+            continue
+        doc = rendered_by_id.get((layer, doc_id)) or hits_by_id.get((layer, doc_id))
+        if doc is None:
+            continue
+        nodes = [
+            node for node in doc.event_nodes
+            if not rendered_eids or node.event_id in rendered_eids
+        ] or list(doc.event_nodes)
+        if nodes:
+            for node in nodes:
+                _inspect_ts(node.reported_at or node.occurred_at)
+        elif doc.date_from or doc.active_date_from:
+            _inspect_ts(doc.date_from or doc.active_date_from)
+
+    node_box_eids = [
+        eid
+        for layer, _key, _mids, eids in projection.routed_materials
+        if layer == "episode_node"
+        for eid in eids
+        if eid
+    ]
+    if node_box_eids and service is not None:
+        cached = getattr(service, "_episode_node_read_cache", None)
+        model = cached[1] if cached is not None else None
+        if model is not None:
+            for eid in node_box_eids:
+                for nid in model.nodes_by_box.get(eid, ()):
+                    node = model.nodes_by_id.get(nid)
+                    if node and str(node.get("active_date") or "") == target_date:
+                        _inspect_ts(str(node.get("reported_at") or node.get("occurred_at") or ""))
+
+    if not out_of_window:
+        return projection, []
+    sorted_times = sorted(times)
+    if len(sorted_times) > 4:
+        times_label = "、".join(sorted_times[:4]) + "等"
+    else:
+        times_label = "、".join(sorted_times)
+    time_note = f"（{times_label}）" if times_label else ""
+    header = (
+        f"[时段外相近记忆｜昨晚夜间时段未找到匹配，以下为同日（{_human_date(target_date)}）"
+        f"其他时段{time_note}的相关记录，真实时间如下，供核对]"
+    )
+    if len(header) + 2 + len(projection.text) > projection.hard_char_limit:
+        return projection, sorted_times
+    return replace(projection, text=header + "\n\n" + projection.text), sorted_times
+
+
 def recall_context_from_environment(
     query_text: str,
     *,
@@ -1201,7 +1426,7 @@ def recall_context_from_environment(
             ),
             "",
         )
-    if not str(query_text or "").strip():
+    if _is_empty_or_placeholder_query(query_text):
         return (
             _record_trace(
                 query_text, reference_date=reference_date,
@@ -1279,8 +1504,9 @@ def recall_context_from_environment(
                 context_policy=RecallContextPolicy(inline_original_images=True, private_dialogue=True)
                 if chat_images is not None and session_id else None,
             )
-        if (chat_images is not None and session_id and current_message_id and execution and projection
-                and projection.rendered_hit_count > 2):
+        primary_rerank_info: dict[str, object] = {}
+        if (chat_images is not None and session_id and current_message_id
+                and _should_run_event_rerank(query_text, execution, projection)):
             # External I/O stays outside the lock used by source edits and index warmup.
             from .event_rerank import refine_events
             started = perf_counter()
@@ -1291,10 +1517,161 @@ def recall_context_from_environment(
                             _source_quarantine_message_ids.intersection(projection.rendered_source_message_ids)):
                         return {"status": "recalled", "injected": False, "rendered_hit_count": 0,
                                 "event_rerank": {**info, "status": "source_changed"}}, ""
+                primary_rerank_info = dict(info)
                 projection = refined
                 observation = replace(observation, event_rerank=info, rendered_chars=len(projection.text),
                                       rendered_hit_count=projection.rendered_hit_count,
                                       duration_ms=observation.duration_ms + (perf_counter() - started) * 1000)
+        if (chat_images is not None and session_id and current_message_id
+                and _eligible_for_night_window_fallback(
+                    observation, execution, projection, primary_rerank_info, query_text, reference_date
+                )):
+            from .event_rerank import refine_events
+            fb_started = perf_counter()
+            target_date = execution.query.date_from
+            original_hours = tuple(execution.query.required_report_hours or ())
+            fb_meta: dict[str, object] = {
+                "triggered": True,
+                "date": target_date,
+                "original_hours": list(original_hours),
+            }
+            fb_obs: ContextShadowObservation | None = None
+            fb_exec: ShadowRecallExecution | None = None
+            fb_proj: RecallContextProjection | None = None
+            with _service_lock:
+                if _service_states.get(configured) is state:
+                    fb_excluded = tuple(dict.fromkeys((
+                        *_source_quarantine_message_ids,
+                        *(str(message_id) for message_id in exclude_message_ids if str(message_id)),
+                    )))
+                    fb_obs, fb_exec, fb_proj = service.observe_with_trace(
+                        query_text,
+                        reference_date=reference_date,
+                        current_message_id=current_message_id,
+                        excluded_message_ids=fb_excluded,
+                        context_policy=RecallContextPolicy(inline_original_images=True, private_dialogue=True),
+                        relax_required_hours=True,
+                        update_session_cache=False,
+                    )
+            fb_outcome = "aborted"
+            if fb_obs is not None:
+                if fb_obs.status == "observed" and fb_exec and fb_proj and fb_proj.rendered_hit_count > 0:
+                    fb_refined, fb_info = refine_events(fb_exec, fb_proj, relaxed_fallback=True)
+                    if (
+                        fb_info.get("status") == "ranked"
+                        and fb_info.get("kept", 0) > 0
+                        and fb_refined.rendered_hit_count > 0
+                        and fb_refined.text
+                    ):
+                        with _service_lock:
+                            if (_service_states.get(configured) is not state or
+                                    _source_quarantine_message_ids.intersection(fb_refined.rendered_source_message_ids)):
+                                return {
+                                    "status": "recalled",
+                                    "injected": False,
+                                    "rendered_hit_count": 0,
+                                    "event_rerank": {
+                                        **fb_info,
+                                        "status": "source_changed",
+                                        "night_fallback": {**fb_meta, "outcome": "source_changed"},
+                                    },
+                                }, ""
+                            get_recall_session_cache().store(
+                                (current_message_id,),
+                                query_text=query_text,
+                                execution=fb_exec,
+                                limit=20,
+                                source_detail_requested=(
+                                    fb_exec.routing.needs_source_detail if fb_exec.routing else False
+                                ),
+                                origin="automatic",
+                            )
+                        fb_refined, oow_times = _annotate_out_of_window_projection(
+                            fb_exec,
+                            fb_refined,
+                            service=service,
+                            target_date=target_date,
+                            original_hours=original_hours,
+                        )
+                        fb_duration_ms = round((perf_counter() - fb_started) * 1000)
+                        merged_rerank = {
+                            **fb_info,
+                            "primary_rerank": primary_rerank_info,
+                            "night_fallback": {
+                                **fb_meta,
+                                "outcome": "rescued",
+                                "out_of_window_times": oow_times,
+                                "fallback_candidates": fb_info.get("candidates", 0),
+                                "fallback_kept": fb_info.get("kept", 0),
+                                "fallback_top_scores": fb_info.get("top_scores", []),
+                                "fallback_input_tokens": fb_info.get("input_tokens"),
+                                "fallback_duration_ms": fb_duration_ms,
+                            },
+                        }
+                        execution = fb_exec
+                        projection = fb_refined
+                        observation = replace(
+                            fb_obs,
+                            event_rerank=merged_rerank,
+                            rendered_chars=len(projection.text),
+                            rendered_hit_count=projection.rendered_hit_count,
+                            duration_ms=observation.duration_ms + (perf_counter() - fb_started) * 1000,
+                        )
+                        fb_outcome = "rescued"
+                    else:
+                        fb_outcome = "rerank_unavailable" if fb_info.get("status") == "local" else "empty"
+                        fallback_note = {
+                            **fb_meta,
+                            "outcome": fb_outcome,
+                            "fallback_candidates": fb_info.get("candidates", fb_proj.rendered_hit_count),
+                            "fallback_kept": fb_info.get("kept", 0),
+                            "fallback_top_scores": fb_info.get("top_scores", []),
+                            "fallback_reason": fb_info.get("reason", ""),
+                            "fallback_duration_ms": round((perf_counter() - fb_started) * 1000),
+                        }
+                        observation = replace(
+                            observation,
+                            event_rerank={**primary_rerank_info, "night_fallback": fallback_note},
+                            duration_ms=observation.duration_ms + (perf_counter() - fb_started) * 1000,
+                        )
+                else:
+                    fb_outcome = "empty" if fb_obs.status == "observed" else fb_obs.status
+                    fallback_note = {
+                        **fb_meta,
+                        "outcome": fb_outcome,
+                        "fallback_candidates": 0,
+                        "fallback_kept": 0,
+                        "fallback_duration_ms": round((perf_counter() - fb_started) * 1000),
+                    }
+                    observation = replace(
+                        observation,
+                        event_rerank={**primary_rerank_info, "night_fallback": fallback_note},
+                        duration_ms=observation.duration_ms + (perf_counter() - fb_started) * 1000,
+                    )
+        if (chat_images is not None and session_id and current_message_id and execution and projection
+                and projection.text and not projection.evidence_included):
+            import sqlite3
+            from .recall_evidence import attach_top_hit_verbatim_evidence
+            try:
+                attached_proj, attached_bundle = attach_top_hit_verbatim_evidence(
+                    service.source, execution, projection
+                )
+            except (OSError, sqlite3.Error, ValueError, RuntimeError):
+                attached_proj, attached_bundle = projection, execution.evidence
+            if attached_proj.evidence_included:
+                quarantined = False
+                with _service_lock:
+                    if (_service_states.get(configured) is not state
+                            or _source_quarantine_message_ids.intersection(attached_proj.rendered_source_message_ids)):
+                        quarantined = True
+                if not quarantined:
+                    projection = attached_proj
+                    execution = replace(execution, evidence=attached_bundle)
+                    observation = replace(
+                        observation,
+                        evidence_expanded=True,
+                        rendered_chars=len(projection.text),
+                    )
         echo_observation = {}
         if projection is not None:
             count = sum(layer == "affect" for layer in projection.rendered_layers)
@@ -1587,5 +1964,6 @@ __all__ = [
     "refresh_context_shadow_for_source_mutation",
     "refresh_context_shadow_from_environment",
     "recall_service_snapshot",
+    "wait_for_recall_warmup",
     "warm_context_shadow_from_environment",
 ]

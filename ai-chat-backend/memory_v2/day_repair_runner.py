@@ -82,6 +82,7 @@ async def run_day_repair(
     max_requests_per_batch: int = 2,
     batch_encoder: BatchEncoder | None = None,
     formal_box_upgrade: bool = False,
+    force_rebuild: bool = False,
     model_call=None,
     contract_repair: bool = False,
 ) -> DayRepairRunResult:
@@ -97,6 +98,7 @@ async def run_day_repair(
         active_date=active_date,
         completed_before_active_date=completed_before_active_date,
         formal_box_upgrade=formal_box_upgrade,
+        force_rebuild=force_rebuild,
     )
     if not plan.ready:
         return DayRepairRunResult(

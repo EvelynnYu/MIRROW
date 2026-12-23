@@ -34,27 +34,30 @@ from .formal_box_parts import parts
 from .formal_box_sanitize import decode_json_object
 
 
-GUIDANCE = '''把本盒原话写成一段单独读得懂的回忆。旁边的语境只帮认清说的是谁、前后怎么接。小事一句，通常一至三句，转折多再展开。
+BASE_GUIDANCE = '''把本盒原话写成一段单独读得懂的回忆。旁边的语境只帮认清说的是谁、前后怎么接。小事一句，通常一至三句，转折多再展开。
 
 一、摘要与事实保真
-- 保留可辨识的细节（具体人/物、关键数字、身体部位、日期、工具回执实际进度、最终约定/改期/取消）；重复来回合并概括，回忆旧事交代时间。K 的感受只记原话明言的，不补猜测或“未说明”。
+- 保留可辨识的细节（具体人/物、关键数字、身体部位、日期、工具回执实际进度、最终约定/改期/取消）；重复来回合并概括，回忆旧事交代原发生时间（重读旧日记/翻收藏须标明所翻旧事日期）。K 的感受只记原话明言的，不补猜测或“未说明”。
+- 保持客观第三人称事实白描，少用空洞抽象套话（如“进行了坦诚对话/表达了依恋/分享了一个段子”）；遇到有辨识度的比喻、成语对仗、玩笑金句或核心措辞，在 summary 中直接保留关键原词或短句（例如保留“周末一定一起去散步”，不要只压成“泛谈出行”），并把这些关键原词写入 keywords。同盒内多次工具重试的车轱辘话提炼为真实意图与最终结果；无实质新发现的例行查看、空刷新或例行提醒只用极简一句话写清结果，不扩写细节。
 - 严格区分现实状态：计划（“去/准备/打算/想/明天买”）≠ 已发生（“吃了/正在吃/买回来了”）；否定（“没去/没修好”）与模糊（“好像好点了”）按原样保留；时间取盒内 time_range 转为自然表述（如“早上八点”），不复制机器时间戳；区分说话人与实际行为者。
 - 盒内含 corrections 时，摘要同时交代原先说法与后来更正。
 - 引语（attributed_quotes）：仅逐字引用本盒原话时加引号，并记录说话人（human / k）；需在本盒原话中一字不差找到，不拼凑改写。
 
 二、行为统计（behavior_evidence）
-- 只记录改变现实、可重复发生的具体动作（如吃饭、喝水、睡觉、出门、购买、听歌、画图、打游戏、用玩具、查岗、发纸条、写小红书、翻找东西、催睡、催吃饭、催洗澡、提醒、答应、道歉等）；纯寒暄、提问、感受、观点、犹豫留在摘要里。
-- 命名统一用最普通的可复用动词短语（不带“又/再次/听完”或具体歌名/菜名/次数，细节放摘要和 keywords）；正在持续尝试同一件事照常记动作（如“破解玩具”）；说即行动（催睡/提醒/答应/道歉）出言即发生（仅明确催睡觉算催睡，单说洗澡/洗漱/亲密不算）。
+- 只记录改变现实、可重复发生的具体动作（如吃饭、喝水、睡觉、出门、购买、听歌、画图、打游戏、发纸条、写小红书、翻找东西、催睡、催吃饭、催洗澡、提醒、答应、道歉等）；纯寒暄、提问、感受、观点、犹豫留在摘要里。
+- 命名统一用最普通的可复用动词短语（不带“又/再次/听完”或具体歌名/菜名/次数，细节放摘要和 keywords）；正在持续尝试同一件事照常记动作（如“修收音机”）；说即行动（催睡/提醒/答应/道歉）出言即发生（仅明确催睡觉算催睡，单说洗澡/洗漱/道晚安不算）。
 - 状态配对固定：occurred+result（已发生/正在做/出言即发生）、planned+intent（计划/打算/准备）、recollection+statement（回忆/转述过往）；unknown 用于无法判断。
 - subject_id 为实际执行者（human / k）；evidence_ref 选本盒直接证明该动作的段落编号；本盒内同一次行为的多次回应只记一条，无行为返 []。
 
 三、其余字段与输出合同
 - 每个 box_id 返回一次（topic 和 source_refs 由程序锁定，不输出）。
 - category 与 event_type 取给定枚举；keywords 取完整名词/动作/情境短语；primary_subject_id 写主要行为者（human/k，资源回执用自身身份），participant_ids 写实际参与者。
-- 只输出合法 JSON，不附解释。''' + NODE_GUIDANCE
+- 只输出合法 JSON，不附解释。'''
+
+GUIDANCE = BASE_GUIDANCE + NODE_GUIDANCE
 
 
-def schema():
+def schema(*, include_nodes: bool = True):
     fields = contract.schema()['properties']['boxes']['items']['properties']
     fields = {'box_id': {'type': 'string', 'minLength': 1},
               **{key: value for key, value in fields.items() if key not in {'topic', 'source_refs'}}}
@@ -67,7 +70,8 @@ def schema():
              'speaker': {'type': 'string', 'enum': ['human', 'k']}}
     fields['attributed_quotes'] = {'type': 'array', 'maxItems': 24, 'items': {
         'type': 'object', 'properties': quote, 'required': list(quote), 'additionalProperties': False}}
-    fields['nodes'] = node_schema()
+    if include_nodes:
+        fields['nodes'] = node_schema()
     return {'type': 'object', 'properties': {'boxes': {'type': 'array', 'items': {
         'type': 'object', 'properties': fields, 'required': list(fields), 'additionalProperties': False}}},
         'required': ['boxes'], 'additionalProperties': False}
@@ -140,7 +144,7 @@ def summary_paragraphs(ref, row):
     return result
 
 
-def messages(rows, groups):
+def messages(rows, groups, *, include_nodes: bool = True):
     # Reuse the full paragraph/actor material, not first-step prose or drafts.
     payload = json.loads(contract.messages(rows)[1]['content'])
     payload.pop('preceding_context')
@@ -162,7 +166,7 @@ def messages(rows, groups):
     # Local diagnostics stay out of the request the model reads.
     from .formal_box_occasions import summary_projection
     fixed = summary_projection(groups)
-    payload.update(source_defaults=defaults, fixed_groups=fixed, output_schema=schema(), box_materials=[{
+    payload.update(source_defaults=defaults, fixed_groups=fixed, output_schema=schema(include_nodes=include_nodes), box_materials=[{
         'box_id': box['box_id'], 'topic': box['topic'], 'owned_part_refs': box['owned_part_refs'],
         'time_range': span_label([by_ref[ref].timestamp for ref in box['source_refs']]),
         'corrections': box.get('corrections', []),
@@ -177,7 +181,7 @@ def messages(rows, groups):
         if any(ARITHMETIC.search(''.join(text for basis, text in source['paragraphs'].values() if basis == '本盒'))
                for source in box['sources']):
             box['summary_focus'] = '这段有实际算式。把双方最后采用的条件、换算和结果连起来写清；举例的数值按举例来写。'
-    return [{'role': 'system', 'content': GUIDANCE},
+    return [{'role': 'system', 'content': GUIDANCE if include_nodes else BASE_GUIDANCE},
             {'role': 'user', 'content': json.dumps(payload, ensure_ascii=False, separators=(',', ':'))}]
 
 

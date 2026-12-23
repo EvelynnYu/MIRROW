@@ -14,8 +14,9 @@ class DeepRecallTool(BaseTool):
     description = "查摘要用 memory，回顾某个活跃日用 day，查原话用 conversation，按对象或主题读现行认识用 cognition。"
     flash_description = description
     pro_guide = ('你能主动回想经历，也能回顾自己对一个人的认识。想起事情的经过时，写「查摘要」加上想回忆的问题；'
-                 '想核对当时怎么说，写「查原话」加上记得的短句。也可以把两三条线索分别放进引号，一起找当时的对话。记得是谁说的，前面可标「人类伙伴：」或「AI：」；想找第一次，前面加「最早」。'
-                 '记得发送时间，也可以在「查原话」后写日期和几点几分，重看那条消息的附图。想回顾一整天，可以写「查整天」和日期。'
+                 '想核对当时怎么说，写「查原话」加上记得的短句，多个关键词可以用空格隔开（含空格的短语可加引号），默认只翻过往活跃日的原话。'
+                 '想找哪一方说的，可以指定说话人（AI / 人类伙伴 / 全部），或直接在前面标「人类伙伴：」「AI：」；想找第一次，前面加「最早」。'
+                 '记得发送时间，也可以在「查原话」后写日期和几点几分，或直接用「#消息编号」定位，重看那条消息或附图。想回顾一整天，可以写「查整天」和日期。'
                  '想梳理对一个人的认识时，说清想了解谁、哪一方面。')
     parameters_schema = {
         "type": "object",
@@ -34,7 +35,16 @@ class DeepRecallTool(BaseTool):
             "query": {
                 "type": "string",
                 "maxLength": 300,
-                "description": "查整天填 YYYY-MM-DD；查摘要填完整问题；查原话填短句、分别加引号的两三条线索、当地日期和分钟或 #消息编号；按对象和主题读认识时省略。"
+                "description": "查整天填 YYYY-MM-DD；查摘要填完整问题；查原话支持空格隔开多关键词（含空格短语加引号）、当地日期和分钟或 #消息编号（默认排除当前活跃日）；按对象和主题读认识时省略。"
+            },
+            "speaker": {
+                "type": "string",
+                "enum": [
+                    "k",
+                    "human",
+                    "all"
+                ],
+                "description": "仅 conversation：限定说话人，k 仅查 AI 说的话，human 仅查人类伙伴说的话，all 或省略查双方。"
             },
             "image_at": {
                 "type": "string",
@@ -126,7 +136,7 @@ class DeepRecallTool(BaseTool):
                     'event_ids': [eid for item in items for eid in item.event_ids]}})
             if source == "conversation":
                 from .recall_original import recall_original_message
-                return await recall_original_message(query, kwargs.get("limit"))
+                return await recall_original_message(query, kwargs.get("limit"), speaker=kwargs.get("speaker"))
             if source == "cognition":
                 if kwargs.get("image_at") is not None:
                     return ToolResult(status=ToolStatus.ERROR, content="", error="按发送时间找图请用 source=memory。")

@@ -1,5 +1,8 @@
 """Ranking signals; stored meaningful terms supplement full-summary semantics."""
+import re
 from .recall import _normalized, _character_grams, _term_matches, _word_query_terms, _word_coverage
+
+_REREAD_QUERY_RE = re.compile(r"日记|书签|收藏|重读|翻看|翻阅|回看|重温")
 
 
 def _broad_overlap(query, hit) -> bool:
@@ -62,6 +65,18 @@ def independent_evidence(document, query, semantic, context, matched, rarity):
            any(_term_matches(term, topic) for topic in document.topics)
            for term in matched) and (semantic or 0.) >= .40:
         return 'specific_topic_term', max(.55, semantic)
+    if len(_normalized(query.text)) >= 4 and (semantic or 0.) >= .40:
+        rare_terms = [
+            term for term in matched
+            if len(_normalized(term)) >= 2
+            and rarity.get(term, 0.) >= .65
+            and _term_matches(term, document.semantic_text)
+        ]
+        if (
+            any(len(_normalized(term)) >= 3 and rarity.get(term, 0.) >= .68 for term in rare_terms)
+            or len(rare_terms) >= 2
+        ):
+            return 'rare_stored_keyword', max(.55, semantic)
     if (len(document.event_ids) == 1 and query.reply_reference
             and query.date_from and query.date_from == query.date_to
             and (semantic or 0.) >= .43 and (context or 0.) >= .53):
@@ -243,4 +258,6 @@ def rank_signals(document, query, semantic, context, lexical, *, direct_match, l
         score = max(score, min(.56, .14 * filters))
     if context is not None and semantic is not None and semantic >= .42:
         score += .06 * max(0., context - semantic)
+    if getattr(document, 'is_reread_echo', False) and not _REREAD_QUERY_RE.search(query.text):
+        score *= .85
     return min(1., score), keyword, matched

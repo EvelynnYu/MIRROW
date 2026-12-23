@@ -16,6 +16,24 @@ def _humanize_progress_text(text: str) -> str:
     return cleaned
 
 
+def _format_time_anchor(item):
+    created_at = str(item.get("created_at") or "").strip()
+    updated_at = str(item.get("updated_at") or "").strip()
+    if not created_at and not updated_at:
+        return ""
+    from context_builder.provider_event_humanizer import format_local_clock
+
+    created_clock = (format_local_clock(created_at, seconds=False) or created_at) if created_at else ""
+    updated_clock = (format_local_clock(updated_at, seconds=False) or updated_at) if updated_at else ""
+    if created_clock and updated_clock and updated_clock != created_clock:
+        return f"（记于 {created_clock}，更新于 {updated_clock}）"
+    if created_clock:
+        return f"（记于 {created_clock}）"
+    if updated_clock:
+        return f"（更新于 {updated_clock}）"
+    return ""
+
+
 def concern_line(item, *, fading=False):
     text = str(item.get("content") or "").strip()
     progress = str(item.get('latest_progress') or '').strip()
@@ -30,4 +48,5 @@ def concern_line(item, *, fading=False):
             text = f"{text}{note}"
         else:
             text = f"{text}（之前记下的近况原话已变动或暂不可核对）"
+    text = f"{text}{_format_time_anchor(item)}"
     return f"- {text}" + ("（很久没再留意，正慢慢淡出）" if fading else "")

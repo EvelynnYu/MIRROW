@@ -29,6 +29,50 @@ def _quoted(text):
     return tuple(m[m.lastindex] for m in _QUOTE.finditer(text))
 
 
+def _normalize_speaker(value):
+    raw = str(value or '').strip().casefold()
+    if raw in {'k', 'ai', 'assistant', '助手'}:
+        return 'assistant'
+    if raw in {'human', 'user', '人类伙伴'}:
+        return 'user'
+    return ''
+
+
+def _extract_clues(body):
+    """Extract quoted phrases (preserving spaces) plus whitespace-separated keywords."""
+    parts = []
+    pos = 0
+    for match in _QUOTE.finditer(body):
+        unquoted = body[pos:match.start()]
+        for token in re.split(r'[\s\u3000]+', unquoted):
+            cleaned = token.strip('“”"「」‘’\'')
+            if cleaned:
+                parts.append(cleaned)
+        quoted = match[match.lastindex].strip()
+        if quoted:
+            parts.append(quoted)
+        pos = match.end()
+    for token in re.split(r'[\s\u3000]+', body[pos:]):
+        cleaned = token.strip('“”"「」‘’\'')
+        if cleaned:
+            parts.append(cleaned)
+    return tuple({term.casefold(): term for term in parts}.values())
+
+
+def _has_active_date_column(db):
+    return any(row[1] == 'active_date' for row in db.execute("PRAGMA table_info(conversation_messages)"))
+
+
+def _anchor_active_date(db, session_id, current_id):
+    if not current_id or not _has_active_date_column(db):
+        return ''
+    row = db.execute(
+        "SELECT active_date FROM conversation_messages WHERE session_id=? AND message_id=?",
+        (session_id, current_id),
+    ).fetchone()
+    return str(row['active_date'] or '').strip() if row else ''
+
+
 def _minute(match):
     year, month, day, iso_month, iso_day, hour, minute = match.groups()
     return datetime(int(year), int(month or iso_month), int(day or iso_day),
@@ -57,7 +101,8 @@ def _spoken_text(row):
 
 
 def _matching_originals(db, session_id, current_id, terms, *, target=None, role='', mid='', earliest=False,
-                        images_only=False, excluded_ids=(), calendar_day=''):
+                        images_only=False, excluded_ids=(), calendar_day='', exclude_active_date='',
+                        require_all_terms=False):
     zone = ZoneInfo(TIMEZONE)
     clauses = ["session_id=?", "message_id<>?", "message_id<>''", "role IN ('user','assistant')"]
     args = [session_id, current_id]
@@ -67,13 +112,17 @@ def _matching_originals(db, session_id, current_id, terms, *, target=None, role=
     if mid:
         clauses.append("message_id=?")
         args.append(mid)
+    if exclude_active_date and not mid and not target and not calendar_day and _has_active_date_column(db):
+        clauses.append("COALESCE(active_date, '')<>?")
+        args.append(exclude_active_date)
     if target or calendar_day:
         # The narrow indexed range also covers historical UTC and naive stamps.
         day = target.date() if target else datetime.fromisoformat(calendar_day).date()
         clauses.extend(["timestamp>=?", "timestamp<?"])
         args.extend((day + timedelta(days=days)).isoformat() for days in (-1, 2))
     if terms:
-        clauses.append("(" + " OR ".join("instr(lower(content), lower(?))>0" for _ in terms) + ")")
+        joiner = " AND " if require_all_terms else " OR "
+        clauses.append("(" + joiner.join("instr(lower(content), lower(?))>0" for _ in terms) + ")")
         args.extend(terms)
     order = "ASC" if earliest else "DESC"
     anchor = db.execute("SELECT local_stamp(timestamp), rowid FROM conversation_messages "
@@ -84,6 +133,7 @@ def _matching_originals(db, session_id, current_id, terms, *, target=None, role=
     # Only fetch bodies for matching candidates, not all messages in the session.
     sql = (f"SELECT rowid, timestamp FROM conversation_messages WHERE {' AND '.join(clauses)} "
            f"ORDER BY local_stamp(timestamp) {order}, rowid {order}")
+    term_check = all if require_all_terms else any
     for rowid, timestamp in db.execute(sql, args):
         stamp = parse_ts(timestamp).astimezone(zone)
         if calendar_day and stamp.date().isoformat() != calendar_day:
@@ -96,7 +146,7 @@ def _matching_originals(db, session_id, current_id, terms, *, target=None, role=
         clean = _spoken_text(row)
         if clean is None:
             continue
-        if terms and not any(term.casefold() in clean.casefold() for term in terms):
+        if terms and not term_check(term.casefold() in clean.casefold() for term in terms):
             continue
         has_image = any(_attachments(row))
         if (images_only and not has_image) or (not clean and not has_image):
@@ -198,9 +248,10 @@ def _read_originals(session_id, current_id, terms, *, target=None, role='', mid=
 
 def read_originals_with_context(session_id, current_id, terms, *, target=None, role='', mid='', earliest=False,
                                 images_only=False, limit=5, db_path=None, excluded_ids=(), calendar_day='',
-                                before=2, after=2, max_gap_seconds=900):
+                                before=2, after=2, max_gap_seconds=900, exclude_current_active_day=True):
     """Return matched original messages together with up to ±before/after contiguous context turns."""
     with closing(_open_originals(db_path)) as db:
+        exclude_active_date = _anchor_active_date(db, session_id, current_id) if exclude_current_active_day else ''
         anchor_cutoff = db.execute(
             "SELECT local_stamp(timestamp), rowid FROM conversation_messages WHERE session_id=? AND message_id=?",
             (session_id, current_id),
@@ -208,7 +259,8 @@ def read_originals_with_context(session_id, current_id, terms, *, target=None, r
         matches = list(islice(
             _matching_originals(db, session_id, current_id, terms, target=target, role=role, mid=mid,
                                 earliest=earliest, images_only=images_only,
-                                excluded_ids=excluded_ids, calendar_day=calendar_day),
+                                excluded_ids=excluded_ids, calendar_day=calendar_day,
+                                exclude_active_date=exclude_active_date),
             limit,
         ))
         if not matches:
@@ -256,29 +308,37 @@ def read_originals_with_context(session_id, current_id, terms, *, target=None, r
 def format_original_group(group):
     """Format a hit or a merged chronological exchange window for K."""
     if len(group) == 1:
-        key, stamp, who, words, _has_image, _is_hit = group[0]
-        return f"{stamp} {'人类伙伴' if who == 'user' else 'AI'}（#{key}）\n{words or '〔附图消息〕'}"
+        key, stamp, who, words, has_image, _is_hit = group[0]
+        attachment = '〔有附图〕' if has_image else ''
+        return f"{stamp} {'人类伙伴' if who == 'user' else 'AI'}（#{key}）{attachment}\n{words or '〔附图消息〕'}"
     lines = []
-    for key, stamp, who, words, _has_image, is_hit in group:
+    for key, stamp, who, words, has_image, is_hit in group:
         label = '人类伙伴' if who == 'user' else 'K'
         marker = '▶ ' if is_hit else ''
+        attachment = '〔有附图〕' if (has_image and is_hit) else ''
         tag = '【命中原话】' if is_hit else ''
-        lines.append(f"{marker}{stamp} {label}（#{key}）{tag}\n{words or '〔附图消息〕'}")
+        lines.append(f"{marker}{stamp} {label}（#{key}）{attachment}{tag}\n{words or '〔附图消息〕'}")
     return '\n'.join(lines)
 
 
-async def recall_original_message(query, limit):
+async def recall_original_message(query, limit, *, speaker=None, exclude_current_active_day=True):
     from .execution_context import get_request_identity
     session_id, current_id, _ = get_request_identity()
     if not query or not session_id:
         return ToolResult(ToolStatus.ERROR, '', error='查原话需要当前对话，以及短句、日期和分钟或消息编号。')
     earliest = query.startswith('最早 ')
     body = query.removeprefix('最早 ').strip()
-    speaker = re.match(r'^(人类伙伴|K)\s*[:：]\s*', body)
-    role = ''
-    if speaker:
-        role = 'user' if speaker[1] == '人类伙伴' else 'assistant'
-        body = body[speaker.end():]
+    role = _normalize_speaker(speaker)
+    leading = re.match(r'^(人类伙伴|AI|K)\s*[:：]\s*', body, flags=re.IGNORECASE)
+    if leading:
+        if not role:
+            role = 'user' if leading[1] == '人类伙伴' else 'assistant'
+        body = body[leading.end():].strip()
+    trailing = re.search(r'\s+(人类伙伴|AI|K)\s*[:：]\s*$', body, flags=re.IGNORECASE)
+    if trailing:
+        if not role:
+            role = 'user' if trailing[1] == '人类伙伴' else 'assistant'
+        body = body[:trailing.start()].strip()
     mid = body[1:].strip() if body.startswith('#') else ''
     if body.startswith('#') and not mid:
         return ToolResult(ToolStatus.ERROR, '', error='请在 # 后写上原消息编号。')
@@ -289,20 +349,22 @@ async def recall_original_message(query, limit):
         except ValueError:
             return ToolResult(ToolStatus.ERROR, '', error='原消息的日期或时间无效。')
         body = body[clock.end():].lstrip(' ，,：:')
-    terms = () if mid else _quoted(body) or ((body,) if body else ())
-    if not (terms or target or mid):
+    clues = () if mid else _extract_clues(body)
+    if not (clues or target or mid):
         return ToolResult(ToolStatus.ERROR, '', error='查原话需要一个可定位的线索。')
     cap = max(1, min(int(limit or 5), 10))
-    clues = tuple({term.casefold(): term for term in terms}.values())
-    if not target and not mid and 2 <= len(clues) <= 3:
+    if not target and not mid and 2 <= len(clues) <= 5:
         from .recall_original_turns import read_matching_turns
-        return await asyncio.to_thread(read_matching_turns, session_id, current_id, clues, role=role,
-                                       earliest=earliest, limit=1 if earliest else cap)
+        return await asyncio.to_thread(
+            read_matching_turns, session_id, current_id, clues, role=role,
+            earliest=earliest, limit=1 if earliest else cap,
+            exclude_current_active_day=exclude_current_active_day,
+        )
     all_groups, all_hits = await asyncio.to_thread(
         read_originals_with_context,
         session_id,
         current_id,
-        terms,
+        clues,
         target=target,
         role=role,
         mid=mid,
@@ -310,6 +372,7 @@ async def recall_original_message(query, limit):
         limit=1 if earliest else max(cap, 2),
         before=2,
         after=2,
+        exclude_current_active_day=exclude_current_active_day,
     )
     selected_hits = all_hits[:cap]
     ids = [item[0] for item in selected_hits]

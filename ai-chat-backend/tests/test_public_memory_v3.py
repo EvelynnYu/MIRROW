@@ -68,13 +68,15 @@ class PublishedBoxTests(unittest.IsolatedAsyncioTestCase):
         return self.store.load_completed_events(day.batches[0].batch, batch_sources=day.batches[0].batch_sources,
                                                 batch_source_validator=self.source.validate_batch_sources)
 
-    async def compile(self, call=None):
+    async def compile(self, call=None, *, extract_day_nodes: bool = False):
         return await compile_day(self.source, self.planner, self.planner.plan_active_date(self.day), self.store,
-                                 completed_before=self.cutoff, model_call=call or self.provider)
+                                 completed_before=self.cutoff, model_call=call or self.provider,
+                                 extract_day_nodes=extract_day_nodes)
 
     async def provider(self, **request):
         self.calls.append(request)
-        if 'affairs' in request['schema']['properties']:
+        props = request['schema']['properties']
+        if 'affairs' in props:
             value = {
                 'activities': [],
                 'affairs': [
@@ -86,6 +88,31 @@ class PublishedBoxTests(unittest.IsolatedAsyncioTestCase):
                     for ref, key in [('s1', 'race'), ('s2', 'lunch'), ('s3', 'race')]
                 ],
             }
+        elif 'summary' not in props.get('boxes', {}).get('items', {}).get('properties', {}):
+            box_props = props['boxes']['items']['properties']['nodes']['items']['properties']
+            payload = json.loads(request['messages'][-1]['content'])
+            box_id = payload['boxes'][0]['box_id']
+            if 'continues_status' in box_props:
+                node = {
+                    'actor': 'human',
+                    'matter': '周末跑步比赛',
+                    'phase': '计划',
+                    'evidence_refs': [],
+                    'context_refs': [],
+                    'continues_status': 'new',
+                    'continues_ref': '',
+                    'link_basis': '',
+                    'link_confidence': 0.0,
+                }
+            else:
+                node = {
+                    'matter': '周末跑步比赛',
+                    'actor': 'human',
+                    'phase': '计划',
+                    'refs': ['s1:p1'],
+                    'context_refs': [],
+                }
+            value = {'boxes': [{'box_id': box_id, 'nodes': [node]}]}
         else:
             value = {'boxes': [
                 {'box_id': box_id, 'summary': summary, 'category': category,
@@ -130,6 +157,18 @@ class PublishedBoxTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(len(attempted),2)
         self.assertIsNone(self.events())
 
+    async def test_whole_day_episode_nodes_attach_and_cache(self):
+        result = await self.compile(extract_day_nodes=True)
+        self.assertEqual(result['status'], 'complete')
+        self.assertEqual(result['request_count'], 3)
+        events = self.events()
+        race = next(event for event in events if event.event_type == 'activity')
+        self.assertEqual(len(race.attributes.get('formal_episode_nodes') or []), 1)
+        self.assertEqual(race.attributes['formal_episode_nodes'][0]['matter'], '周末跑步比赛')
+        again = await self.compile(AsyncMock(side_effect=AssertionError('paid replay')), extract_day_nodes=True)
+        self.assertEqual(again['status'], 'cached')
+        self.assertEqual(again['request_count'], 0)
+
 
 
 def test_diary_is_read_by_record_date_and_only_after_it_was_written(tmp_path):
@@ -170,3 +209,54 @@ def test_fresh_install_creates_the_event_directory(tmp_path):
     MemoryV2Store(path)
     with closing(sqlite3.connect(path.as_uri() + '?mode=ro', uri=True)) as db:
         assert db.execute('SELECT 1 FROM memory_schema').fetchone()[0] == 1
+
+
+def test_diary_structured_repairs_markdown_escaped_json():
+    from diary_structured import parse_diary_output
+
+    raw = (
+        r'{"contract\_version": "subjective\_v2", '
+        r'"subjective\_diary": "今天去公园散了步。", '
+        r'"factual\_timeline": [], '
+        r'"unfinished\_threads": []}'
+    )
+    parsed = parse_diary_output(raw)
+    assert parsed.status == 'ok'
+    assert parsed.contract_version == 'subjective_v2'
+    assert parsed.subjective_diary == '今天去公园散了步。'
+
+
+def test_trace_store_persists_durable_turn_links_and_reconstructs_injected_text(tmp_path):
+    from memory_v2.trace_store import MemoryRecallTraceStore
+
+    db_path = tmp_path / 'memory_v2_diagnostics.db'
+    store = MemoryRecallTraceStore(db_path)
+    trace_id = store.create_trace(
+        query_text='周末散步',
+        status='complete',
+        reference_date='2030-04-01',
+        session_id='session_test',
+        user_message_id='u1',
+        mode='shadow',
+    )
+    sections = [{'name': 'event_summary', 'text': '周末去了公园。'}]
+    expected_text = '[event_summary]\n周末去了公园。'
+    assert store.finalize_trace(trace_id, actual_sections=sections, actual_injected_text=expected_text)
+    assert store.bind_turn_messages_by_user(
+        user_message_id='u1',
+        session_id='session_test',
+        assistant_message_ids=['a1'],
+        final_assistant_message_id='a1',
+    )
+    row = store.get_by_trace_id(trace_id)
+    assert row is not None
+    assert row['actual_injected_text'] == expected_text
+    with closing(sqlite3.connect(db_path)) as db, db:
+        db.execute("UPDATE memory_recall_traces SET created_at='2020-01-01T00:00:00+00:00' WHERE trace_id=?", (trace_id,))
+    pruned = store.prune_old_traces(keep_days=7)
+    assert pruned == 1
+    with closing(sqlite3.connect(db_path.as_uri() + '?mode=ro', uri=True)) as db:
+        links = db.execute(
+            "SELECT user_message_id, reply_message_id FROM memory_recall_turn_links WHERE session_id='session_test'"
+        ).fetchall()
+        assert [tuple(r) for r in links] == [('u1', 'a1')]

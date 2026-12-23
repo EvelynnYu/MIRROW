@@ -108,6 +108,7 @@ class SettlementDecision:
     essay_share_node_id: str = ""
     reading_picture_node_id: str = ""
     xhs_comment_draft: str = ""
+    open_loop_updates: list[dict[str, Any]] = field(default_factory=list)
 
 @dataclass
 class HorizonReviewDecision:
@@ -707,6 +708,9 @@ class NodeReviewAdapter(_DecisionAdapterBase):
             decision.closeout = normalize_closeout(raw.get('closeout'),
                 reflection=decision.reflection, effect=decision.emotion_effect,
                 activity=activity, nodes=nodes, anchor=anchor)
+            if decision.closeout and not decision.closeout.open_loop_updates and raw.get('open_loop_updates'):
+                from open_loops.sidecar import normalize_open_loop_updates
+                decision.closeout.open_loop_updates = normalize_open_loop_updates(raw.get('open_loop_updates'))
             if decision.closeout and not decision.closeout.purpose_outcome:
                 decision.closeout.purpose_outcome = decision.purpose_outcome
             delay, source = normalize_delay_seconds(decision.next_node_delay_seconds, now=anchor)
@@ -1020,6 +1024,7 @@ class SettlementAdapter(_DecisionAdapterBase):
         valid_xhs_nodes: set[str] | None = None,
     ) -> SettlementDecision:
         delay, source = normalize_delay_seconds(raw.get("next_run_delay_seconds"))
+        from open_loops.sidecar import normalize_open_loop_updates
         selected = str(raw.get("xhs_share_node_id") or "").strip()
         if selected not in (valid_xhs_nodes or set()) or not _as_bool(raw.get("share")):
             selected = ""
@@ -1041,6 +1046,7 @@ class SettlementAdapter(_DecisionAdapterBase):
             essay_share_node_id=str(raw.get('essay_share_node_id') or '').strip(),
             reading_picture_node_id=str(raw.get('reading_picture_node_id') or '').strip() if _as_bool(raw.get('share')) else '',
             xhs_comment_draft=str(raw.get("xhs_comment_draft") or "").strip()[:1000] if selected else "",
+            open_loop_updates=normalize_open_loop_updates(raw.get("open_loop_updates")),
         )
 
     @staticmethod
@@ -1150,6 +1156,9 @@ class HorizonReviewAdapter(_DecisionAdapterBase):
                 reflection = next((n.get('reflection') for n in reversed(nodes) if n.get('reflection')), '')
                 decision.closeout = normalize_closeout(raw.get('closeout'), reflection=reflection,
                     effect=EmotionEffect(), activity=activity, nodes=nodes, anchor=self.clock())
+                if decision.closeout and not decision.closeout.open_loop_updates and raw.get('open_loop_updates'):
+                    from open_loops.sidecar import normalize_open_loop_updates
+                    decision.closeout.open_loop_updates = normalize_open_loop_updates(raw.get('open_loop_updates'))
             else:
                 anchor = self.clock()
                 decision.new_horizon = (anchor + timedelta(minutes=extend)).isoformat()

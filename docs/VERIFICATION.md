@@ -66,5 +66,12 @@
 - Web 前端：`npm ci --ignore-scripts` 后，`tests/public-scope.test.mjs` 5 项通过、`tests/wander-display.test.mjs` 3 项通过，`tsc -b && vite build` 零错误完成生产构建（579 个模块，存在产物体积提示）；已同步人物画像内的「时光手记」多周期阅读器（`PeriodArchiveReader` / `CognitionProfile` / `CognitionPage` / `CognitionReading.css` / `cognitionApi.ts`，使用公开 `'human'`/`'k'` 主体与 `'人类伙伴'`/`'AI'` 文案）及事件行排版与样式修复（`LoungeEventCard.css`、`mirrorshadow.css`），样式变更所有新增 `dvh` 均附带前置 `vh` 回退并排除私有页面/选择器。
 - 隐私与增量扫描：`privacy_scan.py` 全仓扫描仅在既有 `ai-chat-frontend/tests/public-scope.test.mjs`（第 29–30、34–35 行负向断言）存在 4 处既有测试匹配；针对 `origin/main..HEAD` 新增 1,491 行的补充扫描（个人称呼、私有选择器、缺失 `.webp` 引用、宿主机路径、私有 IP、密钥形态与无 `vh` 回退的 `dvh`）全部零命中。
 
+## 2026-12-23 记忆体系同步更新
 
+在独立公开暂存副本与干净导出目录内执行了以下静态、合成验证与全仓扫描（本轮未修改 Web 前端或 Android 原生源码，未连接私人数据库、真实模型供应商、实机设备或推送远端）：
 
+- 同步范围与边界：同步 `memory_v2` 记忆库与整日事件节点直连链（`formal_day_nodes.py`、`formal_day_node_links.py`、默认退场旧续接写入并保持历史只读兼容）、诊断库瘦身与持久回复绑定（`trace_store.py`、`trace_candidates.py`、`recall_original_turns.py`）、日记结构化受控转义修复（`diary_structured.py`）、多盒长线子盒重排与夜间硬时段补查（`event_rerank.py`、`material_recall.py`、`context_shadow.py`、`recall_evidence.py`）、`cognition` 认知三书单次消化与新人物校验/建档（`cognition/new_entities.py`）、`open_loops` 开放线索不可见副信道（`open_loops/sidecar.py`）与时间锚点、公开主动表达/结算出口、上下文召回超时保护与 `deep_recall` 多关键词/按说话人检索；已剥离群聊/会客/小剧场/SCP/淘宝/千问/衣柜/私密供应商及尚未公开纳入的自动入睡闭日判定，`MemoryV2Store.initialise` 补充自动建父目录以修复全新安装创建 `events/` 目录失败问题，`tests/test_public_memory_v3.py` 补充整日事件节点、日记转义修复与持久回复绑定回归断言。
+- 后端静态检查与冒烟验证：`ai-chat-backend` 与 `windows_power_mcp` 共 1,183 份 Python 文件 AST 解析通过（0 错误）；关键新/改模块导入及核心逻辑功能冒烟验证通过。
+- 后端单元测试（独立导出目录 `git -c core.autocrlf=false archive`）：`tests/test_public_*.py` 77 项通过（`pytest` 85 项/37 子测试全部通过）、`power_manager`（隔离根路径优先 `sys.path`）11 项通过、`windows_power_mcp/tests` 22 项通过。
+- Web 前端：`tests/public-scope.test.mjs` 5 项通过；本轮未修改前端源码，未重复执行 `npm ci` 与生产构建。
+- 隐私与增量扫描：`privacy_scan.py` 全仓扫描仅在既有 `ai-chat-frontend/tests/public-scope.test.mjs`（第 29–30、34–35 行负向断言）存在 4 处既有测试匹配；针对 `origin/main..HEAD` 全部新增行与改动/新增文件的补充正则扫描（个人称呼、私有模块标识符、供应商 ID、宿主机路径、私有 IP、密钥形态与除外模块示例）全部零命中。

@@ -1184,6 +1184,7 @@ class WanderRuntimeRunner:
             decision.share = False
             decision.continue_next = False
             decision.next_inclination_note = ""
+            decision.open_loop_updates = []
         elif reason == SettlementReason.GAME_STOP:
             decision.continue_next = False
             decision.next_inclination_note = ""
@@ -1250,6 +1251,13 @@ class WanderRuntimeRunner:
         # or otherwise change the settled activity.
         activity = self.store.get_activity(activity_id)
         await persist_settlement_emotion(self.store, activity_id, service=self.affect_service)
+        if (not chat_tool_run and reason not in (SettlementReason.USER_INTERRUPT, SettlementReason.EXECUTION_ERROR)
+                and getattr(decision, 'open_loop_updates', None)):
+            try:
+                from open_loops.sidecar import apply_open_loop_updates
+                apply_open_loop_updates(decision.open_loop_updates, source='wander_settlement')
+            except Exception:
+                logger.debug('wander open loop sidecar skipped', exc_info=True)
         if self._interrupt_epoch != interrupt_epoch:
             decision.share = False
             decision.continue_next = False

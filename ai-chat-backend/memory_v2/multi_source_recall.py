@@ -8,7 +8,7 @@ view matched at all.  No source is promoted to a new fact authority.
 
 from __future__ import annotations
 
-from collections import defaultdict
+from collections import Counter, defaultdict
 from dataclasses import replace
 import re
 from typing import Protocol, Sequence
@@ -20,10 +20,13 @@ from .recall import (
     EventRecallIndex,
     RecallDocument,
     RecallDecision,
+    RecallHit,
     RecallQuery,
     RecallResult,
     RecallSourceAnchor,
     SemanticScorer,
+    _field_match,
+    _normalized,
 )
 
 
@@ -196,7 +199,7 @@ class ConversationWindowRecallIndex(EventRecallIndex):
             grouped[(message.active_date, message.session_id)].append(message)
 
         documents: list[RecallDocument] = []
-        labels = {"user": "人类伙伴", "assistant": "AI"}
+        labels = {"user": "人类伙伴", "assistant": "K"}
         for (active_date, session_id), messages in grouped.items():
             for start in range(0, len(messages), self.stride):
                 window = messages[start : start + self.window_size]
@@ -306,12 +309,14 @@ class MultiSourceRecallIndex(EventRecallIndex):
         self._documents_cache: tuple[RecallDocument, ...] | None = None
         self._excluded_cached_layers: set[str] = set()
         self._documents_by_layer_cache: dict[str, tuple[RecallDocument, ...]] | None = None
+        self._event_docs_by_mid: dict[str, tuple[RecallDocument, ...]] = {}
 
     def refresh(self) -> None:
         """Drop the materialized read model after an authoritative source advances."""
 
         self._documents_cache = None
         self._documents_by_layer_cache = None
+        self._event_docs_by_mid = {}
         if self.candidate_selector is not None:
             self.candidate_selector.invalidate()
 
@@ -322,6 +327,8 @@ class MultiSourceRecallIndex(EventRecallIndex):
             self._documents_cache = tuple(doc for doc in self._documents_cache if doc.source_layer != layer)
         if self._documents_by_layer_cache is not None:
             self._documents_by_layer_cache.pop(layer, None)
+        if layer == "event":
+            self._event_docs_by_mid = {}
         if self.candidate_selector is not None:
             self.candidate_selector.invalidate()
 
@@ -351,6 +358,11 @@ class MultiSourceRecallIndex(EventRecallIndex):
         self._documents_by_layer_cache = {
             layer: tuple(items) for layer, items in by_layer.items()
         }
+        docs_by_mid: dict[str, list[RecallDocument]] = defaultdict(list)
+        for doc in self._documents_by_layer_cache.get("event", ()):
+            for mid in doc.source_message_ids:
+                docs_by_mid[mid].append(doc)
+        self._event_docs_by_mid = {mid: tuple(items) for mid, items in docs_by_mid.items()}
         if self.candidate_selector is not None:
             self.candidate_selector.synchronize(self._documents_cache)
         return list(self._documents_cache)
@@ -388,6 +400,8 @@ class MultiSourceRecallIndex(EventRecallIndex):
             if scoped:
                 ranked_documents = tuple(doc for doc in documents if self._matches_filters(doc, layer_query))
             candidate_limit = max(self.candidate_limit_per_layer, expanded_limit * 4)
+            if layer == "legacy" and len(by_layer) > 1:
+                candidate_limit = min(candidate_limit, 30)
             if self.candidate_selector is not None and (not scoped or len(ranked_documents) > candidate_limit):
                 ranked_documents = self.candidate_selector.select(
                     ranked_documents,
@@ -453,17 +467,6 @@ class MultiSourceRecallIndex(EventRecallIndex):
         selected_summary_count = 0
         selected_conversation_count = 0
 
-        # When an event/thread and a raw window point to substantially the same
-        # source, the narrative memory is the context candidate and the raw
-        # window remains only a possible evidence source.  Score order must not
-        # let the raw adapter suppress its own event summary.
-        summary_source_sets = [
-            set(hit.document.source_message_ids)
-            for hit in considered_hits
-            if hit.document.source_layer in {"event", "period"}
-            and hit.document.source_message_ids
-        ]
-
         summary_hits = tuple(
             hit
             for hit in considered_hits
@@ -474,6 +477,130 @@ class MultiSourceRecallIndex(EventRecallIndex):
             for hit in considered_hits
             if hit.document.source_layer == "conversation"
         )
+        if conversation_hits and self._event_docs_by_mid and "event" in by_layer:
+            from .recall_admission import has_recall_support
+
+            event_layer_query = replace(query, source_kinds=query.source_kinds)
+            strong_raw = [
+                conv_hit
+                for conv_hit in conversation_hits
+                if (not query.automatic or conv_hit.lexical_support_allowed)
+                and (
+                    conv_hit.direct_match
+                    or conv_hit.lexical_score >= 0.40
+                    or (
+                        conv_hit.lexical_score >= 0.20
+                        and conv_hit.rarity_score >= 0.65
+                        and any(len(t) >= 3 for t in conv_hit.matched_terms)
+                    )
+                )
+            ][:6]
+            if strong_raw:
+                summary_list = list(summary_hits)
+                summary_idx_by_doc_id = {
+                    h.document.document_id: idx
+                    for idx, h in enumerate(summary_list)
+                    if h.document.source_layer == "event"
+                }
+                rescued_pairs: list[tuple[RecallDocument, RecallHit]] = []
+                rescued_doc_ids: set[str] = set()
+                seen_bridged_doc_ids: set[str] = set()
+                changed = False
+                for conv_hit in strong_raw:
+                    bridge_score = min(0.88, conv_hit.score * 0.92)
+                    target_mids = conv_hit.document.source_message_ids
+                    if len(conv_hit.document.summaries) == len(conv_hit.document.source_message_ids):
+                        matching_mids = []
+                        for line, mid in zip(
+                            conv_hit.document.summaries,
+                            conv_hit.document.source_message_ids,
+                        ):
+                            norm_line = _normalized(line)
+                            if conv_hit.direct_match and _field_match(query.text, (line,), norm_line):
+                                matching_mids.append(mid)
+                            elif (
+                                not conv_hit.direct_match
+                                and conv_hit.matched_terms
+                                and any(_field_match(term, (line,), norm_line) for term in conv_hit.matched_terms)
+                            ):
+                                matching_mids.append(mid)
+                        if matching_mids:
+                            target_mids = tuple(matching_mids)
+                    for mid in target_mids:
+                        for doc in self._event_docs_by_mid.get(mid, ()):
+                            if doc.document_id in seen_bridged_doc_ids:
+                                continue
+                            seen_bridged_doc_ids.add(doc.document_id)
+                            if not self._matches_filters(doc, event_layer_query):
+                                continue
+                            existing_idx = summary_idx_by_doc_id.get(doc.document_id)
+                            if existing_idx is not None:
+                                existing = summary_list[existing_idx]
+                                if has_recall_support(existing):
+                                    continue
+                                summary_list[existing_idx] = replace(
+                                    existing,
+                                    score=max(existing.score, bridge_score),
+                                    lexical_score=max(
+                                        existing.lexical_score, conv_hit.lexical_score
+                                    ),
+                                    direct_match=existing.direct_match,
+                                    matched_terms=tuple(
+                                        dict.fromkeys(
+                                            (*existing.matched_terms, *conv_hit.matched_terms)
+                                        )
+                                    ),
+                                    contextual_reason=(
+                                        existing.contextual_reason or "verbatim_source_match"
+                                    ),
+                                )
+                                changed = True
+                            elif len(rescued_pairs) < 3 and doc.document_id not in rescued_doc_ids:
+                                rescued_doc_ids.add(doc.document_id)
+                                rescued_pairs.append((doc, conv_hit))
+                if rescued_pairs:
+                    sem_scores: Sequence[float] | None = None
+                    if self.semantic_scorer is not None:
+                        try:
+                            scored = self.semantic_scorer(
+                                query.text,
+                                [doc.semantic_text for doc, _ in rescued_pairs],
+                            )
+                            if len(scored) == len(rescued_pairs):
+                                sem_scores = scored
+                        except Exception:
+                            sem_scores = None
+                    for idx, (doc, conv_hit) in enumerate(rescued_pairs):
+                        sem = float(sem_scores[idx]) if sem_scores is not None else None
+                        summary_list.append(
+                            RecallHit(
+                                document=doc,
+                                score=min(0.88, conv_hit.score * 0.92),
+                                lexical_score=conv_hit.lexical_score,
+                                fuzzy_score=conv_hit.fuzzy_score,
+                                semantic_score=sem,
+                                rarity_score=conv_hit.rarity_score,
+                                direct_match=False,
+                                matched_terms=conv_hit.matched_terms,
+                                contextual_reason="verbatim_source_match",
+                            )
+                        )
+                    changed = True
+                if changed:
+                    has_current = bool(conversation_hits) or any(
+                        h.document.source_layer in {"event", "period", "group"}
+                        for h in summary_list
+                    )
+                    summary_list.sort(
+                        key=lambda hit: (
+                            hit.document.source_layer == "legacy" and has_current,
+                            -hit.score,
+                            -int(hit.direct_match),
+                            hit.document.date_from,
+                            hit.document.document_id,
+                        )
+                    )
+                    summary_hits = tuple(summary_list)
 
         # The first pass is summary-only.  Event/period and cognition are two
         # bounded lanes: neither may erase the other merely because their raw
@@ -627,35 +754,47 @@ class MultiSourceRecallIndex(EventRecallIndex):
             decisions.append(RecallDecision(hit, "eliminated", reason))
 
         if selected:
-            for hit in conversation_hits:
-                decisions.append(
-                    RecallDecision(
-                        hit=hit,
-                        decision="eliminated",
-                        reason=(
-                            "overlapping_source_evidence"
-                            if hit.document.source_message_ids
-                            and any(
-                                len(
-                                    set(hit.document.source_message_ids).intersection(
-                                        summary_sources
-                                    )
-                                )
-                                / max(
-                                    1,
-                                    len(
-                                        set(hit.document.source_message_ids).union(
-                                            summary_sources
-                                        )
-                                    ),
-                                )
-                                >= 0.5
-                                for summary_sources in summary_source_sets
-                            )
-                            else "raw_reserved_for_source_fallback"
-                        ),
+            decision_budget = max(40, limit * 8)
+            max_eliminated = max(0, decision_budget - len(selected))
+            already_eliminated = sum(1 for item in decisions if item.decision != "selected")
+            remaining_eliminated = max(0, max_eliminated - already_eliminated)
+            if remaining_eliminated > 0 and conversation_hits:
+                # When an event/thread and a raw window point to substantially
+                # the same source, the narrative memory is the context candidate
+                # and the raw window remains only a possible evidence source.
+                summary_source_sets = [
+                    set(hit.document.source_message_ids)
+                    for hit in considered_hits
+                    if hit.document.source_layer in {"event", "period"}
+                    and hit.document.source_message_ids
+                ]
+                summary_sizes = [len(s) for s in summary_source_sets]
+                mid_to_summaries: dict[str, list[int]] = defaultdict(list)
+                for idx, summary_sources in enumerate(summary_source_sets):
+                    for mid in summary_sources:
+                        mid_to_summaries[mid].append(idx)
+                for hit in conversation_hits[:remaining_eliminated]:
+                    mids = set(hit.document.source_message_ids)
+                    reason = "raw_reserved_for_source_fallback"
+                    if mids and mid_to_summaries:
+                        overlap_counts = Counter(
+                            idx
+                            for mid in mids
+                            for idx in mid_to_summaries.get(mid, ())
+                        )
+                        len_hit = len(mids)
+                        if any(
+                            inter / max(1, len_hit + summary_sizes[idx] - inter) >= 0.5
+                            for idx, inter in overlap_counts.items()
+                        ):
+                            reason = "overlapping_source_evidence"
+                    decisions.append(
+                        RecallDecision(
+                            hit=hit,
+                            decision="eliminated",
+                            reason=reason,
+                        )
                     )
-                )
         else:
             # No summary view matched.  Return a tiny set of disjoint raw
             # windows so evidence expansion can still expose authoritative

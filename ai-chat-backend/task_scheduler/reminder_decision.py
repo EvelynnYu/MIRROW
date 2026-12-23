@@ -64,6 +64,7 @@ async def generate_decision(*, material: str, persona: str, session_id: str,
     from context_builder.channel_projection import backend_turn
     from proactive_band_touch import output_instruction
     from proactive_checkup import output_instruction as checkup_instruction
+    from open_loops.sidecar import WANDER_OPEN_LOOP_INSTRUCTION, apply_open_loop_updates
     from llm_client import call_llm_api_flash
 
     built = await ContextBuilder.build("REMINDER_PUSH", persona=persona, mood="",
@@ -71,11 +72,21 @@ async def generate_decision(*, material: str, persona: str, session_id: str,
                                        session_id=session_id)
     messages = assemble_context_result(built)
     messages.append(backend_turn(DECISION_CONTRACT + output_instruction() + '\n' + checkup_instruction()
-                                + '本入口将查岗与排期动作写入 task_action 字符串。'))
+                                + '本入口将查岗与排期动作写入 task_action 字符串。\n' + WANDER_OPEN_LOOP_INSTRUCTION))
     response = await call_llm_api_flash(messages, temperature=0.7, enable_thinking=True,
                                        usage_tag=usage_tag, json_mode=True)
     commit_context_result(built)
-    parsed = parse_decision(str(response.get("content") or ""), hard_alarm=hard_alarm)
+    raw_content = str(response.get("content") or "")
+    parsed = parse_decision(raw_content, hard_alarm=hard_alarm)
+    try:
+        dec_text = raw_content.strip()
+        if dec_text.startswith("```json") and dec_text.endswith("```"):
+            dec_text = dec_text[7:-3].strip()
+        raw_obj = json.loads(dec_text)
+        if isinstance(raw_obj, dict) and raw_obj.get("open_loop_updates"):
+            apply_open_loop_updates(raw_obj.get("open_loop_updates"), source="reminder_push")
+    except Exception:
+        pass
     parsed.update(thinking=str(response.get("reasoning") or ""), model_source=response.get("model_source"))
     return parsed
 

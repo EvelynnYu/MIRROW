@@ -54,6 +54,7 @@ class DayRepairPlan:
     retained_event_ids: tuple[str, ...] = ()
     effective_batch_ids: tuple[str, ...] = ()
     formal_box_upgrade: bool = False
+    force_rebuild: bool = False
 
     @property
     def ready(self) -> bool:
@@ -246,6 +247,7 @@ class DayRepairPlanner:
         active_date: str,
         completed_before_active_date: str,
         formal_box_upgrade: bool = False,
+        force_rebuild: bool = False,
     ) -> DayRepairPlan:
         active_date, cutoff = self._validate_completed_date(
             active_date, completed_before_active_date
@@ -270,8 +272,16 @@ class DayRepairPlanner:
             active_date
         )
         authority_digest = day_authority_digest(base_day)
-        retained = reusable_batches(self.memory_db_path, self.source, base_day,
-                                    namespace=source_namespace)
+        retained = (
+            {}
+            if force_rebuild
+            else reusable_batches(
+                self.memory_db_path,
+                self.source,
+                base_day,
+                namespace=source_namespace,
+            )
+        )
         retained_batch_ids = tuple(item[0].batch.batch_id for item in retained.values())
         retained_event_ids = tuple(sorted(eid for item in retained.values() for eid in item[1]))
         previous_event_ids = tuple(eid for eid in previous_event_ids if eid not in set(retained_event_ids))
@@ -285,6 +295,7 @@ class DayRepairPlanner:
                 "retained_batch_ids": retained_batch_ids,
                 "base_encoder_version": self.replay_config.encoder_version,
                 **({'formal_box_upgrade': True} if formal_box_upgrade else {}),
+                **({'force_rebuild': True} if force_rebuild else {}),
                 "prompt_version": (base_day.batches[0].batch.prompt_version
                     if base_day.batches and base_day.batches[0].batch.prompt_version.startswith('formal-box-')
                     else self.replay_config.prompt_version),
@@ -322,7 +333,11 @@ class DayRepairPlanner:
             self.memory_db_path, base_day, source_namespace=source_namespace,
             authority_digest=authority_digest,
         )
-        if not invalid_event_ids and not coverage.source_changed and not (formal_box_upgrade and repair_day.batches):
+        if (
+            not invalid_event_ids
+            and not coverage.source_changed
+            and not ((formal_box_upgrade or force_rebuild) and repair_day.batches)
+        ):
             status = "not_needed"
         elif incomplete_batch_count:
             status = "blocked_incomplete_batches"
@@ -350,6 +365,7 @@ class DayRepairPlanner:
             retained_event_ids=retained_event_ids,
             effective_batch_ids=effective_batch_ids,
             formal_box_upgrade=formal_box_upgrade,
+            force_rebuild=force_rebuild,
         )
 
 

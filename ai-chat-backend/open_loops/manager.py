@@ -34,6 +34,7 @@ _SUFFIX_PATTERNS = (
     re.compile(r"\s*\(很久没再留意[,，]\s*正慢慢淡出\)\s*$"),
     re.compile(r"\s*\(之前记下的近况原话已变动或暂不可核对\)\s*$"),
     re.compile(r"\s*\([^()]*确认进展[:：][^()]*\)\s*$"),
+    re.compile(r"\s*\((?:记于|更新于)[^()]*\)\s*$"),
 )
 
 
@@ -43,7 +44,7 @@ def normalize_loop_reference(text: str) -> str:
     if not value:
         return ""
     value = re.sub(r"^\s*[-•*]\s+", "", value)
-    for _ in range(3):
+    for _ in range(4):
         changed = False
         stripped = _ACTION_PREFIX_RE.sub("", value, count=1).strip()
         if stripped != value:
@@ -55,7 +56,7 @@ def normalize_loop_reference(text: str) -> str:
                 changed = True
         if not changed:
             break
-    for _ in range(3):
+    for _ in range(4):
         prev = value
         for pattern in _SUFFIX_PATTERNS:
             value = pattern.sub("", value).strip()
@@ -168,7 +169,7 @@ class OpenLoopStore:
             (f"olt_{uuid.uuid4().hex[:16]}", loop_id, action, from_status, to_status, reason, occurred_at or _now_iso()),
         )
 
-    def hold(self, content: str) -> dict:
+    def hold(self, content: str, *, reason: str = "") -> dict:
         text = (content or "").strip()
         if not text:
             raise ValueError("挂念内容不能为空")
@@ -184,7 +185,7 @@ class OpenLoopStore:
                 """,
                 (loop_id, text, now, now, now),
             )
-            self._append_transition(conn, loop_id, "hold", "", "active", occurred_at=now)
+            self._append_transition(conn, loop_id, "hold", "", "active", str(reason or ""), now)
         return self.get(loop_id)
 
     def get(self, loop_id: str) -> Optional[dict]:
@@ -268,7 +269,7 @@ class OpenLoopStore:
                 return partial_matches[0]
         raise ValueError("请用要调整的那条挂念的原句，重名时请带上挂念编号")
 
-    def revise(self, loop_id: str, content: str) -> Optional[dict]:
+    def revise(self, loop_id: str, content: str, *, reason: str = "") -> Optional[dict]:
         text = (content or "").strip()
         if not text:
             raise ValueError("修改后的挂念内容不能为空")
@@ -286,10 +287,10 @@ class OpenLoopStore:
                 (text, now, now, loop_id),
             )
             if cur.rowcount:
-                self._append_transition(conn, loop_id, "revise", str(old[0] if old else ""), "active", occurred_at=now)
+                self._append_transition(conn, loop_id, "revise", str(old[0] if old else ""), "active", str(reason or ""), now)
         return self.get(loop_id) if cur.rowcount else None
 
-    def snooze(self, loop_id: str, wake_at: str) -> Optional[dict]:
+    def snooze(self, loop_id: str, wake_at: str, *, reason: str = "") -> Optional[dict]:
         wake = (wake_at or "").strip()
         if not wake:
             raise ValueError("暂放挂念需要指定时间（wake_at）")
@@ -310,10 +311,10 @@ class OpenLoopStore:
                 (wake, now, now, loop_id),
             )
             if cur.rowcount:
-                self._append_transition(conn, loop_id, "snooze", str(old[0] if old else ""), "snoozed", wake, now)
+                self._append_transition(conn, loop_id, "snooze", str(old[0] if old else ""), "snoozed", str(reason or wake), now)
         return self.get(loop_id) if cur.rowcount else None
 
-    def release(self, loop_id: str) -> Optional[dict]:
+    def release(self, loop_id: str, *, reason: str = "") -> Optional[dict]:
         now = _now_iso()
         with self._connect() as conn:
             old = conn.execute("SELECT status FROM open_loops WHERE id=?", (loop_id,)).fetchone()
@@ -326,10 +327,10 @@ class OpenLoopStore:
                 (now, now, loop_id),
             )
             if cur.rowcount:
-                self._append_transition(conn, loop_id, "release", str(old[0] if old else ""), "resolved", occurred_at=now)
+                self._append_transition(conn, loop_id, "release", str(old[0] if old else ""), "resolved", str(reason or ""), now)
         return self.get(loop_id) if cur.rowcount else None
 
-    def reinforce(self, loop_id: str) -> Optional[dict]:
+    def reinforce(self, loop_id: str, *, reason: str = "") -> Optional[dict]:
         """Keep an existing concern alive without rewriting its content."""
         now = _now_iso()
         with self._connect() as conn:
@@ -343,7 +344,7 @@ class OpenLoopStore:
                 (now, now, loop_id),
             )
             if cur.rowcount:
-                self._append_transition(conn, loop_id, "reinforce", str(old[0] if old else ""), "active", occurred_at=now)
+                self._append_transition(conn, loop_id, "reinforce", str(old[0] if old else ""), "active", str(reason or ""), now)
         return self.get(loop_id) if cur.rowcount else None
 
     def _wake_due(self) -> None:

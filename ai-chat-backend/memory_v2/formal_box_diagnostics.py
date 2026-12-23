@@ -4,7 +4,7 @@ from collections import Counter
 from .formal_box_policy import DRAFT_VERSION, FINAL_VERSION
 
 _STAGES = {DRAFT_VERSION: 'draft', FINAL_VERSION + ':groups': 'groups',
-           FINAL_VERSION + ':summaries': 'summaries'}
+           FINAL_VERSION + ':summaries': 'summaries', FINAL_VERSION + ':day_nodes': 'day_nodes'}
 _STATUSES = {'contract_error', 'checkpoint_error', 'provider_error', 'source_changed'}
 _RECOVERY = {'bounded_contract_repair', 'contract_repair_exhausted'}
 _LABELS = {
@@ -35,6 +35,7 @@ _CODES = {
     'formal_box_evidence_ref': 'source_reference', 'formal_summary_batch_evidence_ref': 'source_reference',
     'formal_summary_box_id': 'box_membership', 'formal_summary_missing_box': 'box_membership',
     'formal_summary_group_changed': 'box_membership',
+    'formal_day_nodes_box_id': 'box_membership',
     'formal_box_output_unknown': 'output_unknown', 'formal_box_provider_failed': 'provider_failed',
     'formal_box_output_truncated': 'output_truncated',
     'JSONDecodeError': 'json_invalid',
@@ -46,7 +47,8 @@ for _code in ('formal_groups_root', 'formal_groups_activity', 'formal_groups_box
               'formal_box_root', 'formal_box_fields', 'formal_box_text_required', 'formal_box_behavior',
               'formal_box_participants', 'formal_box_subject_missing', 'formal_box_receipt_subject',
               'formal_box_category', 'formal_box_keywords', 'formal_box_owned_parts_required',
-              'formal_summary_root', 'formal_summary_fields', 'formal_summary_quotes'):
+              'formal_summary_root', 'formal_summary_fields', 'formal_summary_quotes',
+              'formal_day_nodes_root', 'formal_day_nodes_fields'):
     _CODES[_code] = 'fields'
 for _code in ('formal_box_checkpoint_identity', 'formal_box_output_changed', 'formal_box_source_manifest',
               'formal_summary_batch_plan_invalid', 'formal_summary_batch_plan_identity',
@@ -100,7 +102,8 @@ def failure_description(diagnostic):
     item = project_formal_failure(diagnostic)
     if not item:
         return ''
-    stage = {'draft': '关闭盒摘要', 'groups': '日末分盒', 'summaries': '正式盒摘要'}[item['stage']]
+    stage = {'draft': '关闭盒摘要', 'groups': '日末分盒', 'summaries': '正式盒摘要',
+             'day_nodes': '整日事件节点'}[item['stage']]
     batch = item.get('summary_batch_index')
     if batch:
         stage += f'第{batch}批'

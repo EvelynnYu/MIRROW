@@ -69,7 +69,14 @@ def prompt(context):
     lines = ["\n今晚也回看一下这段时间留在心里的事："]
     for ref, item in context["refs"].items():
         state = "（暂时放着）" if item["status"] == "snoozed" else ""
-        lines.append(f"{ref}：{item['content']}{state}")
+        updated = str(item.get("updated_at") or "").strip()
+        updated_note = ""
+        if updated:
+            from context_builder.provider_event_humanizer import format_local_clock
+
+            updated_clock = format_local_clock(updated, seconds=False) or updated
+            updated_note = f"（上次更新：{updated_clock}）"
+        lines.append(f"{ref}：{item['content']}{state}{updated_note}")
         if item.get('latest_progress') and item.get('progress_source_current'):
             from context_builder.provider_event_humanizer import format_local_clock
 
@@ -89,6 +96,9 @@ def prompt(context):
             "对照今天的原话，先看已有条目哪些要改写、延续、暂放或放下；同时回看今天有没有值得带到接下来几天继续留在心上的新牵挂、新念头或自我提醒，有就用 hold 记下（每次最多三条），确实都没有再填 []。",
             "action 为 hold/revise/reinforce/snooze/release/update_progress；"
             "已有条目用 ref 填编号（如 O1），hold 或 revise 用 content 写一句自然短话，reason 简述选择，snooze 写明将来的 wake_at。",
+            "hold 或 revise 写内容时带上具体月日或客观状态名（如“12月22日复查”“周末前确认”），写出明确日期，方便跨天回看仍一目了然。",
+            "仅在确认一条长线挂念仍需重点延续时使用 reinforce；原样持续着、无需改动的条目直接留空即可，不必逐条机械续期。",
+            "已经做完、确认落空或时点已过的短期计划与已完成事件，及时用 release 放下，让列表保持新鲜聚焦。",
             "source_message_ids 引用支持本次选择的今日消息；只有人类伙伴亲口更新自身近况时，"
             "附带 fact_source_message_ids 与一句简短客观的 latest_progress（不必重复整段改写后的正文）；不更新近况时可省略。",
         ])

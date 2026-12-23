@@ -6,12 +6,14 @@ from zoneinfo import ZoneInfo
 from memory_v2.trace_store import default_trace_db_path
 from time_utils import parse_ts, TIMEZONE
 
+from itertools import islice
 from .base_tool import ToolResult, ToolStatus
 from .bookshelf_images import _attachments
+from . import recall_original as _recall_original
 from .recall_original import (
+    _anchor_active_date,
     _expand_hit_neighbors,
     _matching_originals,
-    _open_originals,
     _original_hit,
     _spoken_text,
     format_original_group,
@@ -25,15 +27,24 @@ def _origin_query(db):
         tables = {r[0] for r in db.execute("SELECT name FROM turns.sqlite_master WHERE type='table'")}
     except sqlite3.OperationalError:
         return ''
-    if 'memory_recall_traces' not in tables:
-        return ''
-    query = """SELECT user_message_id FROM turns.memory_recall_traces
-               WHERE session_id=:session AND assistant_message_id=:reply"""
-    if 'memory_recall_message_bindings' in tables:
-        query += """ UNION SELECT t.user_message_id FROM turns.memory_recall_message_bindings b
-                     JOIN turns.memory_recall_traces t ON t.trace_id=b.trace_id
-                     WHERE t.session_id=:session AND b.message_id=:reply"""
-    return query
+    parts = []
+    if 'memory_recall_traces' in tables:
+        parts.append(
+            "SELECT user_message_id FROM turns.memory_recall_traces "
+            "WHERE session_id=:session AND assistant_message_id=:reply"
+        )
+    if 'memory_recall_message_bindings' in tables and 'memory_recall_traces' in tables:
+        parts.append(
+            "SELECT t.user_message_id FROM turns.memory_recall_message_bindings b "
+            "JOIN turns.memory_recall_traces t ON t.trace_id=b.trace_id "
+            "WHERE t.session_id=:session AND b.message_id=:reply"
+        )
+    if 'memory_recall_turn_links' in tables:
+        parts.append(
+            "SELECT user_message_id FROM turns.memory_recall_turn_links "
+            "WHERE session_id=:session AND reply_message_id=:reply"
+        )
+    return " UNION ".join(parts)
 
 
 def _reply_origin(db, query, reply):
@@ -42,7 +53,7 @@ def _reply_origin(db, query, reply):
     ids = {r[0] for r in db.execute(query, {'session': reply['session_id'], 'reply': reply['message_id']}) if r[0]}
     if len(ids) != 1:
         return None
-    row = db.execute("""SELECT * FROM conversation_messages WHERE session_id=? AND message_id=? AND role='user'
+    row = db.execute("""SELECT rowid AS original_rowid, * FROM conversation_messages WHERE session_id=? AND message_id=? AND role='user'
                         AND (local_stamp(timestamp),rowid)<(local_stamp(?),?)""",
                      (reply['session_id'], ids.pop(), reply['timestamp'], reply['original_rowid'])).fetchone()
     if row is None:
@@ -63,18 +74,38 @@ def _render(hit, origin=False):
     return f'{stamp} {label}（#{mid}）{attachment}\n{excerpt or "〔附图消息〕"}'
 
 
-def read_matching_turns(session_id, current_id, clues, *, role, earliest, limit):
-    # Keep only the best visible groups. A later single-clue repetition must
-    # not crowd an older exchange where both people supplied different clues.
+def read_matching_turns(session_id, current_id, clues, *, role, earliest, limit, db_path=None,
+                        exclude_current_active_day=True):
+    # Keep only the best visible groups. When full matches exist across all clues,
+    # suppress weaker partial matches so space-separated web-style searches stay sharp.
     groups = {}
     folded = tuple(clue.casefold() for clue in clues)
-    with closing(_open_originals()) as db:
+    with closing(_recall_original._open_originals(db_path)) as db:
+        exclude_active_date = _anchor_active_date(db, session_id, current_id) if exclude_current_active_day else ''
         query = _origin_query(db)
         anchor_cutoff = db.execute(
             "SELECT local_stamp(timestamp), rowid FROM conversation_messages WHERE session_id=? AND message_id=?",
             (session_id, current_id),
         ).fetchone()
-        matches = _matching_originals(db, session_id, current_id, clues, role=role, earliest=earliest)
+        full_role_matches = (
+            list(islice(
+                _matching_originals(
+                    db, session_id, current_id, clues, role=role, earliest=earliest,
+                    exclude_active_date=exclude_active_date, require_all_terms=True,
+                ),
+                limit,
+            ))
+            if role and len(clues) >= 2
+            else []
+        )
+        matches = (
+            full_role_matches
+            if full_role_matches
+            else _matching_originals(
+                db, session_id, current_id, clues, role=role, earliest=earliest,
+                exclude_active_date=exclude_active_date,
+            )
+        )
         for order, item in enumerate(matches):
             row, stamp, body, _ = item
             origin = _reply_origin(db, query, row)
@@ -94,8 +125,14 @@ def read_matching_turns(session_id, current_id, clues, *, role, earliest, limit)
             if len(groups) == limit and all(g[0][0] == -len(clues) for g in groups.values()):
                 break
 
+        selected_values = list(groups.values())
+        if selected_values:
+            best_score = min(g[0][0] for g in selected_values)
+            if best_score == -len(clues):
+                selected_values = [g for g in selected_values if g[0][0] == -len(clues)]
+
         expanded_entries = []
-        for _, hit, parent, hit_src, parent_src in sorted(groups.values()):
+        for _, hit, parent, hit_src, parent_src in sorted(selected_values):
             before_src, after_src = (parent_src, hit_src) if parent_src is not None else (hit_src, hit_src)
             prev_turns, _ = _expand_hit_neighbors(
                 db,

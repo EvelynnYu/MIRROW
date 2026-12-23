@@ -82,7 +82,7 @@ async def run(rows, *, path, rid, source_date, session_id, evidence, other_evide
                                                        source_date, findings)
                 if integrated:
                     habit_book_materials.attach(material, packets)
-                material['payload']['writing_task'] = ('写下这次要更新的《世界书》词条。没有变化就返回 {"changes":[]}。'
+                material['payload']['writing_task'] = ('写下这次要更新的《世界书》稳定事实、背景或约定词条；个人情感与单日经过留给其他书或记忆库。没有变化就返回 {"changes":[]}。'
                     if domain == 'world' else WRITING_TASK.format(book=BOOK_NAMES[domain]))
                 material['messages'] = messages(context['persona'], material['payload'], integrated_habits=integrated)
                 return material

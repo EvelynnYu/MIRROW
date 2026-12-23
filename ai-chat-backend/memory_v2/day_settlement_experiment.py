@@ -33,6 +33,7 @@ class FlashDaySettlementModelAdapter:
         self.completion_tokens = 0
         self.total_tokens = 0
         self.review_call_count = 0
+        self.last_call_usage: dict[str, int] = {}
 
     async def review_continuations(self, store, plan, judgments, *, allow_call=True):
         from .continuation_review import review
@@ -74,6 +75,7 @@ class FlashDaySettlementModelAdapter:
     async def _call(self, **kwargs: Any) -> str:
         from .experiment import _call_flash_once
 
+        self.last_call_usage = {}
         provider = await _call_flash_once(
             kwargs["messages"],
             max_tokens=int(kwargs["max_tokens"]),

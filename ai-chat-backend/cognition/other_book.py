@@ -21,9 +21,50 @@ def entities():
     return result
 
 
-def register(name, entity_type, aliases=None):
-    if not isinstance(name, str) or not name.strip() or name.strip().casefold() in {"k", "镜影", "k和用户", "k与用户", "双方", "我们的关系", "k 与用户"} or (isinstance(name, str) and re.search(r"(?:助手|用户)\s*(?:和|与|及|&).*(?:助手|用户)", name, re.I)):
+
+_CREDENTIAL_PATTERNS = (
+    ("private_key", re.compile(r"-----BEGIN\s+(?:[A-Z0-9]+\s+)?PRIVATE KEY-----", re.IGNORECASE)),
+    ("bearer_token", re.compile(r"\bBearer\s+[A-Za-z0-9._~+/=-]{20,}\b", re.IGNORECASE)),
+    ("api_token", re.compile(r"\b(?:sk-[A-Za-z0-9_-]{20,}|gh[pousr]_[A-Za-z0-9]{20,}|AKIA[0-9A-Z]{16})\b")),
+    ("secret_assignment", re.compile(
+        r"(?:\b(?:password|passwd|pwd|secret|token|api[ _-]?key|access[ _-]?key)\b"
+        r"|密码|密钥|令牌|访问令牌)\s*[:=：]\s*[\"']?[^\s\"',;]{12,}",
+        re.IGNORECASE,
+    )),
+)
+
+
+def _detect_credential_category(text: str):
+    import unicodedata
+    if not isinstance(text, str):
+        return None
+    normalized = unicodedata.normalize("NFKC", text)
+    for category, pattern in _CREDENTIAL_PATTERNS:
+        if pattern.search(normalized):
+            return category
+    return None
+
+
+def validate_entity_name(name):
+    """Validate an other-book entity name against reservation and safety rules."""
+    if not isinstance(name, str):
         raise books.BookError("请使用实体名称；助手 是认知主体，镜影不是固定实体名")
+    clean = name.strip()
+    if (
+        not clean
+        or clean.casefold() in {"k", "ai", "助手", "镜影", "k和用户", "k与用户", "双方", "我们的关系", "k 与用户"}
+        or re.search(r"(?:K|AI|助手|用户|人类伙伴)\s*(?:和|与|及|&).*(?:K|AI|助手|用户|人类伙伴)", clean, re.I)
+    ):
+        raise books.BookError("请使用实体名称；助手 是认知主体，镜影不是固定实体名")
+    if len(clean) > 64 or len(clean.splitlines()) != 1 or any(ord(c) < 32 for c in clean):
+        raise books.BookError("实体名称需为 1 至 64 字的单行有效文字")
+    if _detect_credential_category(clean):
+        raise books.BookError("实体名称无效：请填写不含凭据的称呼")
+    return clean
+
+
+def register(name, entity_type, aliases=None):
+    clean = validate_entity_name(name)
     if entity_type not in {"human", "silicon", "other"}:
         raise books.BookError("实体类型无效")
     aliases = aliases or []
@@ -32,13 +73,13 @@ def register(name, entity_type, aliases=None):
     with books.LOCK:
         from .entity_names import resolve_name, validate_aliases
         known = entities()
-        if resolve_name(name, known):
+        if resolve_name(clean, known):
             raise books.BookError("名称已登记，请选择已有实体；不同实体请使用可区分的名称")
-        aliases = validate_aliases(name, aliases, known)
+        aliases = validate_aliases(clean, aliases, known)
         path = books.ROOT / "data" / "other_book_entities.json"
         extra = json.loads(path.read_text(encoding="utf-8")) if path.exists() else {}
         rid = "entity_" + uuid.uuid4().hex[:16]
-        extra[rid] = {"id": rid, "name": name.strip(), "type": entity_type, "aliases": list(dict.fromkeys(a.strip() for a in aliases if a.strip() and a.strip() != '镜影'))}
+        extra[rid] = {"id": rid, "name": clean, "type": entity_type, "aliases": list(dict.fromkeys(a.strip() for a in aliases if a.strip() and a.strip() != '镜影'))}
         books.atomic_text(path, json.dumps(extra, ensure_ascii=False, indent=2))
         return extra[rid]
 

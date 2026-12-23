@@ -21,8 +21,8 @@ class SummaryBatch:
     payload_bytes: int
 
 
-def whole_batch(rows, groups):
-    request = messages(rows, groups)
+def whole_batch(rows, groups, *, include_nodes: bool = True):
+    request = messages(rows, groups, include_nodes=include_nodes)
     return SummaryBatch(groups, request, len(request[1]['content'].encode('utf8')))
 
 
@@ -41,11 +41,11 @@ def _pack(base, system, materials, first, groups):
     return SummaryBatch(subset, [system, {'role': 'user', 'content': content}], len(content.encode('utf8')))
 
 
-def plan_batches(rows, groups, *, target_bytes=TARGET_BYTES):
+def plan_batches(rows, groups, *, target_bytes=TARGET_BYTES, include_nodes: bool = True):
     """The byte target packs boxes, never truncates or splits a single box."""
     if target_bytes <= 0:
         raise ValueError('formal_summary_batch_target')
-    request = messages(rows, groups)
+    request = messages(rows, groups, include_nodes=include_nodes)
     base = json.loads(request[1]['content'])
     batches, pending = [], []
     for box in base['box_materials']:
@@ -59,15 +59,15 @@ def plan_batches(rows, groups, *, target_bytes=TARGET_BYTES):
     return tuple(batches)
 
 
-def resume_batches(rows, groups, *, checkpoint, target_bytes=TARGET_BYTES):
+def resume_batches(rows, groups, *, checkpoint, target_bytes=TARGET_BYTES, include_nodes: bool = True):
     """Freeze request boundaries before dispatch; tuning cannot resend old work."""
     path = checkpoint.path.with_suffix('.batches.json')
-    whole = whole_batch(rows, groups)
+    whole = whole_batch(rows, groups, include_nodes=include_nodes)
     try:
         saved = json.loads(path.read_text('utf8'))
     except FileNotFoundError:
         # Old whole returns and unknown calls keep their original request.
-        batches = (whole,) if checkpoint.path.exists() else plan_batches(rows, groups, target_bytes=target_bytes)
+        batches = (whole,) if checkpoint.path.exists() else plan_batches(rows, groups, target_bytes=target_bytes, include_nodes=include_nodes)
         plan = {'box_batches': [[box['box_id'] for box in batch.groups['boxes']] for batch in batches],
                 'request_digests': [_digest(batch.messages) for batch in batches]}
         atomic_write(path, {'identity': checkpoint.identity, 'plan': plan, 'plan_digest': _digest(plan)})

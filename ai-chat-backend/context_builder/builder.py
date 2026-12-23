@@ -94,7 +94,7 @@ _DYNAMIC_LAST_RECIPES = {"FULL_CHAT"}
 
 # Affect v2 原料段是职责单一的客观神经元。它们永远位于 dynamic tail；
 # engine_mode=shadow/disabled 时只保留 preview，不混入 AI prompt。
-_AFFECT_SECTIONS = {"emotion_self", "emotion_resonance", "open_loops_v2"}
+_AFFECT_SECTIONS = {"emotion_self", "emotion_resonance"}
 
 
 def resolve_section_placement(section: RecipeSection) -> str:
@@ -430,7 +430,7 @@ class ContextBuilder:
 
     async def _recall_memory_v2_enabled(self) -> Optional[str]:
         """Return a V2 replacement, or None when legacy memory must remain."""
-
+        recall_timeout = 18.0
         try:
             from memory_v2.context_shadow import (
                 memory_v2_context_mode,
@@ -442,6 +442,12 @@ class ContextBuilder:
             self._memory_v2_attempted = True
             from time_utils import now_date
 
+            raw_timeout = os.environ.get("MIRROW_MEMORY_V2_RECALL_TIMEOUT_SECONDS", "18.0")
+            try:
+                recall_timeout = max(1.0, float(raw_timeout))
+            except (TypeError, ValueError):
+                recall_timeout = 18.0
+
             recall_kwargs = {
                 "reference_date": date.fromisoformat(now_date()),
                 "current_message_id": str(self._kwargs.get("current_message_id") or ""),
@@ -452,10 +458,13 @@ class ContextBuilder:
                 recall_kwargs["exclude_message_ids"] = excluded_memory_ids
             if self._kwargs.get("private_chat_turn"):
                 recall_kwargs["chat_images"] = []
-            observation, text = await asyncio.to_thread(
-                recall_context_from_environment,
-                str(self._kwargs.get("memory_query") or self._kwargs.get("user_message") or self._kwargs.get("context_query") or ""),
-                **recall_kwargs,
+            observation, text = await asyncio.wait_for(
+                asyncio.to_thread(
+                    recall_context_from_environment,
+                    str(self._kwargs.get("memory_query") or self._kwargs.get("user_message") or self._kwargs.get("context_query") or ""),
+                    **recall_kwargs,
+                ),
+                timeout=recall_timeout,
             )
             status = str(observation.get("status") or "error")
             self._sections["memory_v2"] = ""
@@ -469,6 +478,25 @@ class ContextBuilder:
                 self._recalled_images = recall_kwargs.get("chat_images", [])
                 return text
             return None
+        except asyncio.TimeoutError:
+            logger.warning(
+                "Memory V2 recall timed out after %.1fs (recipe=%s); keeping context without auto recall",
+                recall_timeout,
+                self._recipe_key or self._recipe_name or "unknown",
+            )
+            self._memory_v2_attempted = True
+            self._memory_v2_authoritative = True
+            self._sections["memory_v2"] = ""
+            self._section_status["memory_v2"] = {
+                "status": "timeout",
+                "injected": False,
+                "timeout_seconds": recall_timeout,
+            }
+            self._ingredient_diagnostics["memory_v2"] = {
+                "source": "memory_v2.context_shadow.recall_context_from_environment",
+                "timeout_seconds": recall_timeout,
+            }
+            return ""
         except Exception as exc:
             self._memory_v2_attempted = True
             self._sections["memory_v2"] = ""
@@ -591,14 +619,6 @@ class ContextBuilder:
                 from .provider_presentation import covered_persona_anchor
                 return "" if covered_persona_anchor(self._sections.get('persona', ''), anchor) else anchor
             return ""
-        if (name == "open_loops" and self._affect_mode == "enabled"
-                and self._inspection_recipe is not None
-                and any(s.ingredient == "open_loops_v2"
-                        for s in self._inspection_recipe.sections)):
-            # Suppress the legacy slot only when this recipe actually supplies
-            # its replacement. Push recipes can enable Affect without a v2
-            # loop slot; suppressing both loses existing source-backed concerns.
-            return ""
         if name in {"emotion_self", "emotion_resonance"}:
             try:
                 from affect import get_affect_service
@@ -629,7 +649,7 @@ class ContextBuilder:
                 selected = select_open_loops(
                     recipe=self._recipe_key or self._recipe_name,
                     user_message=str(self._kwargs.get("user_message") or self._kwargs.get("context_query") or ""),
-                    mode=self._affect_mode,
+                    mode="enabled",
                     char_budget=int(settings.get("open_loop_char_budget", 3200)),
                     foreground_limit=int(settings.get("open_loop_foreground_limit", 6)),
                     related_limit=int(settings.get("open_loop_related_limit", 3)),
@@ -638,8 +658,7 @@ class ContextBuilder:
                     turn_id=str(self._kwargs.get("current_message_id") or ""),
                 )
                 self._kwargs["affect_open_loop_selection"] = selected
-                # shadow branch in _build_from_recipe records preview while skipping injection.
-                return selected.get("preview_text", "")
+                return selected.get("text", "")
             except Exception as exc:
                 logger.debug("affect open loop section unavailable: %s", type(exc).__name__)
                 return ""

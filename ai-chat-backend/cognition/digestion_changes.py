@@ -155,6 +155,15 @@ def normalize_change(change, domain, material):
                     resolved_ref = resolve_target_key(raw_ref, domain, mapping) if named else raw_ref.strip()
                     if resolved_ref in mapping:
                         raise books.BookError('新增主题不能指向已有主题')
+            if 'new_entity' in row:
+                if domain != 'other':
+                    raise books.BookError('仅他者书支持登记新人物')
+                if row.get('subject_id') not in (None, ''):
+                    raise books.BookError('登记新人物时不需要同时填写 subject_id')
+                row.pop('subject_id', None)
+                raw_title = row.get('title')
+                if raw_title is None or (isinstance(raw_title, str) and not raw_title.strip()):
+                    row['title'] = '概况'
             raw_title = row.get('title')
             if not isinstance(raw_title, str) or not raw_title.strip():
                 raise books.BookError('新增主题请提供 title')
@@ -165,6 +174,8 @@ def normalize_change(change, domain, material):
             row['title'] = clean_title
             row['targets'] = []
             return row
+        if 'new_entity' in row:
+            raise books.BookError('仅新增 op="create" 可附带 new_entity')
         if op == 'update':
             sources = []
             if 'id' in row:
@@ -222,6 +233,8 @@ def normalize_change(change, domain, material):
         row['targets'] = chosen
         return row
 
+    if 'new_entity' in row:
+        raise books.BookError('仅新增 op="create" 可附带 new_entity')
     if 'first_page_source' in row or not named:
         return row
     if 'ids' in row:
@@ -415,7 +428,7 @@ def prepare(raw, domain, material, *, first_page_notes=None):
     snapshot, mapping = material['snapshot'], material['target_map']
     named = material.get('target_mode') == 'named'
     changes = [normalize_change(change, domain, material) for change in changes]
-    used, plans, page_changes = set(), [], {}
+    used, plans, page_changes, pending_new_terms = set(), [], {}, {}
     if domain == 'other' and material.get('payload', {}).get('first_page_candidates'):
         changes, plans = first_pages.prepare(changes, material, first_page_notes if first_page_notes is not None else [])
     for change in changes:
@@ -473,16 +486,49 @@ def prepare(raw, domain, material, *, first_page_notes=None):
         if domain == 'other':
             if len(before) > 1:
                 raise books.BookError('他者主题只在同一对象页内归并')
-            subject = before[0]['subject_id'] if before else change.get('subject_id')
-            if named and before and change.get('subject_id', subject) != subject:
-                raise books.BookError('提交的人物与所选他者书页不一致')
-            from .other_book import entities
-            if not isinstance(subject, str) or subject not in entities():
-                raise books.BookError('新增他者认识需要已登记的 subject_id')
-            existing = before[0] if before else next((e for e in snapshot if e['subject_id'] == subject), None)
-            key = existing['entry_id'] if existing else subject
-            page = page_changes.setdefault(key, {'before': existing, 'subject': subject, 'changes': []})
-            page['changes'].append({'sections': [m['section'] for m in mapped], 'title': title, 'body': body})
+            if not before and change.get('new_entity') is not None:
+                if not any(row.get('source_kind') != 'recalled_summary' for row in material.get('source_map', [])):
+                    raise books.BookError('缺少当日真实经历，未新建人物档案')
+                from . import entity_names, new_entities
+                from .other_book import entities
+                known = entities()
+                spec = new_entities.validate_new_entity(change['new_entity'], known)
+                if spec['existing_subject_id']:
+                    subject = spec['existing_subject_id']
+                    if any(e['subject_id'] == subject for e in snapshot):
+                        raise books.BookError('该人物已有他者书页，修订请使用 update')
+                    plans[:] = [p for p in plans if not (p['data']['subject_id'] == subject and not p['before'])]
+                    page = page_changes.setdefault(subject, {'before': None, 'subject': subject, 'changes': []})
+                    page['changes'].append({'sections': [], 'title': title, 'body': body})
+                else:
+                    norm_name = entity_names.normalize(spec['name'])
+                    key = 'new_entity:' + norm_name
+                    terms = [norm_name, *(entity_names.normalize(a) for a in spec['aliases'])]
+                    for term in terms:
+                        owner = pending_new_terms.get(term)
+                        if owner is not None and owner != key:
+                            raise books.BookError('同批新人物的名称或别名存在冲突，请使用可区分的名称')
+                    if key in page_changes:
+                        prev_spec = page_changes[key]['new_entity']
+                        if prev_spec['type'] != spec['type']:
+                            raise books.BookError('同一新人物的类型不一致')
+                        prev_spec['aliases'] = list(dict.fromkeys([*prev_spec['aliases'], *spec['aliases']]))
+                    else:
+                        page_changes[key] = {'before': None, 'subject': '', 'new_entity': spec, 'changes': []}
+                    for term in terms:
+                        pending_new_terms[term] = key
+                    page_changes[key]['changes'].append({'sections': [], 'title': title, 'body': body})
+            else:
+                subject = before[0]['subject_id'] if before else change.get('subject_id')
+                if named and before and change.get('subject_id', subject) != subject:
+                    raise books.BookError('提交的人物与所选他者书页不一致')
+                from .other_book import entities
+                if not isinstance(subject, str) or subject not in entities():
+                    raise books.BookError('新增他者认识需要已登记的 subject_id')
+                existing = before[0] if before else next((e for e in snapshot if e['subject_id'] == subject), None)
+                key = existing['entry_id'] if existing else subject
+                page = page_changes.setdefault(key, {'before': existing, 'subject': subject, 'changes': []})
+                page['changes'].append({'sections': [m['section'] for m in mapped], 'title': title, 'body': body})
         else:
             if not before:
                 duplicate = next((e for e in snapshot if e['body'].strip() == body), None)
@@ -498,7 +544,14 @@ def prepare(raw, domain, material, *, first_page_notes=None):
         overview, facets = other_facets.split(entry['body']) if entry else ('', [])
         replacements = {}
         added = []
-        for change in page['changes']:
+        ordered_changes = list(page['changes'])
+        if not entry:
+            overviews = [c for c in ordered_changes if not c['sections'] and c['title'] == '概况']
+            if len(overviews) > 1:
+                raise books.BookError('同一人物不能重复新建概况')
+            if overviews:
+                ordered_changes = [overviews[0], *[c for c in ordered_changes if c is not overviews[0]]]
+        for change in ordered_changes:
             sections = change['sections']
             if '概况' in sections or (not overview and not sections):
                 overview = ' '.join(change['body'].splitlines())
@@ -513,12 +566,34 @@ def prepare(raw, domain, material, *, first_page_notes=None):
         body = overview + ''.join(f'\n\n## {title}\n{content}' for title, content in final)
         other_facets.validate(body)
         renames = {old_title: (val[0] if val is not None else None) for old_title, val in replacements.items()}
-        from .other_book import entities
-        data = dict(entry) if entry else {'name': entities()[page['subject']]['name'], 'revision': 'new',
-            'subject_id': page['subject'], 'knower_id': 'k', 'kind': 'interpretation'}
-        data.update(body=body)
-        data['topics'] = _retained_topics([entry] if entry else [], body, renames=renames)
-        plans.append({'domain': 'other', 'before': [entry] if entry else [], 'data': data})
+        if page.get('new_entity'):
+            spec = page['new_entity']
+            data = {
+                'name': spec['name'],
+                'revision': 'new',
+                'subject_id': '',
+                'knower_id': 'k',
+                'kind': 'interpretation',
+                'body': body,
+                'topics': [],
+            }
+            plans.append({
+                'domain': 'other',
+                'before': [],
+                'data': data,
+                'new_entity': {
+                    'name': spec['name'],
+                    'type': spec['type'],
+                    'aliases': list(spec['aliases']),
+                },
+            })
+        else:
+            from .other_book import entities
+            data = dict(entry) if entry else {'name': entities()[page['subject']]['name'], 'revision': 'new',
+                'subject_id': page['subject'], 'knower_id': 'k', 'kind': 'interpretation'}
+            data.update(body=body)
+            data['topics'] = _retained_topics([entry] if entry else [], body, renames=renames)
+            plans.append({'domain': 'other', 'before': [entry] if entry else [], 'data': data})
     titles = set()
     for plan in plans:
         data, before = plan['data'], plan['before']

@@ -78,6 +78,8 @@ async def decide(messages, visual_attachment=None, *, execution_contract='', con
     contract += '\n' + guidance()
     if continuous:
         contract += '\n【持续合作执行合同】当材料 collaboration.mode=continuous 时，你正在同一次合作中。本轮是一个短回应段；create/message/confirm/answer 后后台保存合作并等待真实新进展，届时自动把当前原房间交还给你。无需短等45秒、重复邀请或定时回访；reply_timing 此模式不占用聊天等待。visit_control=end 只结束本段，原单仍继续；none 且当前有待你决定的事项则保存为暂未决定，不反复催问。\n工作坊主要制作可打开、可互动的小应用：身体小组件、互动礼物、小玩具、日常小工具或旧作升级。作品可使用代码绘图和已有获准素材，公开版不含模型生图通路；真实交付仍以文件为准。\n新方案返回后读当前范围并 confirm，遇到真实问题用 answer；实际差异用 message 沿原单讨论。已确认后等待制作与适用检查，不因等待再次 create 或重复 message。delivery_brief 是系统准备的真实预览材料；图片输入、浏览器操作、Luna证据和你的审美判断分别记录。\n当前版本 review_ready 后，查看成品并形成一个明确处置：满意用 finish，填真实 job_id/revision/artifact_id，disposition=share 时 text 是你给人类伙伴的赠言，会真实验收并送出作品；disposition=keep 则验收收藏，保持当前公开或保密状态，不自动发赠言。保密作品 share 会公开整份原工单，请按自己的意愿决定。需要修改用 message 写清差距及可观察结果，继续同一单的新一版。finish 不替代真实文件与版本检查。合作中的自动赠言暂缓，由你这次处置决定是否分享；accept/share 兼容旧操作，持续合作以 finish 表明最终选择。实际暂停、额度不足和通路故障会说明卡点并放下这次合作，已保存现场保留。'
+    from open_loops.sidecar import WANDER_OPEN_LOOP_INSTRUCTION
+    contract += '\n' + WANDER_OPEN_LOOP_INSTRUCTION
     if execution_contract:
         contract += '\n' + execution_contract
     if continuous:
@@ -141,6 +143,12 @@ async def visit(activity_id, invocation=None):
             service.store.acknowledge([row['receipt_id'] for row in material['current_workshop'].get('pending_receipts', [])])
             if choice.get('visit_control') not in ('continue', 'end') or not isinstance(choice.get('action'), dict):
                 raise RuntimeError('workshop_K_action_contract_invalid')
+            if choice.get('open_loop_updates'):
+                try:
+                    from open_loops.sidecar import apply_open_loop_updates
+                    apply_open_loop_updates(choice.get('open_loop_updates'), source='workshop_k_visit')
+                except Exception:
+                    pass
             action = choice['action']
             if action.get('action') == 'none':
                 break

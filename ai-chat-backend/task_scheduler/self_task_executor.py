@@ -188,6 +188,9 @@ async def execute_with_tools(
             f"\n- 这是查岗：{CHECKUP_TOOL_GUIDANCE}"
             "本次需要实时核验时，首轮只提交感官工具动作；无法核验则明确说明。"
         )
+    from open_loops.sidecar import OPEN_LOOP_SIDECAR_INSTRUCTION, parse_open_loop_sidecar, apply_open_loop_updates
+    from visible_reply import clean_visible_reply
+    task_instruction += OPEN_LOOP_SIDECAR_INSTRUCTION
     from context_builder.assembly import assemble_messages
     messages: List[Dict[str, Any]] = assemble_messages(
         history=context_messages,
@@ -278,10 +281,17 @@ async def execute_with_tools(
                     break
             if _is_checkup_task(task) and not receipts:
                 receipts.append(_missing_action_receipt("模型未提交可执行感官动作"))
+            ol_parsed = parse_open_loop_sidecar(content)
+            cleaned_final = clean_visible_reply(_clean_content(ol_parsed.clean_content, tools))
+            if cleaned_final.strip() and ol_parsed.updates:
+                try:
+                    apply_open_loop_updates(ol_parsed.updates, source="self_task_executor")
+                except Exception:
+                    pass
             return _checkup_result(
-                _clean_content(content, tools) or _fallback_message(task),
+                cleaned_final or _fallback_message(task),
                 task, receipts, "\n\n".join(reasoning_steps),
-                response.get("model_source") if _clean_content(content, tools).strip() else None,
+                response.get("model_source") if cleaned_final.strip() else None,
             )
 
         round_receipts: list[dict] = []
@@ -339,10 +349,18 @@ async def execute_with_tools(
             final_reasoning = str(final_response.get("reasoning") or "").strip()
             if final_reasoning:
                 reasoning_steps.append(final_reasoning)
-            return _checkup_result(
-                _clean_content(final_content, tools), task, receipts, "\n\n".join(reasoning_steps),
-                final_response.get("model_source"),
-            )
+            ol_parsed = parse_open_loop_sidecar(final_content)
+            cleaned_final = clean_visible_reply(_clean_content(ol_parsed.clean_content, tools))
+            if cleaned_final.strip():
+                if ol_parsed.updates:
+                    try:
+                        apply_open_loop_updates(ol_parsed.updates, source="self_task_executor")
+                    except Exception:
+                        pass
+                return _checkup_result(
+                    cleaned_final, task, receipts, "\n\n".join(reasoning_steps),
+                    final_response.get("model_source"),
+                )
     except Exception as e:
         logger.error(f"[SELF_TASK] 最终 Pro 调用失败: {e}")
 

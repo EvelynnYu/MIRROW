@@ -47,8 +47,11 @@ from .affect_capture import (
     _AFFECT_SIDECAR_CONTEXT, _AFFECT_PROVIDER_ATTEMPT, _AFFECT_PROVIDER_OK,
     _capture_affect_sidecar, _sanitize_provider_result, _strip_affect_sidecar_text,
     _mark_latest_affect_visible_text, begin_provider_attempt, finalize_affect_sidecars,
+    _OPEN_LOOP_SIDECAR_CONTEXT, _capture_open_loop_sidecar, _strip_open_loop_sidecar_text,
+    _mark_latest_open_loop_visible_text, finalize_open_loop_sidecars,
 )
 from affect.self_contract import SELF_SIDECAR_INSTRUCTION as _AFFECT_SELF_SIDECAR_INSTRUCTION
+from open_loops.sidecar import OPEN_LOOP_SIDECAR_INSTRUCTION as _OPEN_LOOP_SIDECAR_INSTRUCTION
 from api_sources.main_route import main_route_scope, execute_main, current_source, message_source_snapshot, bind_message_source, main_supports_vision, manual_selection_active
 from datetime import datetime, timedelta
 
@@ -221,6 +224,7 @@ class SchedulerResult:
     # Safe, validated metadata only.  Never contains the sidecar block/raw
     # provider output; binding to real message IDs happens after persistence.
     affect_sidecars: List[Dict[str, Any]] = field(default_factory=list)
+    open_loop_sidecars: List[Dict[str, Any]] = field(default_factory=list)
     model_source: Optional[Dict[str, Any]] = field(default_factory=current_source)
     message_sources: Dict[str, Any] = field(default_factory=message_source_snapshot)
     message_timestamps: Dict[str, str] = field(default_factory=message_time_snapshot)
@@ -229,13 +233,17 @@ class SchedulerResult:
         for message in self.intermediate_messages:
             if message.get("id") in self.message_timestamps:
                 message["timestamp"] = self.message_timestamps[message["id"]]
+        self.final_response, self.open_loop_sidecars = finalize_open_loop_sidecars(
+            self.final_response, self.intermediate_messages, self.open_loop_sidecars,
+            failed=bool(getattr(self, "failure_reason", "")),
+        )
         self.final_response, self.affect_sidecars = finalize_affect_sidecars(
             self.final_response, self.intermediate_messages, self.affect_sidecars,
             failed=bool(getattr(self, "failure_reason", "")),
         )
         for item in self.thinking_chain or []:
             if isinstance(item, dict) and item.get("content"):
-                item["content"] = _strip_affect_sidecar_text(item["content"])
+                item["content"] = _strip_affect_sidecar_text(_strip_open_loop_sidecar_text(item["content"]))
 
 
 
@@ -577,13 +585,16 @@ class BehaviorScheduler:
             data = dict(data)
             stamp_reply(data)
             bind_message_source(data)
+            data["content"] = _capture_open_loop_sidecar(
+                data.get("content"), origin="stream", message_id=str(data.get("message_id") or "")
+            )
             data["content"] = _capture_affect_sidecar(
                 data.get("content"), origin="stream", message_id=str(data.get("message_id") or "")
             )
             from visible_reply import clean_visible_reply
             data["content"] = clean_visible_reply(data["content"])
             if data.get("reasoning"):
-                data["reasoning"] = _strip_affect_sidecar_text(data["reasoning"])
+                data["reasoning"] = _strip_affect_sidecar_text(_strip_open_loop_sidecar_text(data["reasoning"]))
             data["affect_sidecar_metadata"] = [
                 {
                     "valid": bool(item.get("valid")),
@@ -916,6 +927,7 @@ class BehaviorScheduler:
         from context_inspection import bind_build, reset_build
         inspection_token = bind_build(inspection_call_id)
         affect_sidecar_token = _AFFECT_SIDECAR_CONTEXT.set([])
+        open_loop_sidecar_token = _OPEN_LOOP_SIDECAR_CONTEXT.set([])
         message_clock_token = message_clock.set({})
         affect_attempt_token = _AFFECT_PROVIDER_ATTEMPT.set(0)
         affect_provider_ok_token = _AFFECT_PROVIDER_OK.set(False)
@@ -953,6 +965,7 @@ class BehaviorScheduler:
             _AFFECT_PROVIDER_OK.reset(affect_provider_ok_token)
             _AFFECT_PROVIDER_ATTEMPT.reset(affect_attempt_token)
             _AFFECT_SIDECAR_CONTEXT.reset(affect_sidecar_token)
+            _OPEN_LOOP_SIDECAR_CONTEXT.reset(open_loop_sidecar_token)
             reset_build(inspection_token)
             reset_request_identity(request_identity_tokens)
             reset_request_protected_texts(protected_texts_token)
@@ -1186,6 +1199,9 @@ class BehaviorScheduler:
         """清洗推送到前端的内容：去除所有内部格式标记"""
         if not text:
             return ""
+        before_ol_count = len(_OPEN_LOOP_SIDECAR_CONTEXT.get() or [])
+        text = _capture_open_loop_sidecar(text, origin="content", message_id="")
+        captured_ol = len(_OPEN_LOOP_SIDECAR_CONTEXT.get() or []) > before_ol_count
         before_capture_count = len(_AFFECT_SIDECAR_CONTEXT.get() or [])
         text = _capture_affect_sidecar(text, origin="content", message_id="")
         captured_affect = len(_AFFECT_SIDECAR_CONTEXT.get() or []) > before_capture_count
@@ -1196,6 +1212,11 @@ class BehaviorScheduler:
             for item in (_AFFECT_SIDECAR_CONTEXT.get() or [])
         ):
             _mark_latest_affect_visible_text(text)
+        if captured_ol or any(
+            item.get("origin") == "provider" and not item.get("visible_hash")
+            for item in (_OPEN_LOOP_SIDECAR_CONTEXT.get() or [])
+        ):
+            _mark_latest_open_loop_visible_text(text)
         return text
 
 
@@ -1974,6 +1995,7 @@ class BehaviorScheduler:
                 # Keep the K-self contract in the per-round dynamic tail. It
                 # must not enter the stable system/cache prefix and must be
                 # visible again after a tool round reaches its final reply.
+                dynamic_instruction_parts.append(_OPEN_LOOP_SIDECAR_INSTRUCTION)
                 dynamic_instruction_parts.append(_AFFECT_SELF_SIDECAR_INSTRUCTION)
                 enhanced_system_prompt = (system_prompt or "")
                 # 动态合同保留在当前轮尾部；最终 Pro 请求副本由独立适配器处理来源与缓存边界

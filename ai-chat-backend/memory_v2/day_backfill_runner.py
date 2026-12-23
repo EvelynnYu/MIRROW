@@ -343,8 +343,9 @@ async def run_backfill_day(
 
         # Separate receipt lane: cached day compacts must not swallow pending
         # edge work. Offline waves default to zero to honor their existing budget.
+        from .continuation_ingest import legacy_continuation_enabled
         continuation = {"status": "disabled", "model_call_count": 0}
-        if max_continuation_pages and settlement.receipt_persisted:
+        if max_continuation_pages and settlement.receipt_persisted and legacy_continuation_enabled():
             from .continuation_pages import run_continuation_pages
             page_adapter = FlashDaySettlementModelAdapter(usage_tag="memory_v2_continuation_pages")
             page_result = await run_continuation_pages(store, settlement_id=settlement.settlement_id,

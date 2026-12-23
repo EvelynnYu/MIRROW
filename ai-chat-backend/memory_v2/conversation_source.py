@@ -3,12 +3,13 @@
 from __future__ import annotations
 
 import hashlib
+import json
 import re
 import sqlite3
 from contextlib import contextmanager
 from dataclasses import dataclass
 from pathlib import Path
-from typing import Iterator, Sequence
+from typing import Any, Iterator, Sequence
 
 from .models import BatchSourceRef, EncodingBatch, SourceRef, digest_batch_sources
 from .source_time import instant
@@ -163,6 +164,40 @@ def digest_messages(messages: Sequence[ConversationMessage]) -> str:
     )
 
 
+def _is_technical_receipt(values: Mapping[str, Any], projected: str | None) -> bool:
+    """Recognize system budget telemetry and bare program-only execution receipts."""
+    from workshop.context import is_technical_status
+
+    if is_technical_status(values):
+        return True
+    if str(values.get("role") or "").strip() != "event":
+        return False
+    event_type = str(values.get("event_type") or "").strip()
+    text = str(projected if projected is not None else values.get("content") or "").strip()
+    if not text:
+        return False
+    if event_type == "model_switch":
+        return True
+    if event_type == "memory_fetch":
+        has_reflection = bool(re.search(r"(?:当时|觉得|想起|发现|感受|自省|心[里情]|人类伙伴|打算|准备)", text))
+        if not has_reflection and re.search(
+            r"(?:完成(?:了)?一次记忆抓取|的“记忆抓取”|深度回忆(?:查找|，查找)|抓取活动).*?(?:共\s*\d+\s*条|共[一二三四五六七八九十百]+\s*条|中断|失败)",
+            text,
+        ):
+            return True
+    if event_type == "tool_event" and (
+        "系统提示按对象主题读取认识" in text
+        or ("source=cognition" in text and "source=memory" in text)
+    ):
+        return True
+    if event_type == "wander_activity" and (
+        ("本次尚未执行就结束" in text and ("没有新增经历" in text or "休息" in text))
+        or bool(re.search(r"(?:结算感受：|^)(?:活动[：:\s]*)?休息.*?(?:计时结束|中断)\s*$", text))
+    ):
+        return True
+    return False
+
+
 class ConversationSource:
     """A strictly read-only adapter over the raw SQLite authority."""
 
@@ -244,7 +279,6 @@ class ConversationSource:
         projected = memory_source_content(values)
         from .source_projection import committed_schedule_text, memory_source_action_actors, recorded_music_occurrences
         from .source_scope import source_scope_ids
-        from workshop.context import is_technical_status
         from .workshop_resource_source import resource_subject
         from .source_sections import archived_reading_ranges, personal_account_start, personal_account_ranges
         return ConversationMessage(
@@ -263,7 +297,7 @@ class ConversationSource:
             event_type=str(row["event_type"] or ""),
             action_actor_ids=memory_source_action_actors(values),
             recorded_music=recorded_music_occurrences(values),
-            technical_status=is_technical_status(values),
+            technical_status=_is_technical_receipt(values, projected),
             resource_subject=resource_subject(values),
             source_scope_ids=(source_scope_ids(values)
                               if str(row["active_date"] or "") >= SOURCE_SCOPE_START_ACTIVE_DATE else ()),
@@ -697,3 +731,32 @@ class ConversationSource:
             if digest_text(selected) != source.span_digest:
                 return False
         return True
+
+    def read_tool_calls(self, message_ids: Sequence[str]) -> dict[str, list[dict[str, Any]]]:
+        """Read trusted JSON ``tool_calls`` receipts for explicit ``tool_event`` message IDs."""
+        clean_ids = tuple(dict.fromkeys(str(mid or "").strip() for mid in message_ids if str(mid or "").strip()))
+        if not clean_ids or not self._has_tool_calls:
+            return {}
+        result: dict[str, list[dict[str, Any]]] = {}
+        with self._connect() as connection:
+            for offset in range(0, len(clean_ids), 400):
+                chunk = clean_ids[offset : offset + 400]
+                placeholders = ", ".join("?" for _ in chunk)
+                rows = connection.execute(
+                    "SELECT message_id, tool_calls FROM conversation_messages "
+                    f"WHERE role='event' AND event_type='tool_event' AND message_id IN ({placeholders})",
+                    chunk,
+                ).fetchall()
+                for row in rows:
+                    raw = row["tool_calls"]
+                    if not raw:
+                        continue
+                    try:
+                        parsed = json.loads(raw) if isinstance(raw, str) else raw
+                    except (TypeError, ValueError):
+                        continue
+                    if isinstance(parsed, list):
+                        calls = [item for item in parsed if isinstance(item, dict)]
+                        if calls:
+                            result[str(row["message_id"])] = calls
+        return result

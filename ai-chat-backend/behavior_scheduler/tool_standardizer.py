@@ -82,6 +82,21 @@ class ToolCallStandardizer:
     # list narrow: unlike unique-prefix repair, arbitrary fuzzy enum matching
     # can silently turn one real action into another.
     ENUM_VALUE_ALIASES = {
+        "deep_recall": {
+            "speaker": {
+                "k": "k",
+                "ai": "k",
+                "assistant": "k",
+                "助手": "k",
+                "human": "human",
+                "user": "human",
+                "人类伙伴": "human",
+                "all": "all",
+                "全部": "all",
+                "both": "all",
+                "所有人": "all",
+            },
+        },
         "cloud_music": {
             "action": {
                 "add_to_playlist": "playlist_add",

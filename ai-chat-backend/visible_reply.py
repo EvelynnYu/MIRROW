@@ -2,8 +2,7 @@
 
 Call after extracting actions and capturing Affect metadata, before storage,
 callbacks or notifications. This never executes actions or changes sources.
-The filter inventory and its literal-preservation contract live in
-docs/VISIBLE_REPLY_FILTERS.md.
+Filters strip internal control/sidecar blocks while preserving literal prose.
 """
 from __future__ import annotations
 
@@ -12,6 +11,7 @@ import re
 from typing import Sequence
 
 from affect.sidecar import strip_affect_sidecar
+from open_loops.sidecar import strip_open_loop_sidecar
 from context_builder.display_markers import strip_display_markers
 from context_builder.text_utils import strip_internal_history_markers
 from reply_metadata_filter import strip_generated_model_label
@@ -135,7 +135,7 @@ def clean_visible_reply(content: object, *, known_tool_names: Sequence[str] | No
     Sidecar capture belongs to the caller; this final guard only discards any
     remaining reserved block. Ordinary brackets, emojis and bare times stay.
     """
-    text = _headers(strip_affect_sidecar(content))
+    text = _headers(strip_affect_sidecar(strip_open_loop_sidecar(content)))
     # Check the intact object before shielding quoted/indented JSON lines as
     # literal Markdown; otherwise a pretty-printed call would stop parsing.
     try:

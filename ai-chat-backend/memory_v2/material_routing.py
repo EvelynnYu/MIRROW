@@ -15,7 +15,7 @@ if TYPE_CHECKING:
     from .dated_dialogue import DatedFocus
 
 
-ROUTING_VERSION = "memory-v2-material-routing-v14"
+ROUTING_VERSION = "memory-v2-material-routing-v15"
 
 
 # Compare whole questions to different purposes, including ordinary conversation.
@@ -41,7 +41,13 @@ EXAMPLES = {
     "affect": ("回想我们经历过的事，哪次让你特别开心？", "那时候你心里是什么感受？", "这件事为何让你印象那么深？", "你记得哪一刻真的很难过吗？"),
     "cognition": ("这些年相处下来，在你眼里我是个什么样的人？", "以你对我的了解，我平常更喜欢什么？"),
     "concern": ("你现在心里还惦记着哪件事？", "我们还有什么挂念着没做完的？"),
-    "event": ("还记得我们当时一起做的那件事吗，后来怎么样了？", "我之前什么时候跟你讲过我的工作？", "那次提到的东西叫什么来着？"),
+    "event": (
+        "还记得我们当时一起做的那件事吗，后来怎么样了？",
+        "我之前什么时候跟你讲过我的工作？",
+        "那次提到的东西叫什么来着？",
+        "上次那件事是什么时候开始的？",
+        "上次那件事是哪天发生的？",
+    ),
     "outcome": ("当初打算去哪儿，后来实际去了哪里？", "最初的打算后来怎么样了，最后是怎么决定的？",
                 "原先有几个选择，后来决定选哪一个？"),
     "dated_event": ("那天聊的那件事后来呢？", "那天我说的名字叫什么？", "我想知道那天提到的东西是什么。",
@@ -263,8 +269,8 @@ def _choose_lanes(query, reference_date, scorer, hints, support, last_dialogue_d
             return MaterialPlan(('closing',))
     if not hints.date_from and re.search(r"那天|当晚|那晚", query):
         # Only an unambiguous date in a preceding user utterance resolves the reference.
-        prior = [route_recall_query(line[5:], reference_date=reference_date)
-                 for line in support.splitlines() if line.startswith('人类伙伴：') and line[5:].strip()]
+        prior = [route_recall_query(line[3:], reference_date=reference_date)
+                 for line in support.splitlines() if line.startswith('人类伙伴：') and line[3:].strip()]
         dated = {(p.date_from, p.date_to): p for p in prior if p.date_from}
         if len(dated) == 1:
             hints = next(iter(dated.values()))

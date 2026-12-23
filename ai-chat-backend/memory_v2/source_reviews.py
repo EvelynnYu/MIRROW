@@ -85,6 +85,31 @@ def apply_compact_excerpts(summary, order, event_ids, patches):
     return result
 
 
+def _sqlite_file_sig(path: Path):
+    """Cheap file/WAL fingerprint so repeated freshness checks skip SQLite scans."""
+    try:
+        if not path.is_file():
+            return None
+        st = path.stat()
+        with path.open('rb') as handle:
+            head = handle.read(100)
+        wal = path.with_name(path.name + '-wal')
+        wal_sig = None
+        if wal.is_file():
+            wst = wal.stat()
+            with wal.open('rb') as handle:
+                whead = handle.read(128)
+                if wst.st_size > 64:
+                    handle.seek(-64, 2)
+                    wtail = handle.read(64)
+                else:
+                    wtail = b''
+            wal_sig = (wst.st_size, wst.st_mtime_ns, whead, wtail)
+        return (st.st_size, st.st_mtime_ns, head, wal_sig)
+    except OSError:
+        return None
+
+
 def read_raw_rows(path, ids):
     """Only quote-bearing row fields; reasoning, images and credentials excluded."""
     ids = tuple(dict.fromkeys(ids))
@@ -96,8 +121,8 @@ def read_raw_rows(path, ids):
         columns = {row[1] for row in db.execute('PRAGMA table_info(conversation_messages)')}
         fields = [key for key in RAW_FIELDS if key in columns]
         result = {}
-        for offset in range(0, len(ids), 200):
-            batch = ids[offset:offset + 200]
+        for offset in range(0, len(ids), 500):
+            batch = ids[offset:offset + 500]
             marks = ','.join('?' for _ in batch)
             for row in db.execute(f"SELECT {','.join(fields)} FROM conversation_messages "
                                   f"WHERE message_id IN ({marks})", batch):
@@ -135,6 +160,7 @@ class EventSourceReviews:
         self.authority_path = Path(authority_path).resolve()
         self.path = Path(path) if path is not None else self.authority_path.parent / FILENAME
         self._file_digest = ''
+        self._verified_cache = None
 
     def _read(self):
         if not self.path.is_file():
@@ -152,6 +178,7 @@ class EventSourceReviews:
 
     def prepare(self, event_rows, source_map):
         """Invalid/missing optional reviews fall back to original event records."""
+        self._verified_cache = None
         try:
             entries = self._read()
             if not entries:
@@ -254,13 +281,24 @@ class EventSourceReviews:
         proofs = {mid: digest for doc in documents for mid, digest, _ in doc.reviewed_source_versions}
         try:
             if not self.path.is_file():
+                self._verified_cache = None
                 return not self._file_digest and not proofs
             if (self.path.is_symlink() or self.path.stat().st_size > 4_000_000
                     or hashlib.sha256(self.path.read_bytes()).hexdigest() != self._file_digest):
+                self._verified_cache = None
                 return False
             if not proofs:
                 return True
+            auth_sig = _sqlite_file_sig(self.authority_path)
+            if self._verified_cache is not None:
+                cached_docs, cached_digest, cached_auth_sig = self._verified_cache
+                if (documents is cached_docs and self._file_digest == cached_digest
+                        and auth_sig is not None and auth_sig == cached_auth_sig):
+                    return True
             rows = read_raw_rows(self.authority_path, tuple(proofs))
-            return all(mid in rows and raw_revision(rows[mid]) == digest for mid, digest in proofs.items())
+            valid = all(mid in rows and raw_revision(rows[mid]) == digest for mid, digest in proofs.items())
+            self._verified_cache = (documents, self._file_digest, auth_sig) if valid else None
+            return valid
         except (OSError, ValueError, sqlite3.Error):
+            self._verified_cache = None
             return False

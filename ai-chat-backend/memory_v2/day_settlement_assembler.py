@@ -40,10 +40,11 @@ from .day_settlement_lineage import (
 )
 from .models import SourceRef, ContinuationCandidateReceiptDraft
 from .continuation_inventory import freeze_candidate_inventory, ContinuationInventoryError
+from .schema import SCHEMA_VERSION
 
 
 CONTINUITY_THREAD_TYPE = "scene_continuation"
-_SUPPORTED_SCHEMA_VERSIONS = {6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16, 17}
+_SUPPORTED_SCHEMA_VERSIONS = frozenset(range(6, SCHEMA_VERSION + 1))
 _REQUIRED_TABLES = {
     "memory_schema",
     "encoding_batches",

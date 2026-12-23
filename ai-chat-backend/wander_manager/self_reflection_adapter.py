@@ -218,6 +218,9 @@ class SelfReflectionAdapter:
             decision.closeout = normalize_closeout(raw.get('closeout'),
                 reflection=decision.overall_reflection, effect=EmotionEffect(), activity=activity,
                 nodes=[{'node_id': node.node_id, 'execution_status': 'succeeded'}], anchor=self.clock())
+            if decision.closeout and not decision.closeout.open_loop_updates and raw.get('open_loop_updates'):
+                from open_loops.sidecar import normalize_open_loop_updates
+                decision.closeout.open_loop_updates = normalize_open_loop_updates(raw.get('open_loop_updates'))
         status = detailed.status if decision is not None else (
             "validation_error" if raw is not None else detailed.status
         )

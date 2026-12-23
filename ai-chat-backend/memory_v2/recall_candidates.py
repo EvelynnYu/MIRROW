@@ -8,9 +8,11 @@ current read-model documents from their authoritative sources.
 from __future__ import annotations
 
 import hashlib
+import heapq
 import re
 import sqlite3
 import threading
+from collections import OrderedDict
 from pathlib import Path
 from typing import Sequence
 
@@ -100,6 +102,9 @@ class SQLiteFTSCandidateSelector:
         self._connection.row_factory = sqlite3.Row
         self._lock = threading.Lock()
         self._revision = ""
+        self._query_cache: OrderedDict[
+            tuple[str, str, str, str], dict[str, tuple[str, ...]]
+        ] = OrderedDict()
         self._ensure_schema()
 
     def close(self) -> None:
@@ -254,12 +259,54 @@ class SQLiteFTSCandidateSelector:
                 if freelist_count > max(1024, page_count // 4):
                     self._connection.execute("VACUUM")
             self._revision = revision
+            self._query_cache.clear()
             return True
 
     def invalidate(self) -> None:
         """Forget the in-process revision; persisted rows remain rebuildable."""
 
-        self._revision = ""
+        with self._lock:
+            self._revision = ""
+            self._query_cache.clear()
+
+    def _layer_ranked_keys(
+        self,
+        match_expression: str,
+        date_prefix: str,
+        date_from: str,
+        date_to: str,
+        layer: str,
+    ) -> tuple[str, ...]:
+        cache_key = (match_expression, date_prefix, date_from, date_to)
+        with self._lock:
+            cached = self._query_cache.get(cache_key)
+            if cached is not None:
+                self._query_cache.move_to_end(cache_key)
+                return cached.get(layer, ())
+            conditions = ["recall_documents_fts MATCH ?"]
+            parameters: list[object] = [match_expression]
+            if date_from:
+                conditions.append(f"({date_prefix}_to='' OR {date_prefix}_to>=?)")
+                parameters.append(date_from)
+            if date_to:
+                conditions.append(f"({date_prefix}_from='' OR {date_prefix}_from<=?)")
+                parameters.append(date_to)
+            rows = self._connection.execute(
+                "SELECT document_key, source_layer FROM recall_documents_fts WHERE "
+                + " AND ".join(conditions)
+                + " ORDER BY rank, rowid",
+                tuple(parameters),
+            ).fetchall()
+            buckets: dict[str, list[str]] = {}
+            for row in rows:
+                buckets.setdefault(str(row["source_layer"]), []).append(
+                    str(row["document_key"])
+                )
+            frozen = {name: tuple(keys) for name, keys in buckets.items()}
+            self._query_cache[cache_key] = frozen
+            if len(self._query_cache) > 8:
+                self._query_cache.popitem(last=False)
+            return frozen.get(layer, ())
 
     @staticmethod
     def _fallback_order(
@@ -317,40 +364,25 @@ class SQLiteFTSCandidateSelector:
         if query_tokens:
             match_expression = " OR ".join(f'"{token}"' for token in query_tokens)
             layer = documents[0].source_layer if documents else ""
-            conditions = ["recall_documents_fts MATCH ?", "source_layer=?"]
-            parameters: list[object] = [match_expression, layer]
             date_prefix = "active_date" if query.date_basis == "active_date" else "date"
-            if query.date_from:
-                conditions.append(f"({date_prefix}_to='' OR {date_prefix}_to>=?)")
-                parameters.append(query.date_from)
-            if query.date_to:
-                conditions.append(f"({date_prefix}_from='' OR {date_prefix}_from<=?)")
-                parameters.append(query.date_to)
-            # Gather a bounded ranked window BEFORE applying family quotas.
-            # Pagination still skips rows excluded by the existing filters.
-            scan_limit = max(limit * 4, 256)
-            fetch_size = min(len(documents), scan_limit)
-            offset = 0
-            while len(selected) < scan_limit and offset < len(documents):
-                with self._lock:
-                    rows = self._connection.execute(
-                        "SELECT document_key FROM recall_documents_fts WHERE "
-                        + " AND ".join(conditions)
-                        + " ORDER BY bm25(recall_documents_fts), rowid LIMIT ? OFFSET ?",
-                        (*parameters, fetch_size, offset),
-                    ).fetchall()
-                if not rows:
+            # Gather a bounded ranked window BEFORE applying family quotas while
+            # sharing one FTS scan across layers for identical query terms.
+            scan_limit = max(limit, min(max(limit * 3, 256), max(limit, 960)))
+            ranked_keys = self._layer_ranked_keys(
+                match_expression,
+                date_prefix,
+                query.date_from or "",
+                query.date_to or "",
+                layer,
+            )
+            for key in ranked_keys:
+                document = by_key.get(key)
+                if document is None or key in selected_keys:
+                    continue
+                selected.append(document)
+                selected_keys.add(key)
+                if len(selected) >= scan_limit:
                     break
-                offset += len(rows)
-                for row in rows:
-                    key = str(row["document_key"])
-                    document = by_key.get(key)
-                    if document is None or key in selected_keys:
-                        continue
-                    selected.append(document)
-                    selected_keys.add(key)
-                    if len(selected) >= scan_limit:
-                        break
 
         selected = list(diversify_ranked_documents(selected, limit))
         selected_keys = {_document_key(document) for document in selected}
@@ -358,15 +390,33 @@ class SQLiteFTSCandidateSelector:
         # A bounded deterministic tail preserves date-only/structured queries
         # and gives the final ranker a weak fallback when wording has no overlap.
         fallback_limit = min(12, limit)
-        for document in self._fallback_order(eligible, query):
-            if len(selected) >= limit or fallback_limit <= 0:
-                break
-            key = _document_key(document)
-            if key in selected_keys:
-                continue
-            selected.append(document)
-            selected_keys.add(key)
-            fallback_limit -= 1
+        room = min(fallback_limit, max(0, limit - len(selected)))
+        if room > 0:
+            if query.sort_mode != "earliest" and len(eligible) > 64:
+                date_field = "active_date_to" if query.date_basis == "active_date" else "date_to"
+                tail = heapq.nlargest(
+                    room,
+                    (doc for doc in eligible if _document_key(doc) not in selected_keys),
+                    key=lambda item: (
+                        getattr(item, date_field) or "",
+                        item.importance,
+                        item.confidence,
+                        item.document_id,
+                    ),
+                )
+                for document in tail:
+                    selected.append(document)
+                    selected_keys.add(_document_key(document))
+            else:
+                for document in self._fallback_order(eligible, query):
+                    if len(selected) >= limit or fallback_limit <= 0:
+                        break
+                    key = _document_key(document)
+                    if key in selected_keys:
+                        continue
+                    selected.append(document)
+                    selected_keys.add(key)
+                    fallback_limit -= 1
         return tuple(selected)
 
 

@@ -16,6 +16,7 @@ from pathlib import Path
 from typing import Any, Awaitable, Callable, Sequence
 
 from .conversation_source import ConversationSource
+from .continuation_ingest import legacy_continuation_enabled
 from .day_backfill_runner import run_backfill_day
 from .day_repair_runner import run_day_repair
 from .day_repair import day_authority_digest
@@ -45,6 +46,100 @@ def _returned_recovery_dates(store, namespace, cutoff, targets):
     # SQLite connections belong to the worker that opens and reads them.
     with closing(store._connect()) as connection:
         return set(returned_dates(connection, namespace, cutoff, target_active_dates=targets))
+
+
+def _recent_active_episode_node_dates(
+    db_path: Path,
+    *,
+    source_namespace: str,
+    before_active_date: str,
+    limit: int = 3,
+) -> frozenset[str]:
+    from contextlib import closing
+    import sqlite3
+    from .day_settlement_lineage import effective_event_status_sql
+
+    path = Path(db_path)
+    if not path.is_file():
+        return frozenset()
+    with closing(sqlite3.connect(path.resolve().as_uri() + "?mode=ro", uri=True)) as conn:
+        tables = {str(r[0]) for r in conn.execute("SELECT name FROM sqlite_master WHERE type='table'").fetchall()}
+        if "episode_nodes" not in tables:
+            return frozenset()
+        rows = conn.execute(
+            "SELECT DISTINCT n.active_date FROM episode_nodes n "
+            "JOIN events e ON e.id = n.event_id "
+            f"WHERE n.source_namespace=? AND n.active_date<? AND {effective_event_status_sql('e')}='active' "
+            "ORDER BY n.active_date DESC LIMIT ?",
+            (source_namespace, before_active_date, int(limit)),
+        ).fetchall()
+    return frozenset(str(r[0]) for r in rows)
+
+
+def _latest_continuation_lane_timestamps(
+    db_path: Path,
+    *,
+    source_namespace: str,
+) -> tuple[str, str]:
+    """Return latest recorded timestamps (legacy_ts, node_ts) to alternate dual backlogs across ticks."""
+    from contextlib import closing
+    import sqlite3
+    from .episode_node_continuation import EPISODE_NODE_PROMPT_VERSION
+
+    path = Path(db_path)
+    if not path.is_file():
+        return ("", "")
+    with closing(sqlite3.connect(path.resolve().as_uri() + "?mode=ro", uri=True)) as conn:
+        tables = {str(r[0]) for r in conn.execute("SELECT name FROM sqlite_master WHERE type='table'").fetchall()}
+        legacy_candidates: list[str] = []
+        if {"continuation_page_outputs", "continuation_pages", "day_settlements"} <= tables:
+            row = conn.execute(
+                "SELECT MAX(o.created_at) FROM continuation_page_outputs o "
+                "JOIN continuation_pages p ON p.id = o.page_id "
+                "JOIN day_settlements s ON s.id = p.settlement_id "
+                "WHERE s.source_namespace=?",
+                (source_namespace,),
+            ).fetchone()
+            if row and row[0]:
+                legacy_candidates.append(str(row[0]))
+        if {"continuation_page_commits", "continuation_pages", "day_settlements"} <= tables:
+            row = conn.execute(
+                "SELECT MAX(c.created_at) FROM continuation_page_commits c "
+                "JOIN continuation_pages p ON p.id = c.page_id "
+                "JOIN day_settlements s ON s.id = p.settlement_id "
+                "WHERE s.source_namespace=?",
+                (source_namespace,),
+            ).fetchone()
+            if row and row[0]:
+                legacy_candidates.append(str(row[0]))
+
+        node_candidates: list[str] = []
+        if "episode_node_packet_attempts" in tables:
+            row = conn.execute(
+                "SELECT MAX(created_at) FROM episode_node_packet_attempts "
+                "WHERE source_namespace=? AND prompt_version=?",
+                (source_namespace, EPISODE_NODE_PROMPT_VERSION),
+            ).fetchone()
+            if row and row[0]:
+                node_candidates.append(str(row[0]))
+        if "episode_node_packet_outputs" in tables:
+            row = conn.execute(
+                "SELECT MAX(created_at) FROM episode_node_packet_outputs "
+                "WHERE source_namespace=? AND prompt_version=?",
+                (source_namespace, EPISODE_NODE_PROMPT_VERSION),
+            ).fetchone()
+            if row and row[0]:
+                node_candidates.append(str(row[0]))
+        if "episode_node_review_batches" in tables:
+            row = conn.execute(
+                "SELECT MAX(created_at) FROM episode_node_review_batches "
+                "WHERE source_namespace=? AND prompt_version=? AND status='completed'",
+                (source_namespace, EPISODE_NODE_PROMPT_VERSION),
+            ).fetchone()
+            if row and row[0]:
+                node_candidates.append(str(row[0]))
+
+    return (max(legacy_candidates, default=""), max(node_candidates, default=""))
 
 
 class OnlineIngestError(RuntimeError):
@@ -365,7 +460,7 @@ async def ingest_completed_days(
                 continuation_dates.update(await asyncio.to_thread(store.list_continuation_recovery_dates,
                     source_namespace=planner.config.source_namespace, before_active_date=cutoff,
                     include_raw=False, local_only=True, **continuation_scope))
-            else:
+            elif legacy_continuation_enabled():
                 continuation_dates.update(await asyncio.to_thread(store.list_pending_continuation_dates,
                     source_namespace=planner.config.source_namespace, before_active_date=cutoff, explicit_retry=explicit_retry, **continuation_scope))
                 continuation_dates.update(await asyncio.to_thread(store.list_continuation_replan_dates,
@@ -374,27 +469,120 @@ async def ingest_completed_days(
         if targets is not None:
             continuation_dates.intersection_update(targets)
         from .continuation_queue import ordered_dates
+        from .episode_node_continuation import (
+            EPISODE_NODE_PROMPT_VERSION,
+            episode_nodes_enabled,
+            list_pending_episode_node_dates,
+            list_saved_episode_node_packet_dates,
+            run_episode_node_continuation,
+        )
+
+        saved_node_recovery_dates: set[str] = set()
+        node_continuation_dates: set[str] = set()
+        if configuration.max_continuation_pages_per_run and episode_nodes_enabled():
+            saved_node_recovery_dates.update(await asyncio.to_thread(
+                list_saved_episode_node_packet_dates,
+                configuration.memory_db_path,
+                source_namespace=planner.config.source_namespace,
+                before_active_date=cutoff,
+                target_active_dates=targets,
+            ))
+            if startup_recovery:
+                node_continuation_dates.update(saved_node_recovery_dates)
+            else:
+                node_continuation_dates.update(await asyncio.to_thread(
+                    list_pending_episode_node_dates,
+                    configuration.memory_db_path,
+                    source_namespace=planner.config.source_namespace,
+                    before_active_date=cutoff,
+                    target_active_dates=targets,
+                ))
+        if targets is not None:
+            continuation_dates.intersection_update(targets)
+            node_continuation_dates.intersection_update(targets)
+            saved_node_recovery_dates.intersection_update(targets)
+
         continuation_order = (sorted(continuation_dates) if startup_recovery else
             await asyncio.to_thread(ordered_dates, configuration.memory_db_path, continuation_dates,
                                     source_namespace=planner.config.source_namespace))
         continuation_candidates = tuple(day for day in continuation_order
                                         if day not in repair_set and day not in ingest_candidates)
+        node_order = (
+            tuple(sorted(node_continuation_dates, reverse=True))
+            if startup_recovery
+            else await asyncio.to_thread(
+                list_pending_episode_node_dates,
+                configuration.memory_db_path,
+                source_namespace=planner.config.source_namespace,
+                before_active_date=cutoff,
+                target_active_dates=tuple(node_continuation_dates),
+            )
+            if node_continuation_dates
+            else ()
+        )
+        node_only_candidates = tuple(
+            day for day in node_order
+            if day not in repair_set and day not in ingest_candidates and day not in continuation_dates
+        )
+        recent_node_days = await asyncio.to_thread(
+            _recent_active_episode_node_dates,
+            configuration.memory_db_path,
+            source_namespace=planner.config.source_namespace,
+            before_active_date=cutoff,
+            limit=3,
+        )
         candidates = tuple(
             sorted(
                 (
                     *((active_date, "repair") for active_date in repair_candidates),
                     *((active_date, "ingest") for active_date in ingest_candidates),
                     *((active_date, "continuation") for active_date in continuation_candidates),
+                    *((active_date, "node_continuation") for active_date in node_only_candidates),
                 ),
-                key=lambda item: ({'ingest': 0, 'repair': 1, 'continuation': 2}[item[1]],
-                                  continuation_order.index(item[0]) if item[1] == 'continuation' else item[0]),
+                key=lambda item: (
+                    {'ingest': 0, 'repair': 1, 'continuation': 2, 'node_continuation': 3}[item[1]],
+                    continuation_order.index(item[0]) if item[1] == 'continuation' else item[0],
+                ),
             )
         )
         # Reserve the independent page lane: fresh encoding cannot consume its seats or budget.
-        selected = [item for item in candidates if item[1] != "continuation"]
+        selected = [item for item in candidates if item[1] not in {"continuation", "node_continuation"}]
+        raw_legacy_items = [(day, "continuation") for day in continuation_candidates if day in raw_recovery_dates]
+        routine_legacy_items = [(day, "continuation") for day in continuation_candidates if day not in raw_recovery_dates]
+        priority_node_items = [
+            (day, "node_continuation")
+            for day in node_only_candidates
+            if day in saved_node_recovery_dates or day in recent_node_days
+        ]
+        older_node_items = [
+            (day, "node_continuation")
+            for day in node_only_candidates
+            if day not in saved_node_recovery_dates and day not in recent_node_days
+        ]
+        interleaved_tail: list[tuple[str, str]] = []
+        if routine_legacy_items and older_node_items:
+            last_legacy_ts, last_node_ts = await asyncio.to_thread(
+                _latest_continuation_lane_timestamps,
+                configuration.memory_db_path,
+                source_namespace=planner.config.source_namespace,
+            )
+            node_first = last_legacy_ts > last_node_ts
+            for idx in range(max(len(routine_legacy_items), len(older_node_items))):
+                if node_first:
+                    if idx < len(older_node_items):
+                        interleaved_tail.append(older_node_items[idx])
+                    if idx < len(routine_legacy_items):
+                        interleaved_tail.append(routine_legacy_items[idx])
+                else:
+                    if idx < len(routine_legacy_items):
+                        interleaved_tail.append(routine_legacy_items[idx])
+                    if idx < len(older_node_items):
+                        interleaved_tail.append(older_node_items[idx])
+        else:
+            interleaved_tail = routine_legacy_items + older_node_items
         # Deferred / zero-call maintenance must not occupy the only provider slot.
-        # The global actual-call budget below remains the admission boundary.
-        selected += [item for item in candidates if item[1] == "continuation"]
+        # Saved outputs come first at 0 calls, then recent 1-3 active-day episode nodes, then interleaved queues.
+        selected += raw_legacy_items + priority_node_items + interleaved_tail
         if not selected:
             return OnlineIngestResult(
                 status="up_to_date",
@@ -426,11 +614,14 @@ async def ingest_completed_days(
                                     'status': status, 'code': str(code)})
         try:
             for work_index, (active_date, work_kind) in enumerate(selected):
+                is_cont_lane = work_kind in {"continuation", "node_continuation"}
                 if work_kind == "continuation" and continuation_budget <= 0 and active_date not in raw_recovery_dates:
                     continue
-                if work_kind != 'continuation' and day_attempts >= configuration.max_days_per_run:
+                if work_kind == "node_continuation" and continuation_budget <= 0 and active_date not in saved_node_recovery_dates:
                     continue
-                prior_retry = retries._read().get(active_date, {}) if work_kind == 'continuation' else {}
+                if not is_cont_lane and day_attempts >= configuration.max_days_per_run:
+                    continue
+                prior_retry = retries._read().get(active_date, {}) if is_cont_lane else {}
                 if work_kind == 'continuation' and not explicit_retry and prior_retry.get('operator_hold'):
                     if (prior_retry.get('status') == 'deferred'
                             and prior_retry.get('operator_recovery', {}).get('resolved_failure') is True):
@@ -464,19 +655,37 @@ async def ingest_completed_days(
                         failed_day(active_date, 'continuation', 'failed',
                                    pages.get('error_code') or recovered.get('status') or 'saved_output_unresolved')
                     continue  # A returned body never grants a new call in this window.
+                if work_kind == "node_continuation" and startup_recovery:
+                    recovered = await run_episode_node_continuation(
+                        store,
+                        active_date=active_date,
+                        source=source,
+                        source_namespace=planner.config.source_namespace,
+                        max_model_calls=0,
+                    )
+                    continuation_attempts += 1
+                    wrote = bool(recovered.get("accepted_count") or recovered.get("recovered_packet_count"))
+                    committed_memory |= wrote
+                    if wrote:
+                        processed.append(active_date)
+                        if on_work_started is not None:
+                            on_work_started(active_date)
+                    continue
                 target_day = planner.plan_active_date(active_date)
                 from .continuation_pages import PAGE_PROMPT_VERSION
                 continuation_identity = (store.continuation_work_digest(
                     source_namespace=planner.config.source_namespace, active_date=active_date)
                     if work_kind == "continuation" else "")
+                prompt_vers = [day_settlement_prompt_version(active_date),
+                               *([PAGE_PROMPT_VERSION] if work_kind == "continuation" else []),
+                               *([EPISODE_NODE_PROMPT_VERSION] if work_kind == "node_continuation" else []),
+                               *[plan.batch.prompt_version for plan in target_day.batches]]
                 signature = recovery_signature(
                     authority_digest=day_authority_digest(target_day) + continuation_identity,
-                    prompt_versions=[day_settlement_prompt_version(active_date),
-                                     *([PAGE_PROMPT_VERSION] if work_kind == "continuation" else []),
-                                     *[plan.batch.prompt_version for plan in target_day.batches]],
+                    prompt_versions=prompt_vers,
                     work_kind=work_kind,
                 )
-                if work_kind != 'continuation':
+                if not is_cont_lane:
                     from .source_materials import freeze_active_date, SourceMaterialUnresolved, has_unadopted_rows
                     previous = retries._read().get(active_date, {})
                     try:
@@ -494,11 +703,11 @@ async def ingest_completed_days(
                 except RetryDeferred as exc:
                     failed_day(active_date, work_kind, 'deferred', str(exc))
                     continue
-                if work_kind != 'continuation':
+                if not is_cont_lane:
                     day_attempts += 1
                 else:
                     continuation_attempts += 1
-                notify = (on_continuation_started if work_kind == "continuation" and not startup_recovery
+                notify = (on_continuation_started if is_cont_lane and not startup_recovery
                           and on_continuation_started is not None else on_work_started)
                 if notify is not None:
                     notify(active_date)
@@ -548,7 +757,23 @@ async def ingest_completed_days(
                         max_model_calls=continuation_budget,
                         explicit_retry=explicit_retry, completed_before_active_date=cutoff)
                     success = report.get("status") == "ok"
-                    committed_memory |= bool((report.get('continuation_report') or {}).get('committed_page_count'))
+                    committed_memory |= bool(
+                        (report.get('continuation_report') or {}).get('committed_page_count')
+                        or (report.get('node_continuation_report') or {}).get('accepted_count')
+                        or (report.get('node_continuation_report') or {}).get('recovered_packet_count')
+                    )
+                elif work_kind == "node_continuation":
+                    report = await run_episode_node_continuation(
+                        store,
+                        active_date=active_date,
+                        source=source,
+                        source_namespace=planner.config.source_namespace,
+                        max_model_calls=continuation_budget,
+                        explicit_retry=explicit_retry,
+                    )
+                    report["request_count"] = int(report.get("model_call_count") or 0)
+                    success = report.get("status") in {"completed", "partial", "cached", "no_nodes", "no_pairs"}
+                    committed_memory |= bool(report.get("accepted_count") or report.get("recovered_packet_count"))
                 else:
                     report = await day_runner(
                         source,
@@ -565,7 +790,15 @@ async def ingest_completed_days(
                         report.get("temporary_commit_valid")
                     )
                     committed_memory |= bool(report.get('temporary_commit_valid'))
-                continuation_budget -= int((report.get("continuation_report") or {}).get("model_call_count") or 0)
+                if work_kind == "continuation":
+                    continuation_budget -= (
+                        int((report.get("continuation_report") or {}).get("model_call_count") or 0)
+                        + int((report.get("node_continuation_report") or {}).get("model_call_count") or 0)
+                    )
+                elif work_kind == "node_continuation":
+                    continuation_budget -= int(report.get("model_call_count") or 0)
+                else:
+                    continuation_budget -= int((report.get("continuation_report") or {}).get("model_call_count") or 0)
                 request_count += int(report.get("request_count") or 0)
                 prompt_tokens += _usage_value(report, "prompt_tokens")
                 completion_tokens += _usage_value(report, "completion_tokens")
@@ -621,12 +854,26 @@ async def ingest_completed_days(
                         fresh.intersection_update(targets)
                     rest = selected[work_index + 1:]
                     fresh.update(day for day, kind in rest if kind == "continuation")
-                    excluded = {day for day, kind in rest if kind != "continuation"}
+                    excluded = {day for day, kind in rest if kind not in {"continuation", "node_continuation"}}
                     excluded.update(day for day in repair_set if day not in processed)
                     ordered = (sorted(fresh - excluded) if startup_recovery else ordered_dates(
                         configuration.memory_db_path, fresh - excluded, source_namespace=planner.config.source_namespace))
-                    selected[work_index + 1:] = ([item for item in rest if item[1] != "continuation"] +
-                                                [(day, "continuation") for day in ordered])
+                    fresh_node_dates = set()
+                    if not startup_recovery and episode_nodes_enabled():
+                        fresh_node_dates.update(await asyncio.to_thread(
+                            list_pending_episode_node_dates,
+                            configuration.memory_db_path,
+                            source_namespace=planner.config.source_namespace,
+                            before_active_date=cutoff,
+                            target_active_dates=targets,
+                        ))
+                    fresh_node_dates.update(day for day, kind in rest if kind == "node_continuation")
+                    node_rest = [
+                        (day, "node_continuation")
+                        for day in sorted(fresh_node_dates - excluded - set(ordered), reverse=True)
+                    ]
+                    selected[work_index + 1:] = ([item for item in rest if item[1] not in {"continuation", "node_continuation"}] +
+                                                [(day, "continuation") for day in ordered] + node_rest)
         finally:
             if committed_memory:
                 refresh_status = _refresh_committed_memory(configuration, refresher)

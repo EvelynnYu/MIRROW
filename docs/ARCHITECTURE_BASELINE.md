@@ -40,3 +40,12 @@ Memory V2 使用真实来源构建可追溯的经历与召回；认知书是派�
 
 - Memory V2 支持双主体（人类伙伴、AI 与共同线）周/月/季/年时期状态生成、可核验基线统计与只读时期画像接口（`GET /api/cognition/profile/periods`），并以最近已完成自然周的稳定前缀注入上下文；同时通过 Schema v17 并行事件节点表维护线性续接链与原话回溯。
 - 手机环境光传感与感知汇总统一对齐 6 档照度分类、前后光感与遮挡判定；Android 构建移除未使用的 HMS Health 依赖，仅保留 Google Health Connect。
+
+## 记忆节点、开放线索与深度回忆同步边界
+
+- Memory V2 在公开日结编排中新增整日事件节点提炼（`formal_day_nodes.py`），结合当前活跃开放线索与近期事件链尾生成并校验节点归属，同步升级本地事件节点 Schema 与续接包核验记录（公开版本继续仅包含主会话对话与本地工具来源，不包含群聊／会客／小剧场来源）。
+- 上下文组装为 Memory V2 召回增加可配置的超时保护（`MIRROW_MEMORY_V2_RECALL_TIMEOUT_SECONDS`），并将 `open_loops_v2` 的注入与 Affect 共振开关解耦。
+- 公开认知三书（自我／他者／世界）维持既有三路日结流程；他者书新增 `cognition.new_entities` 校验与单次建档流程，要求主名区分通用称呼且通过本机凭据形态检查（无额外内部书或外部访问通道）。
+- 开放线索新增不可见副信道（`open_loops.sidecar`）与固定时间戳锚点（`记于`／`更新于`），在主聊天、漫想、提醒、守望推送及公开工坊等保留出口持久化前剥离控制标记并落库；`deep_recall` 与原文检索支持多关键词协同匹配及按说话人（`k`／`human`／`all`）筛选过往活跃日原话。
+- 旧事件级 `continuation_pages` 写路径默认退场（`MIRROW_MEMORY_V2_LEGACY_CONTINUATION=0`，库内历史 `thread:` 维持只读兼容）；`formal_box_day.compile_day` 默认启用轻量整日 `day_nodes:v2`（`mode="box"` 盒级锚定）与一步直连提交（`formal_day_node_links.py`、`formal-day-nodes-direct-v1`），读取层（`episode_node_reading.py`）双格式兼容句级与盒级校验；自动召回补充多盒长线子盒重排（`event_rerank.py`）与夜间硬时段零命中放宽补查（`material_recall.py`、`context_shadow.py`、`recall_evidence.py`）。
+- 日记结构化解析（`diary_structured.py`）增加受控 Markdown 转义修复；召回诊断库（`trace_store.py`、`trace_candidates.py`）压缩淘汰候选、按需读时重建 `actual_injected_text` 并建立独立持久的回复-原话绑定表（`memory_recall_turn_links`），供 `recall_original_turns.py` 跨清理周期稳定溯源。

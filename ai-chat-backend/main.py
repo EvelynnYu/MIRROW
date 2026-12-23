@@ -3495,6 +3495,12 @@ async def _persist_chat_result(session_id: str, result, user_message_id: str, as
         return (None, None)
     from affect.sidecar import parse_affect_sidecar
     from visible_reply import clean_visible_reply
+    try:
+        from open_loops.sidecar import parse_open_loop_sidecar as _parse_open_loop_sidecar
+        from open_loops.sidecar import apply_open_loop_updates as _apply_open_loop_updates
+    except ImportError:
+        _parse_open_loop_sidecar = None
+        _apply_open_loop_updates = None
     intermediate_messages = getattr(result, 'intermediate_messages', []) or []
     _safe_intermediate_messages = []
     for _im in intermediate_messages:
@@ -3538,7 +3544,11 @@ async def _persist_chat_result(session_id: str, result, user_message_id: str, as
     reasoning = None
     if getattr(result, 'thinking_chain', None):
         reasoning = (result.thinking_chain[0].get('content', '') if isinstance(result.thinking_chain[0], dict) else getattr(result.thinking_chain[0], 'content', '')) if result.thinking_chain else None
-    _final_sidecar_parse = parse_affect_sidecar(getattr(result, 'final_response', '') or '')
+    _raw_final_resp = getattr(result, 'final_response', '') or ''
+    _final_ol_sidecar_parse = _parse_open_loop_sidecar(_raw_final_resp) if _parse_open_loop_sidecar else None
+    _final_sidecar_parse = parse_affect_sidecar(
+        _final_ol_sidecar_parse.clean_content if _final_ol_sidecar_parse is not None else _raw_final_resp
+    )
     final_response = clean_visible_reply(_final_sidecar_parse.clean_content)
     from chat_turn_outcome import needs_tool_receipt
     _tool_receipt_only = needs_tool_receipt(result, final_response, intermediate_messages, _cleaned_tool_calls)
@@ -3563,6 +3573,17 @@ async def _persist_chat_result(session_id: str, result, user_message_id: str, as
             if _rift_event_type and (not user_event):
                 await conversation_manager.v2_manager.upsert_message(session_id, 'user', user_content, user_message_id, is_wander=False, is_sentinel=False, is_reminder=False, active_date=active_date, event_type=_rift_event_type, images=_safe_json_dumps(images) if images else None, voice_attachment=_safe_json_dumps(voice_attachment) if voice_attachment else None)
         _user_committed = False
+        try:
+            from event_chronicle import get_global_chronicle
+            _saved_user = _orig if preserve_user else await asyncio.to_thread(get_global_chronicle().get_message_by_msg_id, user_message_id)
+            _user_committed = bool(
+                _saved_user
+                and _saved_user.get('session_id') == session_id
+                and _saved_user.get('role') == 'user'
+                and _saved_user.get('content') == user_content
+            )
+        except Exception:
+            logger.debug('user commit check skipped', exc_info=True)
         _tool_summary = None
         if tool_calls:
             _parts = []
@@ -3620,6 +3641,37 @@ async def _persist_chat_result(session_id: str, result, user_message_id: str, as
                         _affect_service.commit_bound_sidecar(payload=_payload, user_message_id=_user_id, assistant_message_id=_assistant_id, session_id=session_id)
             except Exception:
                 logger.warning('affect final sidecar commit skipped', exc_info=True)
+            if (_apply_open_loop_updates and assistant_msg is not None
+                    and not _tool_receipt_only and _user_committed and not getattr(result, 'failure_reason', '')
+                    and bool(str(final_response or '').strip())):
+                try:
+                    _ol_assistant_id = str(push_message_id or assistant_message_id or getattr(assistant_msg, 'id', '') or (assistant_msg.get('id', '') if isinstance(assistant_msg, dict) else ''))
+                    _ol_user_id = str(user_message_id or '')
+                    if not (_ol_assistant_id and _ol_user_id):
+                        raise ValueError('missing_open_loop_binding_ids')
+                    _ol_sidecars = list(getattr(result, 'open_loop_sidecars', []) or [])
+                    from behavior_scheduler.affect_capture import has_tool_protocol
+                    if (_final_ol_sidecar_parse and _final_ol_sidecar_parse.valid
+                            and _final_ol_sidecar_parse.updates
+                            and not has_tool_protocol(_final_ol_sidecar_parse.clean_content)):
+                        _ol_sidecars.append({'updates': _final_ol_sidecar_parse.updates, 'valid': True, 'origin': 'final'})
+                    _merged_ol_updates = []
+                    _seen_ol_lists = set()
+                    for _entry in _ol_sidecars:
+                        if not isinstance(_entry, dict) or _entry.get('origin') != 'final':
+                            continue
+                        if (_entry.get('eligible') is False or not _entry.get('valid')
+                                or not isinstance(_entry.get('updates'), list)):
+                            continue
+                        _list_key = _json.dumps(_entry['updates'], ensure_ascii=False, sort_keys=True)
+                        if _list_key in _seen_ol_lists:
+                            continue
+                        _seen_ol_lists.add(_list_key)
+                        _merged_ol_updates.extend(_entry['updates'])
+                    if _merged_ol_updates:
+                        _apply_open_loop_updates(_merged_ol_updates, source='main_chat')
+                except Exception:
+                    logger.warning('open loop final sidecar commit skipped', exc_info=True)
     except Exception as e:
         print(f'[PERSIST] conversation_manager 写入失败: {e}', flush=True)
     try:
@@ -3690,6 +3742,11 @@ async def _persist_special_msg(session_id: str, msg_id: str, content: str, role:
     """持久化单条特殊消息（漫想/哨兵/提醒/音乐耳蜗）到 session_manager。"""
     if not session_id or not msg_id:
         return
+    if role == 'assistant':
+        from visible_reply import clean_visible_reply
+        content = clean_visible_reply(content)
+        if not content.strip() and not tool_calls and not images:
+            return
     from api_sources.message_sources import save as save_message_source, sanitize
     model_source = sanitize(model_source)
     if model_source:

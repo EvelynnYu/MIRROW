@@ -426,6 +426,7 @@ def promote_day_repair(
             active_date=plan.active_date,
             completed_before_active_date=plan.completed_before_active_date,
             formal_box_upgrade=plan.formal_box_upgrade,
+            force_rebuild=plan.force_rebuild,
         ),
     ):
         return _result("stale_plan", plan, staging)
@@ -469,27 +470,35 @@ def promote_day_repair(
                 values=getattr(manifest, manifest_attribute),
             )
         if manifest.event_ids:
-            ev_placeholders = _placeholders(manifest.event_ids)
-            stage_node_ids = [
-                str(row[0])
-                for row in connection.execute(
-                    f'SELECT id FROM stage.episode_nodes WHERE event_id IN ({ev_placeholders}) ORDER BY id',
-                    tuple(manifest.event_ids),
+            stage_tables = {
+                str(r[0])
+                for r in connection.execute(
+                    "SELECT name FROM stage.sqlite_master WHERE type='table'"
                 ).fetchall()
-            ]
-            if stage_node_ids:
-                _copy_rows(
-                    connection,
-                    table="episode_nodes",
-                    key_column="id",
-                    values=stage_node_ids,
-                )
-                _copy_rows(
-                    connection,
-                    table="episode_node_sources",
-                    key_column="node_id",
-                    values=stage_node_ids,
-                )
+            }
+            if "episode_nodes" in stage_tables:
+                ev_placeholders = _placeholders(manifest.event_ids)
+                stage_node_ids = [
+                    str(row[0])
+                    for row in connection.execute(
+                        f'SELECT id FROM stage.episode_nodes WHERE event_id IN ({ev_placeholders}) ORDER BY id',
+                        tuple(manifest.event_ids),
+                    ).fetchall()
+                ]
+                if stage_node_ids:
+                    _copy_rows(
+                        connection,
+                        table="episode_nodes",
+                        key_column="id",
+                        values=stage_node_ids,
+                    )
+                    if "episode_node_sources" in stage_tables:
+                        _copy_rows(
+                            connection,
+                            table="episode_node_sources",
+                            key_column="node_id",
+                            values=stage_node_ids,
+                        )
         if _authority_digest(source, plan) != plan.authority_digest:
             raise DayRepairPromotionError("conversation authority changed during promotion")
         _insert_receipt(connection, expected_receipt)

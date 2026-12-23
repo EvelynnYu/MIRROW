@@ -8,7 +8,7 @@ def commit(plan, *, rid, source_date, source_ids):
     path = ledger.record_path(iid)
     if path.exists() and ledger.get(iid)['status'] == 'auto_applied':
         return iid
-    domain, data, before = plan['domain'], plan['data'], plan['before']
+    domain, data, before = plan['domain'], dict(plan['data']), plan['before']
     source_ids = plan.get('evidence_ids', source_ids)
     item = {'id': iid, 'status': 'applying', 'created_at': datetime.now().astimezone().isoformat(),
         'source_date': source_date, 'plan': {'domain': domain, 'name': data['name'], 'after': data['body'], **data},
@@ -18,6 +18,22 @@ def commit(plan, *, rid, source_date, source_ids):
         'digestion_run_id': rid, 'validation': 'local_structure_and_targets', 'automatic': True}
     ledger.write(item)
     with books.LOCK:
+        if domain == 'other' and plan.get('new_entity'):
+            from . import entity_names, other_book
+            spec = plan['new_entity']
+            existing_sid = entity_names.resolve_name(spec['name'])
+            if existing_sid in {'human', 'k'}:
+                raise books.BookError('不能为人类伙伴或 AI 新建他者实体')
+            if existing_sid is not None:
+                sid = existing_sid
+            else:
+                sid = other_book.register(spec['name'], spec['type'], spec.get('aliases') or [])['id']
+            data['subject_id'] = sid
+            data['name'] = other_book.entities()[sid]['name']
+            item['proposal']['subject_id'] = sid
+            item['plan']['subject_id'] = sid
+            item['plan']['name'] = data['name']
+            ledger.write(item)
         if domain == 'other' and not before:
             if any(e['subject_id'] == data['subject_id'] and e['name'] != data['name']
                    for e in books.catalog('other')):

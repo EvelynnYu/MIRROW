@@ -1,13 +1,15 @@
 """Phase contracts, separate from the factual context ingredients."""
 
 from affect.self_contract import WANDER_FEELING_INSTRUCTION
+from open_loops.sidecar import WANDER_OPEN_LOOP_INSTRUCTION
 from .music_receipt import MUSIC_EXPRESSION_CONTRACT
 
 
 CLOSEOUT_FIELDS = """closeout：summary 记刚才做了什么、有什么留在心里。几件事可连起来写，已有原话就沿用。retained_impression 可补一处不同的感受或细节，retained_node_ids 填对应节点 ID 数组。亲历、猜想、旧联想照各自的来处写。
 share 是想不想告诉人类伙伴。真想接着做什么，就写 next_inclination_note，continue_next=true；两项开关均为布尔值。书柜选材记在 bookshelf_note。没挂念就留空。
 next_run_delay_seconds 是歇多少秒再作下一次自由规划，0 用最小等待；timing_reason 写缘由。某件事想改天做，把日期记在念头里。本段换活动用 next_node_delay_seconds。
-emotion_effect 记自己这次的变化，没变化填 changed=false。想建歌单、留言或许愿，写成想做的事，做成了见回执。"""
+emotion_effect 记自己这次的变化，没变化填 changed=false。想建歌单、留言或许愿，写成想做的事，做成了见回执。
+""" + WANDER_OPEN_LOOP_INSTRUCTION
 
 NODE_REVIEW = """刚才哪一点让我想接着做，还是已经够了？
 只输出 JSON：reflection、purpose_outcome={"obtained":"得到了什么","remaining":"还想做什么，可空"}、emotion_effect、continue_activity、abort_reason、extend_count、goal_reason、switch_to、switch_goal、next_node_delay_seconds、timing_reason、closeout。

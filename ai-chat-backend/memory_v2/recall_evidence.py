@@ -9,7 +9,7 @@ verbatim authority for chat evidence.
 
 from __future__ import annotations
 
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from datetime import datetime, timedelta, timezone
 import sqlite3
 from typing import Sequence
@@ -343,7 +343,7 @@ def render_recall_evidence(bundle: RecallEvidenceBundle) -> str:
     if not bundle.expanded:
         return ""
     lines = ["[召回来源原文]"]
-    speaker = {"user": "人类伙伴", "assistant": "AI"}
+    speaker = {"user": "人类伙伴", "assistant": "K"}
     for group in bundle.groups:
         lines.append(
             f"候选{group.rank}：直接摘要命中={'是' if group.direct_match else '否'}；"
@@ -407,7 +407,7 @@ def render_recall_evidence_for_context(
     perspective: str = "k_second_person",
     source_offsets: list[tuple[str, int, bool]] | None = None,
 ) -> str:
-    """Render only source material useful to AI, without retrieval diagnostics.
+    """Render only source material useful to K, without retrieval diagnostics.
 
     The structured bundle and ``render_recall_evidence`` retain ranks, anchor
     counts, source kinds and truncation diagnostics for the local inspector.
@@ -423,7 +423,7 @@ def render_recall_evidence_for_context(
     rendered_length = len(lines[0])
     speaker = {
         "user": "人类伙伴",
-        "assistant": "你" if perspective == "k_second_person" else "AI",
+        "assistant": "你" if perspective == "k_second_person" else "K",
     }
     for group in bundle.groups:
         for message in group.messages:
@@ -469,11 +469,106 @@ def visible_evidence_sources(
     )
 
 
+DEFAULT_TOP_HIT_EVIDENCE_POLICY = RecallEvidencePolicy(
+    max_hits=1,
+    max_anchors_per_hit=1,
+    before=2,
+    after=2,
+    max_message_chars=300,
+    max_block_chars=1_200,
+    paired_speakers=False,
+)
+
+
+def attach_top_hit_verbatim_evidence(
+    source: ConversationSource,
+    execution,
+    projection,
+    *,
+    policy: RecallEvidencePolicy | None = None,
+    perspective: str = "k_second_person",
+):
+    """Automatically expand ±2 source turns for the post-rerank Top-1 event hit."""
+
+    if (
+        projection.evidence_included
+        or projection.truncated
+        or not projection.text
+        or not execution.query.private_dialogue
+        or not execution.query.automatic
+        or not execution.result.hits
+    ):
+        return projection, execution.evidence
+    by_id = {
+        (hit.document.source_layer, hit.document.document_id): hit
+        for hit in execution.result.hits
+    }
+    rendered_by_id = {
+        (doc.source_layer, doc.document_id): doc
+        for doc in getattr(projection, "rendered_event_documents", ())
+    }
+    top_hit = None
+    for layer, doc_id in projection.rendered_documents:
+        if layer != "event" or (layer, doc_id) not in by_id:
+            continue
+        candidate = by_id[(layer, doc_id)]
+        rendered_doc = rendered_by_id.get((layer, doc_id))
+        if rendered_doc is not None:
+            candidate = replace(candidate, document=rendered_doc)
+        if candidate.document.source_message_ids:
+            top_hit = candidate
+            break
+    if top_hit is None:
+        return projection, execution.evidence
+    bundle = expand_recall_evidence(
+        source,
+        (top_hit,),
+        needs_source_detail=True,
+        policy=policy or DEFAULT_TOP_HIT_EVIDENCE_POLICY,
+    )
+    if not bundle.expanded:
+        return projection, execution.evidence
+    bundle = replace(bundle, reason="top_hit_verbatim_context")
+    evidence_source_offsets: list[tuple[str, int, bool]] = []
+    evidence_text = render_recall_evidence_for_context(
+        bundle,
+        perspective=perspective,
+        source_offsets=evidence_source_offsets,
+    )
+    remaining = projection.hard_char_limit - len(projection.text) - 2
+    if remaining < 120 or not evidence_text:
+        return projection, execution.evidence
+    budget = min(bundle.hard_char_limit, remaining)
+    if len(evidence_text) > budget:
+        from .recall_context import _truncate_natural_text
+
+        evidence_text, _ = _truncate_natural_text(evidence_text, budget)
+    visible_ids, anchor_ids = visible_evidence_sources(
+        evidence_source_offsets, evidence_text
+    )
+    if not visible_ids:
+        return projection, execution.evidence
+    updated = replace(
+        projection,
+        text=projection.text + "\n\n" + evidence_text,
+        evidence_included=True,
+        rendered_source_message_ids=tuple(
+            dict.fromkeys((*projection.rendered_source_message_ids, *visible_ids))
+        ),
+        rendered_anchor_message_ids=tuple(
+            dict.fromkeys((*projection.rendered_anchor_message_ids, *anchor_ids))
+        ),
+    )
+    return updated, bundle
+
+
 __all__ = [
+    "DEFAULT_TOP_HIT_EVIDENCE_POLICY",
     "RecallEvidenceBundle",
     "RecallEvidenceGroup",
     "RecallEvidenceMessage",
     "RecallEvidencePolicy",
+    "attach_top_hit_verbatim_evidence",
     "expand_recall_evidence",
     "render_recall_evidence",
     "render_recall_evidence_for_context",

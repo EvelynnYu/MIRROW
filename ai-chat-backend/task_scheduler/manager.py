@@ -1122,23 +1122,32 @@ class TaskManager:
         prompt = """你注意到了最后一条查岗事件中的不一致。
 请用第一人称自然地问人类伙伴——带一点调侃和小心思，不是质问也不是生气。
 像日常聊天一样自然，20-50字。直接输出消息内容，不要引号不要解释。"""
+        from open_loops.sidecar import OPEN_LOOP_SIDECAR_INSTRUCTION, parse_open_loop_sidecar, apply_open_loop_updates
         from proactive_band_touch import output_instruction, split_output
+        from visible_reply import clean_visible_reply
         messages.append({
             "role": "system",
-            "content": prompt + "\n" + output_instruction(),
+            "content": prompt + "\n" + output_instruction() + OPEN_LOOP_SIDECAR_INSTRUCTION,
         })
 
         try:
             from llm_client import call_llm_api_flash
             result = await call_llm_api_flash(messages, enable_thinking=True, usage_tag="alarm_closure")
             raw_content = result.get("content", "") if isinstance(result, dict) else str(result or "")
-            content, band_request, band_parse_error = split_output(raw_content)
+            ol_parsed = parse_open_loop_sidecar(raw_content)
+            content, band_request, band_parse_error = split_output(ol_parsed.clean_content)
+            content = clean_visible_reply(content).strip()
             if built_result is not None:
                 from context_builder import commit_context_result
                 commit_context_result(built_result)
+            if content and ol_parsed.updates:
+                try:
+                    apply_open_loop_updates(ol_parsed.updates, source="alarm_closure")
+                except Exception:
+                    pass
             reasoning = str(result.get("reasoning") or "") if isinstance(result, dict) else ""
             from api_sources.provenance import GeneratedTuple
-            return GeneratedTuple((content.strip(), reasoning.strip(), band_request, band_parse_error), result.get("model_source") if isinstance(result, dict) and content.strip() else None)
+            return GeneratedTuple((content, reasoning.strip(), band_request, band_parse_error), result.get("model_source") if isinstance(result, dict) and content else None)
         except Exception as e:
             logger.error(f"生成查岗消息失败: {e}")
             return "", "", None, ""

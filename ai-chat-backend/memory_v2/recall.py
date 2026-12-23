@@ -27,6 +27,7 @@ RecallDateBasis = Literal["calendar_date", "active_date"]
 _LATIN_RE = re.compile(r"[a-z0-9][a-z0-9_.-]+", re.IGNORECASE)
 _HAN_RUN_RE = re.compile(r"[\u4e00-\u9fff]+")
 _NORMALIZE_RE = re.compile(r"[\s\W_]+", re.UNICODE)
+_HAS_ALNUM_RE = re.compile(r"[a-z0-9]", re.IGNORECASE)
 _STOP_TERMS = frozenset(
     {
         "一个",
@@ -50,8 +51,13 @@ _STOP_TERMS = frozenset(
 )
 
 
+@lru_cache(maxsize=32768)
+def _normalized_text(text: str) -> str:
+    return _NORMALIZE_RE.sub("", text.casefold())
+
+
 def _normalized(value: Any) -> str:
-    return _NORMALIZE_RE.sub("", str(value or "").casefold())
+    return _normalized_text(value if type(value) is str else str(value or ""))
 
 
 def _character_grams(value: str) -> set[str]:
@@ -82,7 +88,7 @@ def _term_matches(term: str, text: str) -> bool:
 
 
 def _field_match(term, fields, normalized_fields):
-    if re.search(r'[a-z0-9]', term, re.I):
+    if _HAS_ALNUM_RE.search(term):
         return any(_term_matches(term, field) for field in fields)
     key = _normalized(term)
     return bool(key) and key in normalized_fields
@@ -120,7 +126,7 @@ def _word_query_terms(value: str) -> tuple[str, ...]:
     return tuple(dict.fromkeys(w for w in words if w not in _STOP_TERMS))[:32]
 
 
-@lru_cache(maxsize=1024)
+@lru_cache(maxsize=32768)
 def _cached_grams(text: str) -> frozenset[str]:
     return frozenset(_character_grams(text.casefold()))
 
@@ -128,9 +134,29 @@ def _cached_grams(text: str) -> frozenset[str]:
 def _word_coverage(variant: str, matched: Sequence[str], fields: Sequence[str]) -> float:
     """Partition query grams into strong matched-word coverage and single-counted weak overlap."""
     total = _cached_grams(variant)
-    strong = total & frozenset().union(*(_cached_grams(t) for t in matched))
-    weak = set().union(*(_character_grams(f.casefold()) for f in fields)) & (total - strong)
-    return (len(strong) + 0.42 * len(weak)) / max(1, len(total))
+    if not total:
+        return 0.0
+    if matched:
+        matched_grams = frozenset().union(*(_cached_grams(term) for term in matched))
+        strong_count = len(total & matched_grams)
+        remaining = total - matched_grams
+    else:
+        strong_count = 0
+        remaining = total
+    if remaining and fields:
+        field_grams = tuple(_cached_grams(field) for field in fields if field)
+        if len(field_grams) == 1:
+            weak_count = len(remaining & field_grams[0])
+        else:
+            weak_count = sum(1 for gram in remaining if any(gram in fg for fg in field_grams))
+    else:
+        weak_count = 0
+    return (strong_count + 0.42 * weak_count) / len(total)
+
+
+_REREAD_ECHO_RE = re.compile(
+    r"(?:重读|翻看|翻阅|回看|重温).{0,18}(?:日记|书签|收藏|旧记忆|旧记录|历史对话)"
+)
 
 
 def _word_overlap(
@@ -310,6 +336,7 @@ class RecallDocument:
     # use their original source anchors; an empty formal ownership is distinct.
     owned_source_parts: tuple[RecallSourceAnchor, ...] | None = None
     tool_receipts_only: bool = False
+    is_reread_echo: bool = False
 
     @property
     def semantic_text(self) -> str:
@@ -643,6 +670,18 @@ class EventRecallIndex:
                     active_date_from=active_dates[0] if active_dates else "",
                     tool_receipts_only=bool(document_sources) and all(
                         s['source_role'] == 'event' and s['source_event_type'] == 'tool_event' for s in document_sources),
+                    is_reread_echo=(
+                        not any(str(s["source_role"] or "") == "user" for s in document_sources)
+                        and (
+                            any(str(s["source_event_type"] or "") == "browse_bookmarks" for s in document_sources)
+                            or any(
+                                _REREAD_ECHO_RE.search(
+                                    reviews[row["id"]]["summary"] if row["id"] in reviews else str(row["summary"] or "")
+                                )
+                                for row in event_rows
+                            )
+                        )
+                    ),
                     active_date_to=active_dates[-1] if active_dates else "",
                     date_from=dates[0] if dates else "",
                     date_to=dates[-1] if dates else "",
@@ -784,11 +823,13 @@ class EventRecallIndex:
         semantic_status = "disabled"
         if documents and self.semantic_scorer is not None:
             try:
+                primary_query = query.comparison_text or query.text
+                doc_texts = [document.semantic_text for document in documents]
+                score_docs = getattr(self.semantic_scorer, "score_documents", None)
                 values = list(
-                    self.semantic_scorer(
-                        query.comparison_text or query.text,
-                        [document.semantic_text for document in documents],
-                    )
+                    score_docs(primary_query, doc_texts)
+                    if callable(score_docs)
+                    else self.semantic_scorer(primary_query, doc_texts)
                 )
                 if len(values) != len(documents):
                     raise ValueError("semantic scorer returned the wrong vector length")
@@ -965,11 +1006,18 @@ class EventRecallIndex:
             score = min(1., score + .025 * best_rarity)
             contextual_reason = ''
             if query.automatic and document.source_layer == 'event':
+                for term in matched_keywords:
+                    norm = _normalized(term)
+                    if norm and norm not in document_frequency:
+                        document_frequency[norm] = sum(
+                            _field_match(term, fs, ns)
+                            for fs, ns in zip(field_sets, normalized_sets)
+                        )
                 from .recall_ranking import independent_evidence
                 contextual_reason, strength = independent_evidence(
                     document, query, semantic, context_scores[index], matched_keywords,
                     {term: rarity(_normalized(term)) for term in matched_keywords
-                     if _normalized(term) in document_frequency})
+                     if _normalized(term)})
                 if contextual_reason:
                     score = max(score, strength)
                 if query.proximity_date and document.date_to:

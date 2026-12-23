@@ -13,19 +13,20 @@ from . import formal_box_occasions as occasions_api
 GUIDANCE = '''把今天的原话按一件件实事分盒，标出每段原话属于哪件事。摘要和次数留到后续步骤。
 
 一、事件边界与标题
-- 一个盒对应一件具体发生的事（一次对话、见面、外出、游戏、亲密等），具有自然起止；同一段对话的往返来回归属同一盒，中途暂停后继续推进同一件事仍归原盒；话题实质切换或两次各自独立发生的事分别成盒。
+- 每条原话已按 15 分钟静默间隔预标粗时段 segment_id（不限数量，随当天聊多少自然增减）；同一 segment_id 内的连续一问一答默认归为同一盒，不要把连续往返对话逐条拆成单句盒；仅在同一 segment_id 内确实切换了独立话题时拆盒，或跨过 15 分钟暂停但明显续聊同一件事时跨 segment_id 合并。
+- 一个盒对应一件具体发生的事（一次对话、见面、外出、游戏、日常交流等），具有自然起止；同一段对话的往返来回归属同一盒，中途暂停后继续推进同一件事仍归原盒；话题实质切换或两次各自独立发生的事分别成盒。
 - 标题点明具体事件本身（如“修理旧收音机”“陪人类伙伴挑生日裙子”），而非笼统时段或陪伴状态（如“早晨照看人类伙伴”）。一条消息涉及多件事时，各盒分别引用对应段落。
 
 二、活动与阶段（activities）
-- 仅当同一具体目标/对象经历多步实质推进（换做法、目标变化、中断续接、得出结果，如修东西、破解玩具、打完一局游戏、一次连续长谈）时建立活动（2–12 个阶段，通常 2–6 个；阶段标题写本步推进结果）。
-- 反复发生的同类独立动作（多次查岗、多次闲聊、多次听歌、按时段陪伴守候）各自独立成盒，不归为活动。普通单事的 parent_id 留空字符串。
+- 仅当同一具体目标/对象经历多步实质推进（换做法、目标变化、中断续接、得出结果，如修东西、调试程序、打完一局游戏、一次连续长谈）时建立活动（2–12 个阶段，通常 2–6 个；阶段标题写本步推进结果）。
+- 反复发生的同类独立动作（多次例行查看、多次闲聊、多次听歌、按时段陪伴守候）各自独立成盒，不归为活动。普通单事的 parent_id 留空字符串。
 
 三、盒内更正（corrections，可选）
 - 仅当同一盒内后文明确改写了前文的说法、数字或要求，且 earlier_part 与 later_part 均归属本盒时填写；跨盒澄清留待摘要体现，补充/强调不算更正，无更正或拿不准时填 []。每个盒都须有实际归属原话。
 
 四、原话片段与真实记录
-- 每条消息已切分为 p1、p2……；整条归属写 ["*"]，局部归属列具体编号（如 ["s1:p1"]）；支持多件事的段落可共用。无独立记忆价值的纯过渡语或 technical_status=true 可留 allocations=[]（原话仍完整保留）。
-- speaker=event、听歌完成、会客、工坊回执（含失败与中断）均属 AI 的真实经历，按发生情况正常成盒。
+- 每条消息已切分为 p1、p2……；整条归属写 ["*"]，局部归属列具体编号（如 ["s1:p1"]）；支持多件事的段落可共用。无独立记忆价值的纯过渡语、technical_status=true，或纯程序执行日志（如裸记忆抓取计数/中断回执、工具参数报错提示、模型切换、无实质推进的工坊 blocked/空动作单、纯休息计时结束、无正文的设备状态确认），可留 allocations=[]（原话仍完整保留）。
+- speaker=event、设备状态观察、听歌感悟、平台交流、有实际推进的工坊创作与自省均属 K 的真实经历，按发生情况正常成盒；同日针对同一目标的多次重复机械检查或卡点重试合并入同一盒，不再拆成多个内容雷同的重复盒。
 
 五、同次场合（occasions）与输出合同
 - occasion_id 为可选字段：仅当同一次睡前连续聊天、同一顿饭或同一次洗澡被拆入 ≥2 个盒时，在这些盒上写同一 occasion_id（如 "这次睡前讨论"）；独立单盒无需填写（或留空字符串）。
@@ -61,20 +62,114 @@ def schema():
         }, 'required': ['affairs', 'assignments'], 'additionalProperties': False}
 
 
+def _is_ordinary_chat(row) -> bool:
+    return (
+        getattr(row, 'source_kind', 'chat') == 'chat'
+        and getattr(row, 'role', '') in ('user', 'assistant')
+        and not getattr(row, 'event_type', '')
+        and not getattr(row, 'technical_status', False)
+    )
+
+
+def _safe_instant(ts: str):
+    from .source_time import instant
+    try:
+        return instant(ts)
+    except Exception:
+        return None
+
+
+def _assign_segments(rows, *, gap_minutes: int = 15) -> list[str]:
+    """Pre-group continuous ordinary chat turns by quiet gaps without capping segment count."""
+    segments: list[str] = []
+    next_idx = 0
+    last_chat_ts = None
+    last_chat_session = None
+    last_chat_seg = ''
+    for row in rows:
+        session = getattr(row, 'session_id', '')
+        if _is_ordinary_chat(row):
+            ts = _safe_instant(getattr(row, 'timestamp', ''))
+            if (
+                last_chat_seg
+                and ts is not None
+                and last_chat_ts is not None
+                and session == last_chat_session
+                and 0 <= (ts - last_chat_ts).total_seconds() <= gap_minutes * 60
+            ):
+                seg = last_chat_seg
+            else:
+                next_idx += 1
+                seg = f'seg{next_idx}'
+            last_chat_ts = ts
+            last_chat_session = session
+            last_chat_seg = seg
+        else:
+            next_idx += 1
+            seg = f'seg{next_idx}'
+        segments.append(seg)
+    return segments
+
+
+def _check_chat_fragmentation(normalized_boxes, rows) -> tuple[int, int]:
+    """Count adjacent <=5-min alternating Q&A chat pairs split into 1-source boxes."""
+    owning: dict[str, list[dict]] = {}
+    for box in normalized_boxes:
+        for ref in box['source_refs']:
+            owning.setdefault(ref, []).append(box)
+    adj_pairs = 0
+    both_1src_split = 0
+    last_chat = None
+    for idx, row in enumerate(rows, 1):
+        if not _is_ordinary_chat(row):
+            continue
+        ref = f's{idx}'
+        ts = _safe_instant(getattr(row, 'timestamp', ''))
+        cur = (ref, row, ts, getattr(row, 'session_id', ''))
+        if last_chat is not None:
+            prev_ref, prev_row, prev_ts, prev_session = last_chat
+            if (
+                cur[3] == prev_session
+                and row.role != prev_row.role
+                and ts is not None
+                and prev_ts is not None
+                and 0 <= (ts - prev_ts).total_seconds() <= 300
+            ):
+                prev_boxes = owning.get(prev_ref)
+                cur_boxes = owning.get(ref)
+                if prev_boxes and cur_boxes:
+                    if not (
+                        any(b.get('parent_id') for b in prev_boxes)
+                        or any(b.get('parent_id') for b in cur_boxes)
+                    ):
+                        adj_pairs += 1
+                        prev_ids = {id(b) for b in prev_boxes}
+                        if (
+                            not prev_ids.intersection(id(b) for b in cur_boxes)
+                            and all(len(b['source_refs']) == 1 for b in prev_boxes)
+                            and all(len(b['source_refs']) == 1 for b in cur_boxes)
+                        ):
+                            both_1src_split += 1
+        last_chat = cur
+    return adj_pairs, both_1src_split
+
+
 def messages(rows):
     # Stable addresses are shared by both steps; raw text is never rewritten.
+    segments = _assign_segments(rows)
     sources = [{'ref': f's{i}', 'recorded_at': local_time(row.timestamp),
+                'segment_id': seg_id,
                 'speaker': row.role, 'source_kind': row.source_kind,
                 'event_type': row.event_type, 'receipt_subject': row.resource_subject,
                 'technical_status': row.technical_status,
                 'paragraphs': {p['ref']: p['text'] for p in parts(f's{i}', row.content)}}
-               for i, row in enumerate(rows, 1)]
+               for i, (row, seg_id) in enumerate(zip(rows, segments), 1)]
     return [{'role': 'system', 'content': GUIDANCE}, {'role': 'user', 'content': json.dumps({
         'conversation_participants': {'user': '人类伙伴', 'assistant': 'K'},
         'sources': sources, 'output_schema': schema()}, ensure_ascii=False, separators=(',', ':'))}]
 
 
-def parse(raw, rows, *, strict_occasions=False, strict_coverage=False):
+def parse(raw, rows, *, strict_occasions=False, strict_coverage=False, strict_fragmentation=True):
     # Old saved returns keep their optional-field contract. New requests
     # explicitly select strict parsing only when requested by tests.
     notes, repair_details = [], []
@@ -224,15 +319,22 @@ def parse(raw, rows, *, strict_occasions=False, strict_coverage=False):
     for box in normalized:
         if box['parent_id']:
             counts[box['parent_id']] = counts.get(box['parent_id'], 0) + 1
+    for box in normalized:
+        if box['parent_id'] and counts[box['parent_id']] < 2:
+            box['parent_id'] = ''
+    if strict_fragmentation and 'formal_groups_coverage' not in ','.join(errors):
+        adj_pairs, both_1src_split = _check_chat_fragmentation(normalized, rows)
+        if adj_pairs >= 10 and (both_1src_split / adj_pairs) >= 0.40:
+            errors.append('formal_groups_fragmented')
+            repair_details.append(
+                f'连续一问一答被大面积拆成单句孤立盒（5 分钟内相邻对话共 {adj_pairs} 对，其中 {both_1src_split} 对被拆成各自 1 条 1 盒）；请默认将同一 segment_id 内的连续往返对话合并进同一盒，仅在话题实质切换时拆分'
+            )
     # Phase count guides the model's organization, not source validity. Keep
     # every valid phase; retrieval decides how much of a long activity to show.
     if errors:
         # These independent checks share one existing correction turn. Report
         # all of them before spending that turn, without accepting any bad box.
         raise EncodingContractError(';'.join(dict.fromkeys(errors)), repair_details=repair_details)
-    for box in normalized:
-        if box['parent_id'] and counts[box['parent_id']] < 2:
-            box['parent_id'] = ''
     counted = {}
     for box in normalized:
         parent = box['parent_id']

@@ -169,9 +169,11 @@ async def generate_sentinel_push(
         from task_scheduler.schedule_context import current_schedule_context
         messages.append({"role": "system", "content": current_schedule_context()})
     messages.append({"role": "system", "content": output_instruction() + checkup_instruction()})
+    from open_loops.sidecar import OPEN_LOOP_SIDECAR_INSTRUCTION, parse_open_loop_sidecar, apply_open_loop_updates
     if expression_tools:
         from proactive_expression import output_instruction as expression_instruction
         messages.append({"role": "system", "content": expression_instruction(expression_tools)})
+    messages.append({"role": "system", "content": OPEN_LOOP_SIDECAR_INSTRUCTION.strip()})
 
     def split_actions(text):
         if expression_tools:
@@ -187,8 +189,10 @@ async def generate_sentinel_push(
         if isinstance(result, dict)
         else str(result or "").strip()
     )
+    ol_parsed = parse_open_loop_sidecar(raw_generated_content)
+    open_loop_updates = list(ol_parsed.updates)
     generated_content, band_touch_request, checkup_request, expression_requests, action_parse_error = split_actions(
-        raw_generated_content
+        ol_parsed.clean_content
     )
     from visible_reply import clean_visible_reply
     generated_content = clean_visible_reply(generated_content)
@@ -216,17 +220,20 @@ async def generate_sentinel_push(
                 if isinstance(repaired_result, dict)
                 else str(repaired_result or "").strip()
             )
+            repaired_ol_parsed = parse_open_loop_sidecar(repaired_raw_content)
             repaired_content, repaired_band_request, repaired_checkup_request, repaired_expressions, repaired_action_error = split_actions(
-                repaired_raw_content
+                repaired_ol_parsed.clean_content
             )
             repaired_content = clean_visible_reply(repaired_content)
             repaired_grounding = contract.validate_text(repaired_content)
         except Exception as repair_error:
             logger.warning("Sentinel push grounding repair failed: %s", repair_error)
             repaired_content = ""
+            repaired_ol_parsed = None
             repaired_grounding = GroundingResult(accepted=False, rejections=[])
         if repaired_content and repaired_grounding.accepted:
             generated_content = repaired_content
+            open_loop_updates = list(repaired_ol_parsed.updates) if repaired_ol_parsed else []
             band_touch_request = repaired_band_request
             checkup_request = repaired_checkup_request
             expression_requests = repaired_expressions
@@ -237,6 +244,7 @@ async def generate_sentinel_push(
             if repaired_grounding.rejections:
                 grounding_rejections.extend(repaired_grounding.rejections)
             generated_content = natural_care_fallback(should_push=should_push)
+            open_loop_updates = []
             model_source = None
             band_touch_request = None
             checkup_request = None
@@ -248,6 +256,7 @@ async def generate_sentinel_push(
         # Keep the fact-conflict repair fallback above as its separate contract.
         logger.warning("Sentinel push returned no visible text; skipping message and actions")
         generated_content = ""
+        open_loop_updates = []
         band_touch_request = None
         checkup_request = None
         expression_requests = []
@@ -256,6 +265,11 @@ async def generate_sentinel_push(
         try:
             from context_builder import commit_context_result
             commit_context_result(built)
+        except Exception:
+            pass
+    if generated_content and open_loop_updates:
+        try:
+            apply_open_loop_updates(open_loop_updates, source="sentinel_push")
         except Exception:
             pass
     if isinstance(result, dict):

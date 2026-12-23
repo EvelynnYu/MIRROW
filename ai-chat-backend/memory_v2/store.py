@@ -114,6 +114,9 @@ class MemoryV2Store:
 
     def initialise(self) -> None:
         now = _now_iso()
+        db_str = str(self.db_path)
+        if db_str != ":memory:" and not db_str.startswith("file:"):
+            Path(db_str).parent.mkdir(parents=True, exist_ok=True)
         connection = self._connect()
         try:
             schema_exists = connection.execute(
@@ -126,23 +129,7 @@ class MemoryV2Store:
                     "SELECT schema_version FROM memory_schema "
                     "WHERE schema_key='memory_v2'"
                 ).fetchone()
-                if row is not None and int(row["schema_version"]) not in {
-                    4,
-                    5,
-                    6,
-                    7,
-                    8,
-                    9,
-                    10,
-                    11,
-                    12,
-                    13,
-                    14,
-                    15,
-                    16,
-                    17,
-                    SCHEMA_VERSION,
-                }:
+                if row is not None and int(row["schema_version"]) not in set(range(4, SCHEMA_VERSION + 1)):
                     raise RuntimeError(
                         f"unsupported Memory V2 schema: {row['schema_version']} "
                         f"(expected 4 through {SCHEMA_VERSION})"
@@ -150,6 +137,7 @@ class MemoryV2Store:
             if row is not None:
                 self._migrate_day_settlement_compact_check(connection)
                 self._migrate_period_tables_v18(connection)
+                self._migrate_episode_node_packet_outputs_v21(connection)
             connection.executescript("BEGIN IMMEDIATE;\n" + DDL)
             if 'raw_digest' not in {r['name'] for r in connection.execute('PRAGMA table_info(encoding_batch_sources)')}:
                 connection.execute("ALTER TABLE encoding_batch_sources ADD COLUMN raw_digest TEXT NOT NULL DEFAULT ''")
@@ -254,6 +242,71 @@ class MemoryV2Store:
                     connection.execute(obj["sql"])
             if connection.execute("PRAGMA foreign_key_check").fetchone():
                 raise RuntimeError("period table v18 migration foreign key check failed")
+            connection.commit()
+        except Exception:
+            connection.rollback()
+            raise
+        finally:
+            connection.execute("PRAGMA legacy_alter_table=OFF")
+            connection.execute("PRAGMA foreign_keys=ON")
+
+    @staticmethod
+    def _migrate_episode_node_packet_outputs_v21(connection) -> None:
+        """Rebuild episode_node_packet_outputs to scope outputs by attempt_no while preserving history."""
+        row = connection.execute(
+            "SELECT sql FROM sqlite_master WHERE type='table' AND name='episode_node_packet_outputs'"
+        ).fetchone()
+        if not row:
+            return
+        cols = {str(r["name"]) for r in connection.execute("PRAGMA table_info(episode_node_packet_outputs)").fetchall()}
+        if "attempt_no" in cols:
+            return
+        connection.execute("PRAGMA foreign_keys=OFF")
+        connection.execute("PRAGMA legacy_alter_table=ON")
+        try:
+            connection.execute("BEGIN IMMEDIATE")
+            cols_after = {str(r["name"]) for r in connection.execute("PRAGMA table_info(episode_node_packet_outputs)").fetchall()}
+            if "attempt_no" not in cols_after:
+                triggers = list(
+                    connection.execute(
+                        "SELECT sql FROM sqlite_master WHERE tbl_name='episode_node_packet_outputs' "
+                        "AND type='trigger' AND sql IS NOT NULL"
+                    )
+                )
+                connection.execute(
+                    "CREATE TABLE episode_node_packet_outputs_v21 ("
+                    "id TEXT PRIMARY KEY,"
+                    "source_namespace TEXT NOT NULL,"
+                    "active_date TEXT NOT NULL,"
+                    "prompt_version TEXT NOT NULL,"
+                    "packet_digest TEXT NOT NULL,"
+                    "attempt_no INTEGER NOT NULL DEFAULT 1 CHECK (attempt_no >= 1),"
+                    "pair_count INTEGER NOT NULL CHECK (pair_count >= 0),"
+                    "raw_content TEXT NOT NULL,"
+                    "usage_json TEXT NOT NULL DEFAULT '{}',"
+                    "status TEXT NOT NULL CHECK (status IN ('raw_saved', 'parsed', 'parse_failed')),"
+                    "created_at TEXT NOT NULL,"
+                    "UNIQUE (source_namespace, active_date, prompt_version, packet_digest, attempt_no, status)"
+                    ")"
+                )
+                connection.execute(
+                    "INSERT INTO episode_node_packet_outputs_v21 "
+                    "(id, source_namespace, active_date, prompt_version, packet_digest, attempt_no, "
+                    "pair_count, raw_content, usage_json, status, created_at) "
+                    "SELECT id, source_namespace, active_date, prompt_version, packet_digest, 1, "
+                    "pair_count, raw_content, usage_json, status, created_at "
+                    "FROM episode_node_packet_outputs"
+                )
+                connection.execute("DROP TABLE episode_node_packet_outputs")
+                connection.execute("ALTER TABLE episode_node_packet_outputs_v21 RENAME TO episode_node_packet_outputs")
+                connection.execute(
+                    "CREATE INDEX IF NOT EXISTS idx_episode_node_packet_outputs_lookup "
+                    "ON episode_node_packet_outputs(source_namespace, active_date, prompt_version, packet_digest, attempt_no, created_at)"
+                )
+                for trg in triggers:
+                    connection.execute(trg["sql"])
+                if connection.execute("PRAGMA foreign_key_check").fetchone():
+                    raise RuntimeError("episode_node_packet_outputs v21 migration foreign key check failed")
             connection.commit()
         except Exception:
             connection.rollback()
@@ -3121,11 +3174,20 @@ class MemoryV2Store:
                         candidate.from_event_id,
                     ),
                 ).fetchall()
-                tail = connection.execute(
-                    "SELECT event_id FROM thread_events WHERE thread_id=? "
-                    "ORDER BY sequence_no DESC LIMIT 1",
-                    (candidate.prior_thread_id,),
-                ).fetchone()
+                if settlement.judgments:
+                    tail = connection.execute(
+                        "SELECT event_id FROM thread_events WHERE thread_id=? "
+                        "ORDER BY sequence_no DESC LIMIT 1",
+                        (candidate.prior_thread_id,),
+                    ).fetchone()
+                else:
+                    tail = connection.execute(
+                        "SELECT te.event_id FROM thread_events te "
+                        "JOIN events e ON e.id = te.event_id "
+                        "WHERE te.thread_id=? AND e.active_date < ? "
+                        "ORDER BY te.sequence_no DESC LIMIT 1",
+                        (candidate.prior_thread_id, settlement.active_date),
+                    ).fetchone()
                 membership_ids = {str(row["event_id"]) for row in memberships}
                 if (
                     thread is None

@@ -11,6 +11,7 @@ from .material_readers import Material, read_day, read_diary, read_frequency, re
 from .material_routing import (APPROXIMATE, CLOCK, LAST_DIALOGUE,
                                choose_materials, dated_comparison, match_day_period)
 from .recall import RecallResult
+from .process_reading import search_reading
 from .recall_context import RecallContextPolicy, build_recall_context
 from .recall_evidence import RecallEvidenceBundle, RecallEvidencePolicy
 from .recall_routing import route_recall_query
@@ -18,18 +19,53 @@ from .recall_service import ShadowRecallExecution, run_shadow_recall
 from .source_time import instant
 
 log = logging.getLogger(__name__)
+_GENERIC_DATED_RE = re.compile(
+    r"我们|咱们|你们|他们|到底|究竟|发生|聊了|聊聊|说了|做了|干了|干嘛|什么|啥|哪些事|事情|过吗|了吗|[吗呢呀啊吧的了\s\W_]+"
+)
+
+
+def _substantive_dated_content(text: str) -> bool:
+    return len(_GENERIC_DATED_RE.sub("", str(text or ""))) >= 3
+
+
+def _range_overlaps(start: str, end: str, q_from: str, q_to: str) -> bool:
+    if not start and not end:
+        return False
+    return (not end or end >= q_from) and (not start or start <= q_to)
+
+
+def _outside_date_window(doc, q_from: str, q_to: str) -> bool:
+    if not (doc.active_date_from or doc.active_date_to or doc.date_from or doc.date_to):
+        return False
+    return not (
+        _range_overlaps(doc.active_date_from, doc.active_date_to, q_from, q_to)
+        or _range_overlaps(doc.date_from, doc.date_to, q_from, q_to)
+    )
 
 
 def _merge(projection, materials):
-    docs = list(projection.rendered_documents)
-    layers = list(projection.rendered_layers)
+    base_docs = list(projection.rendered_documents)
+    base_layers = list(projection.rendered_layers)
     mids = list(projection.rendered_source_message_ids)
     anchors = list(projection.rendered_anchor_message_ids)
     events = list(projection.rendered_event_ids)
-    blocks = [projection.text] if projection.text else []
+    lead_blocks = []
+    lead_docs = []
+    lead_layers = []
+    tail_blocks = []
+    tail_docs = []
+    tail_layers = []
     visible = []
     visible_texts = []
+    seen_docs = set(base_docs)
+    base_chars = len(projection.text)
+    added_chars = 0
     truncated = projection.truncated
+
+    def _current_len(extra_len):
+        parts = len(lead_blocks) + (1 if projection.text else 0) + len(tail_blocks)
+        return base_chars + added_chars + extra_len + (2 * parts if parts else 0)
+
     for item in materials:
         if item.entries and set(item.event_ids).intersection(events):
             remaining = [entry for entry in item.entries if entry[0] not in events]
@@ -39,23 +75,34 @@ def _merge(projection, materials):
                            message_ids=tuple(dict.fromkeys(mid for e in remaining for mid in e[1])),
                            event_ids=tuple(e[0] for e in remaining))
         identity = item.layer, item.key
-        if identity in docs or (item.layer == 'original' and item.key in projection.rendered_anchor_message_ids):
+        if identity in seen_docs or (item.layer == 'original' and item.key in projection.rendered_anchor_message_ids):
             if item.layer == 'original' and item.key not in anchors:
                 anchors.append(item.key)
             continue
-        body = item.detail if item.detail and set(item.event_ids).intersection(projection.rendered_event_ids) else item.text
-        if sum(map(len, blocks)) + 2 * len(blocks) + len(body) > projection.hard_char_limit:
+        body = item.detail if item.detail and set(item.event_ids).intersection(events) else item.text
+        if _current_len(len(body)) > projection.hard_char_limit:
             truncated = True
             continue
-        blocks.append(body)
-        layers.append(item.layer)
-        docs.append(identity)
+        seen_docs.add(identity)
+        added_chars += len(body)
+        if item.layer == 'episode_node':
+            lead_blocks.append(body)
+            lead_layers.append(item.layer)
+            lead_docs.append(identity)
+        else:
+            tail_blocks.append(body)
+            tail_layers.append(item.layer)
+            tail_docs.append(identity)
         if item.layer == 'original':
             anchors.append(item.key)
         mids.extend(item.message_ids)
         events.extend(item.event_ids)
         visible.append((item.layer, item.key, item.message_ids, item.event_ids))
         visible_texts.append((item.layer, item.key, body))
+
+    blocks = [*lead_blocks, *([projection.text] if projection.text else []), *tail_blocks]
+    docs = [*lead_docs, *base_docs, *tail_docs]
+    layers = [*lead_layers, *base_layers, *tail_layers]
     return replace(projection, text='\n\n'.join(blocks), rendered_documents=tuple(docs),
         rendered_layers=tuple(layers), rendered_hit_count=projection.rendered_hit_count + len(visible),
         rendered_source_message_ids=tuple(dict.fromkeys(mids)), rendered_event_ids=tuple(dict.fromkeys(events)),
@@ -65,7 +112,7 @@ def _merge(projection, materials):
         truncated=truncated)
 
 
-def automatic_projection(service, query, envelope, reference_date, anchor, limit, policy, force_detail, recent):
+def automatic_projection(service, query, envelope, reference_date, anchor, limit, policy, force_detail, recent, *, relax_required_hours: bool = False):
     private_dialogue = bool(policy and policy.private_dialogue)
     last_day = (service.source.chat.previous_dialogue_day(anchor.session_id, anchor.active_date)
                 if private_dialogue and anchor and LAST_DIALOGUE.search(query.text) else '')
@@ -211,9 +258,16 @@ def automatic_projection(service, query, envelope, reference_date, anchor, limit
     full_policy = policy or RecallContextPolicy()
     episode_policy = full_policy
     if search:
-        past_question = plan.date_to and plan.date_to < today and plan.asks_detail
+        past_question = bool(plan.date_to and plan.date_to < today and plan.asks_detail)
+        past_single_day = (
+            bool(plan.date_from)
+            and plan.date_from == plan.date_to
+            and plan.date_to < today
+            and not re.search(r"今天|今日|今晚|今早|刚才|刚刚|现在|目前|明天|明早|明晚", query.text)
+        )
+        past_dated_event = past_question or past_single_day
         if plan.date_from and (set(lanes).intersection({'dated_event', 'detail', 'outcome', 'episode_count'})
-                or event_fallback or ('event' in lanes and (past_question or query.reply_reference or last_day))):
+                or event_fallback or ('event' in lanes and (past_dated_event or query.reply_reference or last_day))):
             comparison, named = dated_comparison(focus.clause if focus else query.text, reference_date,
                                                  time_expressions=plan.routing.time_expressions if plan.routing else None)
             query = replace(query, date_from=plan.date_from, date_to=plan.date_to, date_basis='active_date',
@@ -228,7 +282,7 @@ def automatic_projection(service, query, envelope, reference_date, anchor, limit
                                 use_event_dates=not by_dialogue and not re.search(r'说过|提到|说的|聊过', query.text))
                 if (query.located_box_id or (focus and focus.term)) and not is_night_period:
                     query = replace(query, date_basis='calendar_date', use_event_dates=False)
-                if plan.date_from == plan.date_to:
+                if plan.date_from == plan.date_to and not relax_required_hours:
                     period_hours = (focus.hours if (focus and focus.hours)
                                     else (period_match[1] if period_match else ()))
                     if period_hours:
@@ -268,6 +322,81 @@ def automatic_projection(service, query, envelope, reference_date, anchor, limit
             # If no verified original survived, show only boxes that retain it.
             result = replace(result, hits=tuple(h for h in result.hits
                              if _term_matches(focus.term, h.document.semantic_text)))
+        if (
+            private_dialogue
+            and not relax_required_hours
+            and service.semantic_index is not None
+            and query.date_from
+            and lanes in (("event",), ("dated_event",), ("detail",))
+            and not last_day
+            and not query.located_box_id
+            and not (focus and focus.literal)
+        ):
+            comparison_clause = query.comparison_text or dated_comparison(
+                query.text,
+                reference_date,
+                time_expressions=plan.routing.time_expressions if plan.routing else None,
+            )[0]
+            if _substantive_dated_content(comparison_clause):
+                relaxed_query = replace(
+                    query,
+                    text=comparison_clause,
+                    variants=(),
+                    date_from="",
+                    date_to="",
+                    proximity_date=plan.date_from or "",
+                    requested_hours=(),
+                    required_report_hours=(),
+                    use_event_dates=False,
+                    comparison_text="",
+                    speaker_comparison_text="",
+                    located_box_id="",
+                    located_box_reason="",
+                )
+                try:
+                    relaxed_result = search_reading(
+                        service.index,
+                        relaxed_query,
+                        limit=min(limit, 6),
+                        source=service.source,
+                    )
+                except (OSError, sqlite3.Error, ValueError, RuntimeError) as exc:
+                    log.info("Dual-track recall unavailable (%s)", type(exc).__name__)
+                    relaxed_result = None
+                if relaxed_result and relaxed_result.hits:
+                    q_from = query.date_from
+                    q_to = query.date_to or query.date_from
+                    seen_doc_ids = {h.document.document_id for h in result.hits}
+                    seen_event_ids = {eid for h in result.hits for eid in h.document.event_ids}
+                    track_b_hits = []
+                    for hit in relaxed_result.hits:
+                        doc = hit.document
+                        if doc.source_layer != "event" or doc.document_id in seen_doc_ids:
+                            continue
+                        if seen_event_ids.intersection(doc.event_ids):
+                            continue
+                        if not _outside_date_window(doc, q_from, q_to):
+                            continue
+                        strong_match = (
+                            hit.direct_match
+                            or (hit.semantic_score is not None and hit.semantic_score >= 0.58)
+                            or (getattr(hit, "keyword_score", 0.0) >= 1.0 and hit.lexical_score >= 0.25)
+                        )
+                        if not strong_match:
+                            continue
+                        seen_doc_ids.add(doc.document_id)
+                        seen_event_ids.update(doc.event_ids)
+                        track_b_hits.append(
+                            replace(
+                                hit,
+                                contextual_reason=hit.contextual_reason or "date_mismatch_candidate",
+                            )
+                        )
+                        if len(track_b_hits) >= 2:
+                            break
+                    if track_b_hits:
+                        result = replace(result, hits=(*result.hits, *track_b_hits))
+                        execution = replace(execution, result=result)
         from .clock_reading import CLOCK_QUESTION, read_clock_answer
         clock_only = not material and len(lanes) == 1 and lanes[0] in ('original', 'event', 'detail', 'dated_event')
         if ((clock_only or (plan.day_original and 'original' in fallback)) and result.semantic_available
@@ -291,10 +420,22 @@ def automatic_projection(service, query, envelope, reference_date, anchor, limit
                 support = max(service.semantic_index.score_dialogue(query.text, current))
                 ambiguous_support = support
                 # An ordinary reply already has this recent dialogue. Add older
-                # records only when they supply a stronger, independent cue.
-                hits = tuple(h for h in result.hits if h.direct_match or h.contextual_reason or
-                             (h.semantic_score or 0) >= support + 0.025)
+                # records only when they supply a stronger, independent cue or
+                # clearly cross the semantic threshold so rerank can judge them.
+                hits = tuple(
+                    h for h in result.hits
+                    if h.direct_match
+                    or h.contextual_reason
+                    or (h.semantic_score or 0) >= support + 0.025
+                    or (h.semantic_score or 0) >= 0.60
+                    or (
+                        (h.semantic_score or 0) >= 0.53
+                        and h.lexical_score >= 0.10
+                        and bool(h.matched_terms)
+                    )
+                )
                 result = replace(result, hits=hits)
+                execution = replace(execution, result=result)
         if lanes == ('cognition',):
             # Prefer current understanding, with at most one concrete illustration.
             knowledge = [hit for hit in result.hits if hit.document.source_layer == 'cognition']

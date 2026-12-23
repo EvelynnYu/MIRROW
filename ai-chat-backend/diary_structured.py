@@ -31,7 +31,7 @@ class DiaryStructuredResult:
     factual_timeline: List[Dict[str, Any]] = field(default_factory=list)
     unfinished_threads: List[Dict[str, Any]] = field(default_factory=list)
     # Optional autobiographical projections from the same diary generation.
-    # They are AI's source-backed experience of a scene, not a second factual
+    # They are K's source-backed experience of a scene, not a second factual
     # authority and not a replacement for the subjective diary itself.
     k_recollections: List[Dict[str, Any]] = field(default_factory=list)
     recollections_status: str = "missing"
@@ -56,6 +56,11 @@ class DiaryStructuredResult:
         }
 
 
+_MARKDOWN_STRING_ESCAPES = frozenset({"_", "*", "-", "[", "]"})
+_JSON_VALID_ESCAPES = frozenset({'"', "\\", "/", "b", "f", "n", "r", "t", "u"})
+_MARKDOWN_STRUCTURAL_ESCAPES = frozenset({"{", "}", "[", "]"})
+
+
 def _strip_markdown_fence(text: str) -> str:
     text = str(text or "").strip()
     if not text.startswith("```"):
@@ -66,20 +71,102 @@ def _strip_markdown_fence(text: str) -> str:
     return text.strip()
 
 
-def _extract_json_object(text: str) -> Optional[Dict[str, Any]]:
-    """Find the first decodable JSON object, tolerating surrounding prose."""
-    text = _strip_markdown_fence(text)
-    if not text:
-        return None
+def _is_contract_root(obj: Any) -> bool:
+    return isinstance(obj, dict) and any(field in obj for field in CONTRACT_FIELDS)
+
+
+def _scan_contract_root(text: str) -> Optional[Dict[str, Any]]:
     decoder = json.JSONDecoder()
     for match in re.finditer(r"\{", text):
         try:
             obj, _ = decoder.raw_decode(text[match.start():])
         except (ValueError, TypeError):
             continue
-        if isinstance(obj, dict):
+        if _is_contract_root(obj):
             return obj
     return None
+
+
+def _unescape_markdown_json(text: str) -> str:
+    """Strip confirmed Markdown escapes without disturbing valid JSON escapes."""
+    out: List[str] = []
+    in_string = False
+    i = 0
+    n = len(text)
+    while i < n:
+        ch = text[i]
+        if in_string:
+            if ch == "\\" and i + 1 < n:
+                nxt = text[i + 1]
+                if nxt in _JSON_VALID_ESCAPES or nxt in _MARKDOWN_STRING_ESCAPES:
+                    if nxt in _JSON_VALID_ESCAPES:
+                        out.append(ch)
+                    out.append(nxt)
+                    i += 2
+                    continue
+                out.append(ch)
+                i += 1
+                continue
+            if ch == '"':
+                in_string = False
+            out.append(ch)
+            i += 1
+            continue
+        if ch == '"':
+            in_string = True
+            out.append(ch)
+            i += 1
+            continue
+        if ch == "\\" and i + 1 < n and text[i + 1] in _MARKDOWN_STRUCTURAL_ESCAPES:
+            out.append(text[i + 1])
+            i += 2
+            continue
+        out.append(ch)
+        i += 1
+    return "".join(out)
+
+
+def _is_double_encoded_diary_newlines(subj: str) -> bool:
+    """Return True only when the diary body is demonstrably double-encoded with \\n\\n."""
+    if "\n" in subj or r"\n\n" not in subj:
+        return False
+    stripped = re.sub(r"(?:\\n){2,}", "", subj)
+    return re.search(r"\\(?!n(?![A-Za-z0-9_]))", stripped) is None
+
+
+def _extract_json_object(text: str) -> Optional[Dict[str, Any]]:
+    """Find the first decodable diary-contract root object, with controlled repair."""
+    text = _strip_markdown_fence(text)
+    if not text:
+        return None
+    strict = _scan_contract_root(text)
+    if strict is not None:
+        return strict
+    try:
+        from structured_json_text import parse_text_object
+    except ImportError:
+        parse_text_object = None
+    if parse_text_object is not None:
+        repaired = parse_text_object(text)
+        if _is_contract_root(repaired):
+            return repaired
+    unescaped = _unescape_markdown_json(text)
+    if unescaped == text:
+        return None
+    obj = _scan_contract_root(unescaped)
+    if obj is None and parse_text_object is not None:
+        candidate = parse_text_object(unescaped)
+        if _is_contract_root(candidate):
+            obj = candidate
+    if obj is None:
+        return None
+    # Only un-double-escape diary newlines when Markdown-escape repair triggered
+    # and the decoded diary body itself is demonstrably double-encoded.
+    subj = obj.get("subjective_diary")
+    if isinstance(subj, str) and r"\\n" in text and _is_double_encoded_diary_newlines(subj):
+        obj = dict(obj)
+        obj["subjective_diary"] = subj.replace(r"\n", "\n")
+    return obj
 
 
 def _as_source_ids(value: Any) -> List[str]:
@@ -155,7 +242,7 @@ def _normalise_threads(value: Any) -> tuple[List[Dict[str, Any]], bool]:
 
 
 def _normalise_recollections(value: Any) -> tuple[List[Dict[str, Any]], bool]:
-    """Normalise optional source-backed pieces of AI's lived recollection.
+    """Normalise optional source-backed pieces of K's lived recollection.
 
     This field was added after the three-field diary contract.  Missing it is
     therefore valid for historical rows; malformed supplied values are simply
@@ -190,22 +277,31 @@ def _fallback_subjective(text: str, parsed: Optional[Dict[str, Any]]) -> str:
         value = parsed.get("subjective_diary")
         if isinstance(value, str) and value.strip():
             return value.strip()
-    text = _strip_markdown_fence(text)
+    cleaned = _strip_markdown_fence(text)
     # A truncated JSON response often still contains the subjective value.
     # Decode the JSON string rather than applying ``unicode_escape`` to
     # already decoded UTF-8 (the latter corrupts Chinese diary text).
-    match = re.search(r'"subjective_diary"\s*:\s*', text)
-    if match:
-        try:
-            value, _ = json.JSONDecoder().raw_decode(text[match.end():])
-            if isinstance(value, str) and value.strip():
-                return value.strip()
-        except (ValueError, TypeError):
-            pass
-    match = re.search(r"'subjective_diary'\s*:\s*'([^']*)", text, re.S)
+    for key_pattern, was_escaped in (
+        (r'"subjective_diary"\s*:\s*', False),
+        (r'"subjective\\_diary"\s*:\s*', True),
+    ):
+        if was_escaped and not re.search(key_pattern, cleaned):
+            continue
+        source = _unescape_markdown_json(cleaned) if was_escaped else cleaned
+        match = re.search(r'"subjective_diary"\s*:\s*' if was_escaped else key_pattern, source)
+        if match:
+            try:
+                value, _ = json.JSONDecoder().raw_decode(source[match.end():])
+                if isinstance(value, str) and value.strip():
+                    if was_escaped and r"\\n" in cleaned and _is_double_encoded_diary_newlines(value):
+                        value = value.replace(r"\n", "\n")
+                    return value.strip()
+            except (ValueError, TypeError):
+                pass
+    match = re.search(r"'subjective_diary'\s*:\s*'([^']*)", cleaned, re.S)
     if match:
         return match.group(1).strip()
-    return text.strip().strip("\"'")
+    return cleaned.strip().strip("\"'")
 
 
 def parse_diary_output(raw_output: Any) -> DiaryStructuredResult:

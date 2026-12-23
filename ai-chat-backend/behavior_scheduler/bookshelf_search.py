@@ -40,6 +40,7 @@ _PROTOCOL_REPLACEMENTS = {
     "NATURAL_LANGUAGE": "ＮＡＴＵＲＡＬ＿ＬＡＮＧＵＡＧＥ",
     "RESULTS_USED": "ＲＥＳＵＬＴＳ＿ＵＳＥＤ",
     "MIRROW:AFFECT": "ＭＩＲＲＯＷ：ＡＦＦＥＣＴ",
+    "MIRROW:OPEN_LOOP": "ＭＩＲＲＯＷ：ＯＰＥＮ＿ＬＯＯＰ",
 }
 _STOP_WORDS = {
     "我", "你", "他", "她", "它", "我们", "你们", "他们", "的", "了", "是",

@@ -337,7 +337,7 @@ def _thread_projections(
                 elif str(row["current_status"]) == "active" and event_id not in projected:
                     projected.append(event_id)
             projected_rows = _event_rows(db_path, projected)
-            # A reviewed thread can contain AI's response to human's progress.
+            # A reviewed thread can contain K's response to human's progress.
             # Preserve each node's subject, not the anchor's subject for all nodes.
             expected_subjects = {}
             for row in rows:
@@ -495,6 +495,7 @@ async def execute_day_repair_staging(
         active_date=plan.active_date,
         completed_before_active_date=plan.completed_before_active_date,
         formal_box_upgrade=plan.formal_box_upgrade,
+        force_rebuild=plan.force_rebuild,
     )
     if not _same_plan(plan, current):
         return DayRepairStagingResult(
@@ -607,6 +608,7 @@ async def execute_day_repair_staging(
             active_date=plan.active_date,
             completed_before_active_date=plan.completed_before_active_date,
             formal_box_upgrade=plan.formal_box_upgrade,
+            force_rebuild=plan.force_rebuild,
         )
         if not _same_plan(plan, current):
             raise RuntimeError("repair plan changed during staging")
