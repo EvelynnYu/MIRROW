@@ -49,4 +49,4 @@ def concern_line(item, *, fading=False):
         else:
             text = f"{text}（之前记下的近况原话已变动或暂不可核对）"
     text = f"{text}{_format_time_anchor(item)}"
-    return f"- {text}" + ("（很久没再留意，正慢慢淡出）" if fading else "")
+    return f"- {text}" + ("（隐约有点快忘了）" if fading else "")

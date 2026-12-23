@@ -11,7 +11,7 @@ from __future__ import annotations
 from collections import Counter, defaultdict
 from dataclasses import replace
 import re
-from typing import Protocol, Sequence
+from typing import Callable, Protocol, Sequence
 
 from behavior_scheduler.bookshelf_search import sanitize_archive_text
 
@@ -25,6 +25,7 @@ from .recall import (
     RecallResult,
     RecallSourceAnchor,
     SemanticScorer,
+    _HAS_ALNUM_RE,
     _field_match,
     _normalized,
 )
@@ -53,8 +54,15 @@ class _StaticRecallIndex(EventRecallIndex):
         documents: Sequence[RecallDocument],
         *,
         semantic_scorer: SemanticScorer | None = None,
+        corpus_total: int | None = None,
+        corpus_df_fn: Callable[[str], int] | None = None,
     ):
-        super().__init__(db_path, semantic_scorer=semantic_scorer)
+        super().__init__(
+            db_path,
+            semantic_scorer=semantic_scorer,
+            corpus_total=corpus_total,
+            corpus_df_fn=corpus_df_fn,
+        )
         self.documents = tuple(documents)
 
     def _load_documents(self) -> list[RecallDocument]:
@@ -310,6 +318,8 @@ class MultiSourceRecallIndex(EventRecallIndex):
         self._excluded_cached_layers: set[str] = set()
         self._documents_by_layer_cache: dict[str, tuple[RecallDocument, ...]] | None = None
         self._event_docs_by_mid: dict[str, tuple[RecallDocument, ...]] = {}
+        self._layer_corpus_index: dict[str, tuple[tuple[tuple[str, ...], str], ...]] = {}
+        self._layer_df_cache: dict[tuple[str, str], int] = {}
 
     def refresh(self) -> None:
         """Drop the materialized read model after an authoritative source advances."""
@@ -317,6 +327,8 @@ class MultiSourceRecallIndex(EventRecallIndex):
         self._documents_cache = None
         self._documents_by_layer_cache = None
         self._event_docs_by_mid = {}
+        self._layer_corpus_index = {}
+        self._layer_df_cache = {}
         if self.candidate_selector is not None:
             self.candidate_selector.invalidate()
 
@@ -327,10 +339,39 @@ class MultiSourceRecallIndex(EventRecallIndex):
             self._documents_cache = tuple(doc for doc in self._documents_cache if doc.source_layer != layer)
         if self._documents_by_layer_cache is not None:
             self._documents_by_layer_cache.pop(layer, None)
+        self._layer_corpus_index.pop(layer, None)
+        for key in [k for k in self._layer_df_cache if k[0] == layer]:
+            self._layer_df_cache.pop(key, None)
         if layer == "event":
             self._event_docs_by_mid = {}
         if self.candidate_selector is not None:
             self.candidate_selector.invalidate()
+
+    def _layer_document_frequency(self, layer: str, term: str) -> int:
+        has_alnum = bool(_HAS_ALNUM_RE.search(term))
+        norm = _normalized(term)
+        if not norm:
+            return 0
+        cache_key = (layer, term.casefold().strip() if has_alnum else norm)
+        cached = self._layer_df_cache.get(cache_key)
+        if cached is not None:
+            return cached
+        corpus = self._layer_corpus_index.get(layer)
+        if corpus is None:
+            layer_docs = (self._documents_by_layer_cache or {}).get(layer, ())
+            corpus = tuple(
+                (doc.search_fields, "\n".join(map(_normalized, doc.search_fields)))
+                for doc in layer_docs
+            )
+            self._layer_corpus_index[layer] = corpus
+        if has_alnum:
+            count = sum(1 for fields, ns in corpus if norm in ns and _field_match(term, fields, ns))
+        else:
+            count = sum(1 for _, ns in corpus if norm in ns)
+        if len(self._layer_df_cache) >= 4096:
+            self._layer_df_cache.clear()
+        self._layer_df_cache[cache_key] = count
+        return count
 
     def _load_documents(self) -> list[RecallDocument]:
         if self._documents_cache is not None:
@@ -358,6 +399,8 @@ class MultiSourceRecallIndex(EventRecallIndex):
         self._documents_by_layer_cache = {
             layer: tuple(items) for layer, items in by_layer.items()
         }
+        self._layer_corpus_index = {}
+        self._layer_df_cache = {}
         docs_by_mid: dict[str, list[RecallDocument]] = defaultdict(list)
         for doc in self._documents_by_layer_cache.get("event", ()):
             for mid in doc.source_message_ids:
@@ -422,6 +465,10 @@ class MultiSourceRecallIndex(EventRecallIndex):
                 # active-day appends do not churn the stable summary index.
                 semantic_scorer=(
                     None if layer == "conversation" else self.semantic_scorer
+                ),
+                corpus_total=len(documents),
+                corpus_df_fn=(
+                    lambda term, _layer=layer: self._layer_document_frequency(_layer, term)
                 ),
             )
             try:

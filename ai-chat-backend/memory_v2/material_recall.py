@@ -301,7 +301,7 @@ def automatic_projection(service, query, envelope, reference_date, anchor, limit
                     target = date.fromisoformat(plan.date_from)
                     query = replace(query, date_from=(target-timedelta(days=2)).isoformat(),
                                     date_to=(target+timedelta(days=2)).isoformat(), proximity_date=plan.date_from)
-        elif private_dialogue and query.reply_reference:
+        elif private_dialogue and not plan.date_from and not query.proximity_date:
             query = replace(query, proximity_date=reference_date.isoformat())
         if (private_dialogue and lanes in (('event',), ('dated_event',)) and
                 (past_question or (not plan.date_from and plan.asks_detail))):

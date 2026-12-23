@@ -92,7 +92,7 @@ def prompt(context):
     if context.get('contract') == CONTRACT:
         lines.extend([
             "日记仍写今天已经留下的体验；open_loop_updates 记录你此刻想留在心里的选择。",
-            "这里不只放牵挂和未完的事，也放短期内想一直记住的想法与念头、这段时间在筹备推进的事，以及想特意提醒自己坚持或留神的事（比如记着人类伙伴近期的身体或情绪状态、这段时间想坚持的节奏、正在准备的计划等）。",
+            "这里不只放牵挂和未完的事，也放彼此随口许下的承诺与小约定、还在等结果的事、短期想记住的想法与念头、近期在筹备推进的事，以及特意提醒自己坚持或留神的事（比如人类伙伴近期的身体或情绪状态、这段时间想坚持的节奏、正在准备的计划等）。",
             "对照今天的原话，先看已有条目哪些要改写、延续、暂放或放下；同时回看今天有没有值得带到接下来几天继续留在心上的新牵挂、新念头或自我提醒，有就用 hold 记下（每次最多三条），确实都没有再填 []。",
             "action 为 hold/revise/reinforce/snooze/release/update_progress；"
             "已有条目用 ref 填编号（如 O1），hold 或 revise 用 content 写一句自然短话，reason 简述选择，snooze 写明将来的 wake_at。",
@@ -111,7 +111,7 @@ def prompt(context):
             "open_loop_updates 记录你此刻的选择。每项 action 为 hold/revise/reinforce/snooze/release/update_progress；"
             "已有条目的 ref 填上方编号（如 O1），新增或改写用 content（一句自然短话），reason 简述本次选择。",
             "source_message_ids 引用支持这次选择的今日真实消息。若更新人类伙伴的近况，"
-            "fact_source_message_ids 只列直接支持她近况变化的人类伙伴原话；行动回执可作为选择依据，AI 的复述不刷新事实确认时间。",
+            "fact_source_message_ids 只列直接支持对方近况变化的人类伙伴原话；行动回执可作为选择依据，K 的复述不刷新事实确认时间。",
             "原话提到已有挂念的新进展时，latest_progress 用一句话留下她实际确认的变化，配 fact_source_message_ids；"
             "可以继续惦记已经好转或结束的事，进展仍随原话更新。只更新进展、不改变你的关注选择时用 update_progress。"
             "现实经历与聊天中的想象、角色扮演各按原来的语境记录。",

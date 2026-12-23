@@ -53,7 +53,7 @@ def subject_reading(result, query, source, scorer):
     return replace(result, hits=tuple(ordered))
 
 
-def independent_evidence(document, query, semantic, context, matched, rarity):
+def independent_evidence(document, query, semantic, context, matched, rarity, *, known_keywords=None, topic_terms=None):
     """Choose the strongest independent, source-backed reason for a box."""
     if not query.private_dialogue:
         return '', 0.
@@ -61,20 +61,36 @@ def independent_evidence(document, query, semantic, context, matched, rarity):
         return 'matching_original_exchange', max(.85, semantic or 0.)
     if query.located_box_id and query.located_box_id == document.document_id:
         return query.located_box_reason or 'shared_statement', semantic or 0.
+    scoped_topic_terms = matched if topic_terms is None else topic_terms
     if any(rarity.get(term, 0.) >= .55 and
            any(_term_matches(term, topic) for topic in document.topics)
-           for term in matched) and (semantic or 0.) >= .40:
+           for term in scoped_topic_terms) and (semantic or 0.) >= .40:
         return 'specific_topic_term', max(.55, semantic)
     if len(_normalized(query.text)) >= 4 and (semantic or 0.) >= .40:
         rare_terms = [
             term for term in matched
             if len(_normalized(term)) >= 2
-            and rarity.get(term, 0.) >= .65
+            and rarity.get(term, 0.) >= .62
             and _term_matches(term, document.semantic_text)
         ]
+        distinct_rare = []
+        for term in sorted(rare_terms, key=lambda t: (-len(_normalized(t)), t)):
+            norm = _normalized(term)
+            if any(norm == _normalized(kept) or norm in _normalized(kept) for kept in distinct_rare):
+                continue
+            distinct_rare.append(term)
+        def _is_known_kw(term: str) -> bool:
+            return known_keywords is None or term in known_keywords or _normalized(term) in known_keywords
         if (
-            any(len(_normalized(term)) >= 3 and rarity.get(term, 0.) >= .68 for term in rare_terms)
-            or len(rare_terms) >= 2
+            any(len(_normalized(term)) >= 3 and rarity.get(term, 0.) >= .62 for term in distinct_rare)
+            or len(distinct_rare) >= 2
+            or (
+                (semantic or 0.) >= .42
+                and any(
+                    len(_normalized(term)) == 2 and _is_known_kw(term) and rarity.get(term, 0.) >= .68
+                    for term in distinct_rare
+                )
+            )
         ):
             return 'rare_stored_keyword', max(.55, semantic)
     if (len(document.event_ids) == 1 and query.reply_reference

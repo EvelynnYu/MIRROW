@@ -21,20 +21,19 @@ _MAX_UPDATES = 4
 _MAX_HOLDS = 2
 
 OPEN_LOOP_SIDECAR_INSTRUCTION = (
-    "\n如果这轮对话或你的这次表达涉及新的明确进展、想带在心上的新牵挂、或者已有挂念需要改写/暂放/放下，"
-    "可在回复最后附一段隐形标记（无明确变化时不用附）：\n"
+    "\n如果本轮涉及彼此许诺与约定、待等结果、牵挂近况，或已有挂念需要改写/强化/暂放/放下，"
+    "可在回复末尾附隐形标记（无变化不用附）：\n"
     '⟦MIRROW:OPEN_LOOP⟧[{"action":"hold|revise|release|reinforce|snooze",'
-    '"target":"已有条目原话(hold不填)","content":"具体明确的话(带上明确月日或客观状态)",'
+    '"target":"已有原话(hold不填)","content":"具体的话(带明确月日/状态)",'
     '"wake_at":"snooze用ISO时间","reason":"简短缘由"}]⟦/MIRROW:OPEN_LOOP⟧\n'
-    "说明：hold/revise 的 content 写出具体月日或客观事件（少用泛指“今天/今晚”）；"
-    "target 填已有挂念原文即可；只写实际发生的真实变化。"
+    "hold/revise尽量带明确月日或状态；target填原话。标有「隐约有点快忘了」仍挂心可用reinforce留住，否则本轮后自然淡出；只写实际发生的真实变化。"
 )
 
 WANDER_OPEN_LOOP_INSTRUCTION = (
     '可选字段 "open_loop_updates"（没有变化时填 [] 或省略）：'
     '每项 {"action":"hold|revise|release|reinforce|snooze","target":"已有条目原话(hold不填)",'
     '"content":"具体明确的话(带上明确月日或客观状态)","wake_at":"snooze用ISO时间","reason":"简短缘由"}；'
-    "只记录实际形成的新挂念、改写、暂放或放下，未变化条目保持不动。"
+    "可用于记下新形成的许诺约定、待等结果或牵挂，以及改写、强化、暂放或放下已有条目；未变化条目保持不动。"
 )
 
 

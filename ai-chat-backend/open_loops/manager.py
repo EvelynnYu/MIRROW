@@ -1,6 +1,6 @@
 """开放线索存储。
 
-活动线索是 AI 主动选择继续保留在当前意识里的短句。SQLite 是唯一权威；
+活动线索是 K 主动选择继续保留在当前意识里的短句。SQLite 是唯一权威；
 resolved 只改变状态，不复制到其他存储。
 """
 
@@ -31,6 +31,7 @@ _QUOTE_PAIRS = (
     ("「", "」"), ("『", "』"), ("《", "》"), ("【", "】"),
 )
 _SUFFIX_PATTERNS = (
+    re.compile(r"\s*\(隐约有点快忘了\)\s*$"),
     re.compile(r"\s*\(很久没再留意[,，]\s*正慢慢淡出\)\s*$"),
     re.compile(r"\s*\(之前记下的近况原话已变动或暂不可核对\)\s*$"),
     re.compile(r"\s*\([^()]*确认进展[:：][^()]*\)\s*$"),
@@ -522,7 +523,7 @@ class OpenLoopStore:
             return {**dict(offer), "settled_at": now_value, "outcome": "not_projected"}
 
     def settle_fading_offer(self, turn_id: str, now: str = "") -> Optional[dict]:
-        """Expire an offered concern unless AI explicitly touched it this turn."""
+        """Expire an offered concern unless K explicitly touched it this turn."""
         turn = str(turn_id or "").strip()
         if not turn:
             return None

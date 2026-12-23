@@ -186,7 +186,7 @@ def refine_events(execution, projection, rank=None, *, relaxed_fallback: bool = 
     query_text = str(getattr(query, 'text', '') or '')
     short_query = bool(query_text) and len(_normalized(query_text)) < 4
     event_count = projection.rendered_layers.count('event')
-    if (execution.material_lanes not in (('event',), ('dated_event',)) or not query.private_dialogue or not query.automatic
+    if (execution.material_lanes not in (('event',), ('dated_event',), ('outcome',)) or not query.private_dialogue or not query.automatic
             or query.located_box_id or query.exact_source_match
             or non_node_routed or projection.evidence_included or projection.truncated
             or event_count + len(node_routed) < 1):
@@ -327,9 +327,21 @@ def refine_events(execution, projection, rank=None, *, relaxed_fallback: bool = 
                     winning_subs = [item for item in sub_scores_by_event[i] if item[2] >= effective_min]
                     if winning_subs:
                         passing_modes[i] = ('sub_box', max(item[2] for item in winning_subs), winning_subs)
+            prox = getattr(query, 'proximity_date', '')
+
+            def _rerank_recency_bonus(hit) -> float:
+                doc_date = hit.document.date_to
+                if is_dated or not prox or not doc_date:
+                    return 0.0
+                try:
+                    days = abs((date.fromisoformat(prox) - date.fromisoformat(doc_date)).days)
+                except ValueError:
+                    return 0.0
+                return 0.03 / (1.0 + days / 7.0)
+
             passing = sorted(
                 passing_modes.keys(),
-                key=lambda i: (-passing_modes[i][1], event_pos[i]),
+                key=lambda i: (-(passing_modes[i][1] + _rerank_recency_bonus(hits[i])), event_pos[i]),
             )[:4]
             passing_set = set(passing)
             kept_indices = [

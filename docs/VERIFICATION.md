@@ -75,3 +75,12 @@
 - 后端单元测试（独立导出目录 `git -c core.autocrlf=false archive`）：`tests/test_public_*.py` 77 项通过（`pytest` 85 项/37 子测试全部通过）、`power_manager`（隔离根路径优先 `sys.path`）11 项通过、`windows_power_mcp/tests` 22 项通过。
 - Web 前端：`tests/public-scope.test.mjs` 5 项通过；本轮未修改前端源码，未重复执行 `npm ci` 与生产构建。
 - 隐私与增量扫描：`privacy_scan.py` 全仓扫描仅在既有 `ai-chat-frontend/tests/public-scope.test.mjs`（第 29–30、34–35 行负向断言）存在 4 处既有测试匹配；针对 `origin/main..HEAD` 全部新增行与改动/新增文件的补充正则扫描（个人称呼、私有模块标识符、供应商 ID、宿主机路径、私有 IP、密钥形态与除外模块示例）全部零命中。
+
+## 2026-12-23 记忆召回与开放线索增量补丁
+
+在独立公开暂存副本与干净导出目录内针对新增 11 份后端补丁（`open_loops/{day_review,sidecar,manager,presentation}.py`、`behavior_scheduler/open_loop_tool.py`、`memory_v2/{continuation_content,material_recall,event_rerank,multi_source_recall,recall_ranking,recall}.py`）完成脱敏与以下验证（未修改前端，未连接私人数据库或真实模型供应商）：
+
+- 后端静态与冒烟验证：`ai-chat-backend` 与 `windows_power_mcp` 共 1,183 份 Python 文件 AST 解析通过（0 错误）；11 份补丁文件模块导入、公开主客体称呼与符号冒烟验证通过。
+- 后端单元测试（独立导出目录 `git -c core.autocrlf=false archive`）：`tests/test_public_*.py` 77 项通过（`pytest` 85 项/37 子测试全部通过）、`power_manager`（隔离根路径优先）11 项通过、`windows_power_mcp/tests` 22 项通过。
+- Web 前端：`tests/public-scope.test.mjs` 5 项通过；未修改前端文件。
+- 隐私与增量扫描：`privacy_scan.py` 全仓仅保留基线 `ai-chat-frontend/tests/public-scope.test.mjs`（第 29–30、34–35 行负向断言）4 处既有匹配；`origin/main..HEAD` 全部新增行敏感词与私用模块扫描零命中。

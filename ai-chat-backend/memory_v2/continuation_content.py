@@ -12,7 +12,7 @@ def content_terms(text, min_length=2):
     # character overlap such as 她先/让她 is not an independent content anchor.
     import jieba.posseg as pseg
     return frozenset(word.casefold() for word, tag in pseg.cut(text)
-                     if len(word) >= min_length and (tag.startswith(('n', 'v', 'a')) or tag == 'eng'))
+                     if len(word) >= min_length and (tag.startswith(('n', 'v', 'a', 'i', 'l', 'z', 'j', 'b')) or tag == 'eng'))
 
 
 def event_terms(event):

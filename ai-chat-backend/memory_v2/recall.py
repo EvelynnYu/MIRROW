@@ -472,11 +472,15 @@ class EventRecallIndex:
         semantic_scorer: SemanticScorer | None = None,
         recollections_by_message_id: Mapping[str, Sequence[Mapping[str, Any]]] | None = None,
         source_reviews: Any = None,
+        corpus_total: int | None = None,
+        corpus_df_fn: Callable[[str], int] | None = None,
     ):
         self.db_path = str(db_path)
         self.semantic_scorer = semantic_scorer
         self.recollections_by_message_id = recollections_by_message_id or {}
         self.source_reviews = source_reviews
+        self._corpus_total = corpus_total
+        self._corpus_df_fn = corpus_df_fn
 
     def _connect(self) -> sqlite3.Connection:
         connection = sqlite3.connect(self.db_path, timeout=30)
@@ -901,12 +905,50 @@ class EventRecallIndex:
                       else d.search_fields for d in documents]
         # A separator survives normalization between independently authored fields.
         normalized_sets = ["\n".join(map(_normalized, fields)) for fields in field_sets]
+        def _df_key(term: str) -> str:
+            return term.casefold().strip() if _HAS_ALNUM_RE.search(term) else _normalized(term)
+
+        def _dedup_terms(items: Iterable[str]) -> tuple[str, ...]:
+            seen: set[str] = set()
+            out: list[str] = []
+            for item in items:
+                dkey = _df_key(item)
+                if dkey and dkey not in seen:
+                    seen.add(dkey)
+                    out.append(item)
+            return tuple(out)
+
+        pool_keywords = tuple(
+            dict.fromkeys(
+                kw
+                for doc in documents
+                for kw in doc.keywords
+                if 2 <= len(_normalized(kw)) <= 12
+                and _normalized(kw) not in _STOP_TERMS
+            )
+        )
+        matched_pool_by_variant = {
+            variant: tuple(kw for kw in pool_keywords if _term_matches(kw, variant))
+            for variant in query_variants
+        }
+        known_pool_keyword_norms = {
+            _normalized(kw)
+            for kws in matched_pool_by_variant.values()
+            for kw in kws
+            if _normalized(kw)
+        }
         variant_terms = {
-            variant: tuple(dict.fromkeys((*occurrence_terms(variant), *_word_query_terms(variant))))
-            if numbered else _word_query_terms(variant) for variant in query_variants
+            variant: _dedup_terms(
+                (*occurrence_terms(variant), *_word_query_terms(variant), *matched_pool_by_variant[variant])
+            )
+            if numbered else _dedup_terms(
+                (*_word_query_terms(variant), *matched_pool_by_variant[variant])
+            )
+            for variant in query_variants
         }
         variant_rarity_terms = {
-            variant: _rarity_terms(variant) for variant in query_variants
+            variant: tuple(dict.fromkeys((*_rarity_terms(variant), *matched_pool_by_variant[variant])))
+            for variant in query_variants
         }
         entity_rarity_terms = tuple(
             dict.fromkeys(
@@ -923,11 +965,23 @@ class EventRecallIndex:
             )
             | dict.fromkeys(entity_rarity_terms)
         )
-        document_frequency = {
-            term: sum(_field_match(term, fs, ns) for fs, ns in zip(field_sets, normalized_sets))
-            for term in all_terms
-        }
-        total_documents = max(1, len(documents))
+        use_corpus_df = self._corpus_df_fn is not None and not numbered
+        total_documents = (
+            max(1, len(documents), int(self._corpus_total or 0))
+            if (self._corpus_total is not None and not numbered)
+            else max(1, len(documents))
+        )
+
+        def doc_freq(term: str) -> int:
+            if use_corpus_df:
+                return min(total_documents, max(0, int(self._corpus_df_fn(term))))
+            return sum(_field_match(term, fs, ns) for fs, ns in zip(field_sets, normalized_sets))
+
+        document_frequency: dict[str, int] = {}
+        for term in all_terms:
+            dkey = _df_key(term)
+            if dkey and dkey not in document_frequency:
+                document_frequency[dkey] = doc_freq(term)
         # A short automatic utterance can be an acknowledgement rather than a
         # search expression. Keep its overlap for nomination and diagnostics,
         # but require semantic corroboration instead of an exact-substring pass.
@@ -937,8 +991,12 @@ class EventRecallIndex:
         def rarity(term: str) -> float:
             # Normalised inverse document frequency is only a bounded tie-breaker.
             # It must never turn a non-match into a relevant candidate.
+            dkey = _df_key(term)
+            df = document_frequency.get(dkey)
+            if df is None:
+                df = document_frequency.get(_normalized(term), 0)
             numerator = math.log(
-                (total_documents + 1) / (document_frequency.get(term, 0) + 1)
+                (total_documents + 1) / (df + 1)
             )
             denominator = math.log(total_documents + 1)
             return numerator / denominator if denominator else 0.0
@@ -1006,24 +1064,29 @@ class EventRecallIndex:
             score = min(1., score + .025 * best_rarity)
             contextual_reason = ''
             if query.automatic and document.source_layer == 'event':
-                for term in matched_keywords:
-                    norm = _normalized(term)
-                    if norm and norm not in document_frequency:
-                        document_frequency[norm] = sum(
-                            _field_match(term, fs, ns)
-                            for fs, ns in zip(field_sets, normalized_sets)
-                        )
+                raw_evidence_terms = (
+                    t for t in (*matched_keywords, *best_terms)
+                    if len(_normalized(t)) >= 2 and _normalized(t) not in _STOP_TERMS
+                )
+                evidence_terms = _dedup_terms(raw_evidence_terms)
+                for term in evidence_terms:
+                    dkey = _df_key(term)
+                    if dkey and dkey not in document_frequency:
+                        document_frequency[dkey] = doc_freq(term)
+                known_kw_set = {_normalized(t) for t in matched_keywords if _normalized(t)} | known_pool_keyword_norms
                 from .recall_ranking import independent_evidence
                 contextual_reason, strength = independent_evidence(
-                    document, query, semantic, context_scores[index], matched_keywords,
-                    {term: rarity(_normalized(term)) for term in matched_keywords
-                     if _normalized(term)})
+                    document, query, semantic, context_scores[index], evidence_terms,
+                    {term: rarity(term) for term in evidence_terms if _normalized(term)},
+                    known_keywords=known_kw_set,
+                    topic_terms=matched_keywords,
+                )
                 if contextual_reason:
                     score = max(score, strength)
                 if query.proximity_date and document.date_to:
                     distance = abs((date.fromisoformat(query.proximity_date) -
                                     date.fromisoformat(document.date_to)).days)
-                    score = min(1., score + .018 / (1 + distance))
+                    score = min(1., score + .024 / (1.0 + distance / 7.0))
             if score <= .05:
                 continue
             context_score = context_scores[index]
