@@ -7,7 +7,6 @@ import android.location.*;
 import android.net.*;
 import android.os.*;
 import android.app.usage.*;
-import android.bluetooth.*;
 import android.content.pm.ServiceInfo;
 import android.content.pm.PackageManager;
 import android.provider.Settings;
@@ -22,7 +21,6 @@ import com.mirrow.app.relay.RelayWatchdogStore;
 
 import java.text.SimpleDateFormat;
 import java.util.*;
-import java.util.concurrent.CountDownLatch;
 import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicInteger;
@@ -81,7 +79,6 @@ public class MirrowRelayService extends Service {
     private boolean shouldRun = false;
     private final AtomicBoolean wsConnected = new AtomicBoolean(false);
     private final AtomicBoolean wsConnecting = new AtomicBoolean(false);
-    private final AtomicBoolean heartRateBusy = new AtomicBoolean(false);
     private final AtomicInteger wsGeneration = new AtomicInteger(0);
     private volatile long lastMessageTime = 0;
     private volatile int reconnectDelay = BASE_RECONNECT_DELAY;
@@ -1029,9 +1026,7 @@ public class MirrowRelayService extends Service {
                     "mobile_screenshot",
                     "mobile_wifi_status",
                     "mobile_location",
-                    "mobile_heart_rate",
                     "mobile_miband",
-                    "mobile_ble_scan",
                     "mobile_notify",
                     "mobile_alarm",
                     "mobile_alarm_cancel",
@@ -1283,53 +1278,6 @@ public class MirrowRelayService extends Service {
                         }
                     }
                     break;
-                case "mobile_heart_rate": {
-                    if (!heartRateBusy.compareAndSet(false, true)) {
-                        result.put("content", "[BLE] 心率读取进行中");
-                        sendRelayResult(requestId, false, result);
-                        break;
-                    }
-                    final String hrMac = params.optString("mac", HR_MAC);
-                    new Thread(() -> {
-                        JSONObject hrResult = new JSONObject();
-                        try {
-                            JSONObject hr = readHeartRateBle(hrMac);
-                            boolean ok = hr.optBoolean("_success", false);
-                            hr.remove("_success");
-                            if (ok) {
-                                hrResult.put("data", hr);
-                                hrResult.put("content", "心率: " + hr.optInt("heart_rate") + " bpm (原生后台)");
-                                sendRelayResult(requestId, true, hrResult);
-                            } else {
-                                hrResult.put("content", hr.optString("_error", "[BLE] 心率读取失败"));
-                                sendRelayResult(requestId, false, hrResult);
-                            }
-                        } catch (Exception e) {
-                            try {
-                                hrResult.put("content", "[BLE] 心率读取异常: " + e.getClass().getSimpleName());
-                            } catch (Exception ignored) {}
-                            sendRelayResult(requestId, false, hrResult);
-                        } finally {
-                            heartRateBusy.set(false);
-                        }
-                    }, "mirrow-hr-relay").start();
-                    break;
-                }
-                case "mobile_ble_scan": {
-                    JSONObject scan = listBondedBleDevices();
-                    boolean sok = scan.optBoolean("_success", false);
-                    scan.remove("_success");
-                    if (sok) {
-                        org.json.JSONArray devs = scan.optJSONArray("devices");
-                        result.put("data", scan);
-                        result.put("content", "已配对设备 " + (devs != null ? devs.length() : 0) + " 个");
-                        sendRelayResult(requestId, true, result);
-                    } else {
-                        result.put("content", scan.optString("_error", "[BLE] 扫描失败"));
-                        sendRelayResult(requestId, false, result);
-                    }
-                    break;
-                }
                 case "mobile_notify": {
                     String title = params.optString("title", "MIRROW");
                     String body = params.optString("body", "AI 发来了一条消息");
@@ -2170,112 +2118,6 @@ public class MirrowRelayService extends Service {
         float current = latestStepCounter > 0 ? latestStepCounter : stepLastKnown;
         if (current < 0) return 0;
         return Math.max((int)(current - stepDayStart + stepRebootOffset), 0);
-    }
-
-    // 原生 BLE 心率读取（后台常驻，app 切后台也能采）
-    private static final String HR_MAC = "";  // 由后端从 SQLite env 下发，默认为空（未配置）
-    private static final String HR_SVC = "0000180d-0000-1000-8000-00805f9b34fb";
-    private static final String HR_CHR = "00002a37-0000-1000-8000-00805f9b34fb";
-    private static final String HR_CCCD = "00002902-0000-1000-8000-00805f9b34fb";
-
-    private JSONObject readHeartRateBle(String mac) {
-        JSONObject out = new JSONObject();
-        try {
-            if (Build.VERSION.SDK_INT >= 31) {
-                if (checkSelfPermission(android.Manifest.permission.BLUETOOTH_CONNECT) != PackageManager.PERMISSION_GRANTED) {
-                    out.put("_success", false); out.put("_error", "[BLE:权限✗] 蓝牙连接权限未授予"); return out;
-                }
-            }
-            BluetoothManager bm = (BluetoothManager) getSystemService(Context.BLUETOOTH_SERVICE);
-            BluetoothAdapter adapter = bm != null ? bm.getAdapter() : null;
-            if (adapter == null || !adapter.isEnabled()) {
-                out.put("_success", false); out.put("_error", "[BLE:蓝牙✗] 蓝牙未开启"); return out;
-            }
-            if (mac == null || mac.isEmpty()) {
-                out.put("_success", false); out.put("_error", "[BLE] 未配置心率设备"); return out;
-            }
-            final int[] hrVal = {0};
-            final String[] hrErr = {null};
-            final CountDownLatch latch = new CountDownLatch(1);
-            final BluetoothGatt[] gattHolder = {null};
-            BluetoothDevice device = adapter.getRemoteDevice(mac);
-            gattHolder[0] = device.connectGatt(this, false, new BluetoothGattCallback() {
-                @Override public void onConnectionStateChange(BluetoothGatt g, int status, int newState) {
-                    if (newState == BluetoothProfile.STATE_CONNECTED) g.discoverServices();
-                    else if (newState == BluetoothProfile.STATE_DISCONNECTED) {
-                        if (hrVal[0] == 0 && hrErr[0] == null)
-                            hrErr[0] = "[BLE:GATT✗] 连接断开 status=" + status + (status == 133 ? "(设备不在范围)" : "");
-                        latch.countDown();
-                    }
-                }
-                @Override public void onServicesDiscovered(BluetoothGatt g, int status) {
-                    BluetoothGattService svc = g.getService(java.util.UUID.fromString(HR_SVC));
-                    if (svc == null) { hrErr[0] = "[BLE:服务✗] 无心率服务"; latch.countDown(); return; }
-                    BluetoothGattCharacteristic ch = svc.getCharacteristic(java.util.UUID.fromString(HR_CHR));
-                    if (ch == null) { hrErr[0] = "[BLE:特征✗] 无0x2A37"; latch.countDown(); return; }
-                    g.setCharacteristicNotification(ch, true);
-                    BluetoothGattDescriptor cccd = ch.getDescriptor(java.util.UUID.fromString(HR_CCCD));
-                    if (cccd != null) {
-                        cccd.setValue(BluetoothGattDescriptor.ENABLE_NOTIFICATION_VALUE);
-                        g.writeDescriptor(cccd);
-                    } else g.readCharacteristic(ch);
-                }
-                @Override public void onCharacteristicChanged(BluetoothGatt g, BluetoothGattCharacteristic ch) {
-                    byte[] v = ch.getValue();
-                    if (v != null && v.length >= 2)
-                        hrVal[0] = (v[0] & 0x01) != 0 ? ((v[1] & 0xFF) | ((v[2] & 0xFF) << 8)) : (v[1] & 0xFF);
-                    g.disconnect();
-                }
-                @Override public void onCharacteristicRead(BluetoothGatt g, BluetoothGattCharacteristic ch, int status) {
-                    byte[] v = ch.getValue();
-                    if (status == 0 && v != null && v.length >= 2)
-                        hrVal[0] = (v[0] & 0x01) != 0 ? ((v[1] & 0xFF) | ((v[2] & 0xFF) << 8)) : (v[1] & 0xFF);
-                    else if (hrErr[0] == null) hrErr[0] = "[BLE:读取✗] status=" + status;
-                    g.disconnect();
-                }
-            });
-            latch.await(10, TimeUnit.SECONDS);
-            try { if (gattHolder[0] != null) gattHolder[0].close(); } catch (Exception ignored) {}
-            if (hrVal[0] > 0) {
-                out.put("_success", true); out.put("heart_rate", hrVal[0]); out.put("method", "ble_native");
-            } else {
-                out.put("_success", false); out.put("_error", hrErr[0] != null ? hrErr[0] : "[BLE:超时] 心率读取超时(10s)");
-            }
-        } catch (Exception e) {
-            try { out.put("_success", false); out.put("_error", "[BLE:异常] " + e.getMessage()); } catch (Exception ignored) {}
-        }
-        return out;
-    }
-
-    // 列出已配对蓝牙设备（getBondedDevices → identity address，规避随机地址；仅需 BLUETOOTH_CONNECT）
-    private JSONObject listBondedBleDevices() {
-        JSONObject out = new JSONObject();
-        try {
-            if (Build.VERSION.SDK_INT >= 31) {
-                if (checkSelfPermission(android.Manifest.permission.BLUETOOTH_CONNECT) != PackageManager.PERMISSION_GRANTED) {
-                    out.put("_success", false); out.put("_error", "[BLE:权限✗] 蓝牙连接权限未授予"); return out;
-                }
-            }
-            BluetoothManager bm = (BluetoothManager) getSystemService(Context.BLUETOOTH_SERVICE);
-            BluetoothAdapter adapter = bm != null ? bm.getAdapter() : null;
-            if (adapter == null || !adapter.isEnabled()) {
-                out.put("_success", false); out.put("_error", "[BLE:蓝牙✗] 蓝牙未开启"); return out;
-            }
-            org.json.JSONArray arr = new org.json.JSONArray();
-            for (BluetoothDevice d : adapter.getBondedDevices()) {
-                JSONObject o = new JSONObject();
-                o.put("address", d.getAddress());
-                o.put("name", d.getName() != null ? d.getName() : "");
-                o.put("type", d.getType());
-                o.put("source", "bonded");
-                arr.put(o);
-            }
-            out.put("_success", true);
-            out.put("devices", arr);
-        } catch (Exception e) {
-            try { out.put("_success", false); out.put("_error", "[BLE:异常] " + e.getMessage()); } catch (Exception ignored) {}
-        }
-        return out;
     }
 
     private JSONObject getStepsData() {

@@ -52,3 +52,4 @@ scipy>=1.10.0
 librosa>=0.10.0
 matplotlib>=3.7.0
 certifi>=2024.0.0
+lunar-python>=1.5.0

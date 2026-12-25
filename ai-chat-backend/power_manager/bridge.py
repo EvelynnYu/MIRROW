@@ -14,7 +14,13 @@ from windows_power_mcp.win_backend import SystemPowerBackend
 from windows_power_mcp.window_math import resolve_window
 
 from .alarms import collect_upcoming_alarms
-from .guards import check_sleep_safety, pre_sleep_flush, wait_network_ready
+from .guards import (
+    arm_resume_input_debounce,
+    check_idle_reboot_safety,
+    check_sleep_safety,
+    pre_sleep_flush,
+    wait_network_ready,
+)
 from .sentinel_integration import dispatch_wake_to_sentinel
 
 logger = logging.getLogger(__name__)
@@ -72,7 +78,7 @@ def power_opportunity_fact() -> Optional[dict[str, Any]]:
         if not policy.enabled:
             return None
         now = svc.clock()
-        in_window, _, _, win_end = resolve_window(now, policy.window_start, policy.window_end)
+        in_window, window_key, _, win_end = resolve_window(now, policy.window_start, policy.window_end)
         plan = svc.store.get_active_plan()
         if not in_window and plan is None:
             return None
@@ -144,8 +150,10 @@ async def start_power_manager(
         backend=backend,
         external_alarms_provider=collect_upcoming_alarms,
         busy_guard_provider=check_sleep_safety,
+        idle_reboot_guard_provider=check_idle_reboot_safety,
         pre_sleep_hook=pre_sleep_flush,
         on_wake_event=dispatch_wake_to_sentinel,
+        on_resume_detected_hook=arm_resume_input_debounce,
         on_enter_window=_on_enter_window,
         wait_network_ready=wait_network_ready,
         enable_wake_monitor=enable_wake_monitor,

@@ -31,7 +31,9 @@ class CheckPhoneTool(BaseTool):
         "前台应用是手机实时观测；可选截屏原图交给本轮统一视觉分析，两个来源分别标注。"
     )
     flash_description = "查人类伙伴手机——当前前台应用/亮屏状态 + 电量 + 屏幕使用统计 + 可选截屏"
-    single_use = True
+    single_use = False
+    single_use_success_only = True
+    max_calls_per_round = 2
 
     parameters_schema = {
         "type": "object",
@@ -235,7 +237,7 @@ class CheckPhoneTool(BaseTool):
                       "phone_activity_text": "\n".join(activity_lines + lines[notifications_start:])}
         if image:
             extra_data.update({
-                "images": [{"source_key": "phone_screen", "label": "手机屏幕", "image_url": image}],
+                "images": [{"source_key": "phone_screen", "label": "手机屏幕", "image_url": image, "media_kind": "screenshot"}],
                 "vision_analyzed": False,
             })
         return ToolResult(

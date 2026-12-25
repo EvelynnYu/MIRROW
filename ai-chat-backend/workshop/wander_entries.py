@@ -2,13 +2,16 @@
 
 LABELS = {'workshop_create':'工作坊·酝酿新想法',
           'workshop_history':'工作坊·欣赏历史作品',
-          'workshop_continue':'工作坊·继续未完成工单'}
+          'workshop_continue':'工作坊·处理待办'}
 
 
 def describe(service, *, audience='k'):
     from .delivery_policy import job_status
-    from .collection_inventory import inventory
+    from .collection_inventory import inventory, pending
     collections = inventory(service.store, audience='public')
+    dispositions = [{'job_id':row['id'], 'revision':row['revision'], 'state':'accepted',
+                     'waiting_for':'k', 'pending_k_action':'finish', 'task_kind':'disposition',
+                     'title':'已验收保密作品待选择分享或收藏'} for row in pending(service.store)]
     ongoing = []
     for job in service.store.jobs():
         if job['state'] in ('accepted', 'canceled'):
@@ -40,15 +43,17 @@ def describe(service, *, audience='k'):
     if history_count:
         options.append({'event_type':'workshop_history','title':LABELS['workshop_history'],
                         'scope':'查看已交付作品、实际欣赏或体验；具体升级沿原工单另起需求版本'})
-    if ongoing:
+    if ongoing or dispositions:
         options.append({'event_type':'workshop_continue','title':LABELS['workshop_continue'],
-                        'scope':'处理下列未完成工单；pending_k_action为当前待AI的决定，waiting_for为目前等待方'})
-    needs_k=sum(row['pending_k_action'] is not None for row in ongoing)
+                        'scope':'处理未完成工单或已验收作品尚未决定的分享/收藏；pending_k_action为当前待AI的决定'})
+    needs_k=sum(row['pending_k_action'] is not None for row in ongoing)+len(dispositions)
     return {'source':'本次读取的工单当前状态与已交付文件；是候选入口和执行事实，不是AI已经行动',
-            'status':'idle' if not ongoing else 'needs_k' if needs_k else 'waiting',
-            'summary':('工作坊空闲：没有未完成工单，也没有待AI确认、回答或验收的任务。' if not ongoing else
-                       f'当前有{len(ongoing)}张未完成工单，其中{needs_k}张有待AI处理的决定。'),
+            'status':'needs_k' if needs_k else 'waiting' if ongoing else 'idle',
+            'summary':('工作坊空闲：没有未完成工单或待处理决定。' if not ongoing and not dispositions else
+                       f'当前有{len(ongoing)}张未完成工单、{len(dispositions)}份已验收保密作品待选择分享或收藏，共{needs_k}项待AI决定。'),
             'ongoing_jobs_count':len(ongoing),'needs_k_count':needs_k,
+            'pending_dispositions_count':len(dispositions),
+            'pending_dispositions':dispositions[:20] if audience=='k' else [],
             'private_collections':collections,
             'displayable_files_count':history_count,'options':options,'ongoing_jobs':ongoing[:20],
             'scope':'数量覆盖全部未删除工单；未完成详情按接受顺序展示前20张；归档作品在作品柜查询'}

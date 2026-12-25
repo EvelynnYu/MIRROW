@@ -13,6 +13,7 @@ interface PowerPolicy {
   alarm_lead_minutes: number;
   periodic_reboot_enabled: boolean;
   periodic_reboot_days: number;
+  overdue_reboot_idle_seconds?: number;
   last_real_reboot_at: string | null;
   safety_idle_seconds: number;
   wake_grace_minutes: number;
@@ -95,6 +96,8 @@ const WAKE_REASON_LABELS: Record<string, string> = {
   alarm_early_wake: '闹钟提前叫醒',
   manual_early_wake: `${USER_LABEL}提前开机`,
   manual_no_wake_time: '手动开机（未设起床）',
+  spurious_hardware_wake: '硬件杂波误唤醒',
+  overdue_idle_reboot: '超期空闲自动重启',
   unexpected_resume: '意外恢复',
 };
 
@@ -454,7 +457,7 @@ export default function PowerManagementSettings() {
             按点自动醒来时，每隔 {draft.periodic_reboot_days} 天执行一次真重启清理系统
           </label>
           <p className="help-text">
-            只在按设定时间正常醒来时触发（不打断{USER_LABEL}提前开机或即将响铃的闹钟）。上次记录重启：{fmtTime(draft.last_real_reboot_at)}。
+            只在按设定时间正常醒来时触发（不打断{USER_LABEL}提前开机或即将响铃的闹钟）；若满周期未重启，则在托管时段内连续空闲满 20 分钟且无任务/闹钟时自动补执行一次。上次记录重启：{fmtTime(draft.last_real_reboot_at)}。
           </p>
 
           <div className="power-actions">
@@ -478,16 +481,24 @@ export default function PowerManagementSettings() {
                 <div className="power-history-top">
                   <strong>{WAKE_REASON_LABELS[item.wake_reason] || item.wake_reason || '未完成'}</strong>
                   <span className="power-badge">
-                    {item.sleep_mode === 'sleep' ? 'S3 睡眠' : 'S4 休眠'}
-                    {item.reboot_triggered ? ' · 已真重启' : ''}
-                    {item.notified ? ' · 已交哨兵' : ''}
+                    {item.sleep_mode === 'reboot' ? '定期真重启' : item.sleep_mode === 'sleep' ? 'S3 睡眠' : 'S4 休眠'}
+                    {item.reboot_triggered && item.sleep_mode !== 'reboot' ? ' · 已真重启' : ''}
+                    {item.notified && item.sleep_mode !== 'reboot' ? ' · 已交哨兵' : ''}
                   </span>
                 </div>
-                <div className="power-history-times">
-                  <span>睡下：{fmtTime(item.slept_at)}</span>
-                  <span>设定起床：{item.requested_wake_at ? fmtTime(item.requested_wake_at) : '未设置'}</span>
-                  <span>实际醒来：<strong>{item.actual_woke_at ? fmtTime(item.actual_woke_at) : '睡眠中'}</strong></span>
-                </div>
+                {item.sleep_mode === 'reboot' ? (
+                  <div className="power-history-times">
+                    <span>触发时间：{fmtTime(item.slept_at)}</span>
+                    <span>重启完成：{fmtTime(item.actual_woke_at)}</span>
+                    <span>状态：<strong>已触发系统重启</strong></span>
+                  </div>
+                ) : (
+                  <div className="power-history-times">
+                    <span>睡下：{fmtTime(item.slept_at)}</span>
+                    <span>设定起床：{item.requested_wake_at ? fmtTime(item.requested_wake_at) : '未设置'}</span>
+                    <span>实际醒来：<strong>{item.actual_woke_at ? fmtTime(item.actual_woke_at) : '睡眠中'}</strong></span>
+                  </div>
+                )}
                 {item.alarm_title && (
                   <small className="power-sub">关联闹钟：{item.alarm_title}（{fmtTime(item.alarm_at)}）</small>
                 )}

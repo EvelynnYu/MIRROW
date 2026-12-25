@@ -46,7 +46,7 @@ def snapshot(day: date, module=None, before="", path=DB_PATH):
                 where += " AND (started_at,id) < (SELECT started_at,id FROM attempts WHERE id=?)"
                 args.append(before)
             for row in db.execute(f"""SELECT id,node,station_name,model,started_at,status,ordinal,error_code,
-                    input_tokens,output_tokens FROM attempts WHERE {where}
+                    input_tokens,output_tokens,cached_input_tokens,cache_write_input_tokens FROM attempts WHERE {where}
                     ORDER BY started_at DESC,id DESC LIMIT ?""", [*args, PAGE_SIZE + 1]):
                 attempts.append({**dict(row), "node_label": NODE_LABELS.get(row["node"]) or
                                  AUDIT_NODE_LABELS.get(row["node"]) or ("主聊天回复" if row["node"] == "chat_final_reply" else row["node"])})

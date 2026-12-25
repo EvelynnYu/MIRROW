@@ -17,20 +17,9 @@ py -3.11 -m venv .venv
 
 也可以下载 Release 中的 wheel，在 wheel 所在目录创建虚拟环境，将安装命令改成 `.\.venv\Scripts\python.exe -m pip install .\windows_power_mcp-0.3.0-py3-none-any.whl`。测试文件随源码提供。使用其他 Python 版本时按实际版本调整 `py` 参数。
 
-## 配套本地设置面板（v0.3.0 新增）
+## 设置面板与策略管理
 
-安装包内已自带零额外依赖的本地网页设置面板，与 MCP 共用同一个 SQLite 数据库（仅监听本机 `127.0.0.1`，不对外暴露）：
-
-```powershell
-# 启动后自动打开 http://127.0.0.1:8765
-$env:WINDOWS_POWER_MCP_DB = "C:\path\to\data\power_management.db"
-.\.venv\Scripts\windows-power-mcp-ui.exe
-
-# 或通过模块入口启动，自定义端口 / 不自动弹浏览器：
-.\.venv\Scripts\python.exe -m windows_power_mcp --ui --port 8765 --no-browser
-```
-
-可以在网页里开关托管、配置托管时段与每日默认作息、手动登记/取消单次睡眠计划、查看醒来历史与本机只读电源体检（包含 `UNATTENDSLEEP` 与可唤醒设备警告）。如需同步在 MCP 后台自动执行定时入睡，请让 MCP 客户端（或常驻进程）与同一 `WINDOWS_POWER_MCP_DB` 配合运行。
+托管开关、允许入睡时段、每日默认作息、单次睡眠计划与醒来历史，可直接通过 MCP 工具或 MIRROW 前端的「AI 的身体 → 电源托管」设置面板管理（与本 MCP 共用同一个本机 SQLite 数据库 `WINDOWS_POWER_MCP_DB`）。
 
 ## Windows 实机推荐电源配置（可选，按需在管理员 PowerShell 运行）
 
@@ -78,8 +67,6 @@ powercfg /setactive SCHEME_CURRENT
 先调用 `get_power_status` 检查 `policy.enabled`，再调用 `inspect_windows_power_readiness` 查看本机电源能力。请同时用 `powercfg /a` 和 Windows 电源选项核对睡眠状态及允许唤醒定时器的设置。系统语言、电池策略、固件、任务计划权限和硬件都会影响检测结果与实际唤醒。首次验证请另备闹钟。
 
 ## v0.2.0 · 每日默认作息
-
-*（v0.3.0 在此基础上新增了 `windows-power-mcp-ui` / `--ui` 配套本地网页设置面板与 Windows 实机避坑指南，数据库完全兼容。）*
 
 原有数据库可直接沿用。升级后保持原有托管状态，新增的两个时间字段默认留空。更新前请先停止旧进程，在同一虚拟环境安装新版，再用原数据库路径启动。
 

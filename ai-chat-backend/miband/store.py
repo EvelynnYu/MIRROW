@@ -78,6 +78,10 @@ def heart_stats(seconds=15):
             'max':max(values), 'avg':round(sum(values)/len(values),1), 'latest':values[-1]}
 
 
+def _is_sleep_sample(payload: dict) -> bool:
+    return payload.get('raw_kind') == 120 or payload.get('sleep_stage') in ('light', 'deep', 'rem')
+
+
 def latest_sleep_stage(now=None, max_lookback_seconds=6 * 3600, fresh_seconds=30 * 60):
     """Return the newest device sleep-minute observation with honest age.
 
@@ -100,8 +104,7 @@ def latest_sleep_stage(now=None, max_lookback_seconds=6 * 3600, fresh_seconds=30
             payload = json.loads(row['payload'])
         except (TypeError, ValueError, json.JSONDecodeError):
             continue
-        stage_hint = payload.get('sleep_stage')
-        if payload.get('raw_kind') != 120 and stage_hint not in ('light', 'deep', 'rem'):
+        if not _is_sleep_sample(payload):
             continue
         age = max(0.0, now - float(row['measured_at']))
         return {
@@ -115,6 +118,91 @@ def latest_sleep_stage(now=None, max_lookback_seconds=6 * 3600, fresh_seconds=30
             'stage_breakdown_reason': '原生记录可确认睡眠分钟，分期提示未经厂商算法校准',
         }
     return None
+
+
+def recent_steps_since(since_epoch, now=None):
+    """Return synced band step sum in [since_epoch, now] for activity lane."""
+    now = time.time() if now is None else float(now)
+    if not DB_PATH.exists():
+        return 0
+    with connect() as db:
+        rows = db.execute(
+            'SELECT payload FROM samples WHERE lane=? AND measured_at BETWEEN ? AND ?',
+            ('activity', float(since_epoch), now),
+        ).fetchall()
+    total = 0
+    for row in rows:
+        try:
+            payload = json.loads(row['payload'])
+            total += max(0, int(payload.get('steps') or 0))
+        except (TypeError, ValueError, json.JSONDecodeError):
+            continue
+    return total
+
+
+def recent_continuous_sleep(now=None, *, min_minutes=15, fresh_seconds=45 * 60, max_gap_seconds=600):
+    """Return the latest ongoing continuous sleep segment if still fresh and unbroken by later activity."""
+    now = time.time() if now is None else float(now)
+    if not DB_PATH.exists():
+        return None
+    with connect() as db:
+        rows = db.execute(
+            'SELECT measured_at,payload FROM samples '
+            'WHERE lane=? AND measured_at BETWEEN ? AND ? ORDER BY measured_at ASC',
+            ('activity', now - 6 * 3600, now),
+        ).fetchall()
+    parsed = []
+    for row in rows:
+        try:
+            payload = json.loads(row['payload'])
+        except (TypeError, ValueError, json.JSONDecodeError):
+            continue
+        parsed.append((float(row['measured_at']), payload))
+    if not parsed:
+        return None
+
+    last_sleep_idx = None
+    for idx in range(len(parsed) - 1, -1, -1):
+        if _is_sleep_sample(parsed[idx][1]):
+            last_sleep_idx = idx
+            break
+    if last_sleep_idx is None:
+        return None
+
+    last_sleep_at = parsed[last_sleep_idx][0]
+    for ts, _payload in parsed[last_sleep_idx + 1:]:
+        if ts > last_sleep_at:
+            return None
+
+    age_seconds = max(0.0, now - last_sleep_at)
+    if age_seconds > float(fresh_seconds):
+        return None
+
+    segment = [parsed[last_sleep_idx][0]]
+    for idx in range(last_sleep_idx - 1, -1, -1):
+        ts, payload = parsed[idx]
+        if not _is_sleep_sample(payload):
+            continue
+        # Any non-sleep activity with movement inside the gap splits the sleep segment.
+        gap_has_steps = any(
+            not _is_sleep_sample(mid_p) and int(mid_p.get('steps') or 0) > 0
+            for mid_ts, mid_p in parsed[idx + 1:last_sleep_idx]
+            if ts < mid_ts < segment[-1]
+        )
+        if gap_has_steps or (segment[-1] - ts) > float(max_gap_seconds):
+            break
+        segment.append(ts)
+
+    segment.reverse()
+    if len(segment) < int(min_minutes):
+        return None
+    return {
+        'minutes': len(segment),
+        'start_at': float(segment[0]),
+        'end_at': float(segment[-1]),
+        'age_seconds': age_seconds,
+        'source': 'mi_band_7_continuous_sleep',
+    }
 
 
 def sleep_summaries(activity, now=None, completed_only=False):
@@ -136,7 +224,7 @@ def sleep_summaries(activity, now=None, completed_only=False):
         # raw_kind=120 is the native sleep-minute marker.  sleep_stage is kept
         # only for compatibility with already-uploaded AionsHome-derived rows;
         # its deep/light/REM interpretation is not treated as calibrated fact.
-        if sample.get('raw_kind') != 120 and sample.get('sleep_stage') not in ('light', 'deep', 'rem'):
+        if not _is_sleep_sample(sample):
             continue
         if not segments or sample['measured_at']-segments[-1][-1]['measured_at']>600:
             segments.append([])

@@ -87,7 +87,6 @@ class SiliconSentinel:
         self._sources: List[DataSource] = []
         self._running = False
         self._task: Optional[asyncio.Task] = None
-        self._mobile_hr_task: Optional[asyncio.Task] = None
         self._tick_count = 0
         self._tick_lock = asyncio.Lock()  # 防并发：_monitor_loop 与 /refresh 互斥
         self._deferred_push: Dict[str, dict] = {}  # trigger_key → {clean_text, triggers, created_at}
@@ -105,7 +104,6 @@ class SiliconSentinel:
         self._push_defer_seconds: int = sentinel_cfg.get("push_defer_seconds", 120)  # 延迟推送阈值
         self._enabled = sentinel_cfg.get("enabled", True)
         self._gps_enabled = sentinel_cfg.get("gps_enabled", True)
-        self._mobile_hr_error = None  # 最近一次手机 BLE 错误消息
         self._tick_interval = tick_interval  # 基础间隔
         self._hr_source: Optional[HeartRateSource] = None  # 在 _init_sources 中设置
 
@@ -183,7 +181,6 @@ class SiliconSentinel:
                 logger.warning(f"Sentinel: 数据源 {src.name} 启动失败: {e}")
 
         self._task = asyncio.create_task(self._monitor_loop())
-        self._mobile_hr_task = asyncio.create_task(self._mobile_hr_loop())
 
         # 执行 schema 迁移（安全幂等）
         try:
@@ -206,15 +203,13 @@ class SiliconSentinel:
         except Exception as e:
             logger.warning(f"Sentinel: 分析模块初始化失败: {e}")
 
-        logger.info(f"Sentinel: 监控循环已启动 (tick={self._tick_interval}s, mobile_hr=300s)")
+        logger.info(f"Sentinel: 监控循环已启动 (tick={self._tick_interval}s)")
 
     async def stop(self):
         """停止监控循环"""
         self._running = False
         if self._task:
             self._task.cancel()
-        if self._mobile_hr_task:
-            self._mobile_hr_task.cancel()
         if self._task:
             try:
                 await self._task
@@ -231,79 +226,6 @@ class SiliconSentinel:
         # store.close() 在 shutdown 时由 main.py 统一调用，不在这里关闭
         # 避免测试/重启场景下连接被过早关闭
         logger.info("Sentinel: 已停止")
-
-    # ── 手机心率后台轮询 ──────────────────────────────
-
-    # 手机 BLE 并发锁（_mobile_hr_loop 与 band_tool 回退互斥）
-    _mobile_hr_lock = asyncio.Lock()
-
-    async def _mobile_hr_loop(self):
-        """PC 连不上手环时，由手机辅助采集心率。判断顺序：
-        ① PC 5min 无数据 → 手机接管（不再要求外出/开关，自动兜底）
-        ② relay BLE 直连
-        """
-        MOBILE_HR_INTERVAL = 300  # 5 分钟
-        await asyncio.sleep(10)  # 启动后等 10s 让 WS 就绪
-
-        while self._running:
-            try:
-                # ① PC BLE 最近有数据 → 跳过（PC 永远优先）
-                pc_stats = self._store.get_hr_stats_recent(minutes=5)
-                if pc_stats["count"] > 0:
-                    await asyncio.sleep(30)
-                    continue
-
-                # ② 手机 BLE 直连
-                try:
-                    from shared_state import get_mobile_relay_callback as _get_relay
-                    _relay = _get_relay()
-                except ImportError:
-                    _relay = None
-                if not _relay:
-                    await asyncio.sleep(30)
-                    continue
-
-                async with self._mobile_hr_lock:  # 与 band_tool 回退互斥
-                    import uuid as _uid
-                    from silicon_perception.collection.heart_rate import resolve_hr_device_mac as _resolve_mac
-                    hr = None
-                    try:
-                        ble_result = await asyncio.wait_for(
-                            _relay(str(_uid.uuid4()), "mobile_heart_rate", {"mac": _resolve_mac() or ""}),
-                            timeout=15.0
-                        )
-                        if isinstance(ble_result, dict) and ble_result.get("success") and ble_result.get("data"):
-                            hr = ble_result["data"].get("heart_rate")
-                            self._mobile_hr_error = None
-                        elif isinstance(ble_result, dict) and not ble_result.get("success"):
-                            err = ble_result.get("content", str(ble_result))
-                            self._mobile_hr_error = err
-                            logger.debug(f"[MobileHR] 采集失败: {err[:120]}")
-                    except asyncio.TimeoutError:
-                        self._mobile_hr_error = "手机 BLE 超时(15s)"
-                    except Exception as e:
-                        self._mobile_hr_error = f"手机 BLE 异常: {str(e)[:100]}"
-
-                    if hr is not None:
-                        try:
-                            measured_at = datetime.now().isoformat()
-                            self._store.insert_snapshot(heart_rate=hr, heart_rate_source="mobile_ble", heart_rate_measured_at=measured_at)
-                            logger.info(f"[MobileHR] 外出自动采集: {hr} bpm")
-                            # 同步 field_ts，让 is_stale("heart_rate") 感知这次采集时刻
-                            # （否则 mobile 兜底采的心率因绕过 _build_snapshot 而无时效戳）
-                            if self._last_snapshot is not None:
-                                self._last_snapshot.heart_rate = hr
-                                self._last_snapshot.heart_rate_source = "mobile_ble"
-                                self._last_snapshot.field_ts["heart_rate"] = measured_at
-                        except Exception as e:
-                            logger.warning(f"[MobileHR] 写入失败: {e}")
-
-            except asyncio.CancelledError:
-                break
-            except Exception as e:
-                logger.debug(f"[MobileHR] 循环异常: {e}")
-
-            await asyncio.sleep(MOBILE_HR_INTERVAL)
 
     # ── 动态轮询间隔 ──────────────────────────────────
 
@@ -464,16 +386,6 @@ class SiliconSentinel:
             if not force and self._tick_count % max(1, ti) != 0:
                 continue
 
-            # HR 门控：真外出才跳过（手机 relay 兜底）。
-            # 防 stale "out"：状态>8h 或被 PC 在场信号矛盾时，不信任 "out"，照常采 HR。
-            if src.name == "heart_rate":
-                try:
-                    from wander_manager.user_status import get_user_status
-                    status = get_user_status()
-                    if status.value == "out" and self._trust_out_status():
-                        continue
-                except Exception:
-                    pass
             # GPS 门控：手动关闭 → 跳过
             if src.name == "gps_location":
                 if not self._gps_enabled:
@@ -550,6 +462,13 @@ class SiliconSentinel:
             self._run_state_engine(snapshot)
         except Exception as e:
             logger.debug(f"Sentinel: 状态引擎跳过: {e}")
+
+        # 3.65 夜间自动识别入睡开启日结评估
+        try:
+            from auto_sleep_day_end import evaluate_and_apply_auto_sleep_tick
+            await evaluate_and_apply_auto_sleep_tick(snapshot)
+        except Exception as e:
+            logger.debug(f"自动入睡日结评估失败（非关键）: {e}")
 
         # 3.7 跨源事实对照：仍挂在同一 DataSnapshot 上，只整理带时效的
         # 并列事实，不改状态、不下结论、不直接触发任何工具。
@@ -1572,16 +1491,6 @@ class SiliconSentinel:
         except Exception as e:
             logger.warning(f"哨兵开关持久化失败: {e}")
 
-    async def reconnect_hr(self) -> dict:
-        """手动重连手环，原子操作：断开→连接→读取验证"""
-        if self._hr_source is None:
-            return {"success": False, "error": "HR 数据源未初始化"}
-        try:
-            return await self._hr_source.reconnect_and_read()
-        except Exception as e:
-            return {"success": False, "error": str(e)}
-
-
     def weather_observation(self):
         """Read cached weather only; does not refresh or query health history."""
         return self._weather_source.current_observation() if self._weather_source else None
@@ -1616,13 +1525,10 @@ class SiliconSentinel:
             err = getattr(src, 'last_error', None)
             if err and cs in ("failed", "disconnected"):
                 source_errors[src.name] = err
-        # heart_rate 的 source_state 用综合状态（含手机接管），覆盖仅 PC BLE 的结果
+        # heart_rate 的 source_state 用综合状态（含小米手环最近落库读数）
         if self._hr_source:
             source_states["heart_rate"] = hr_state
-            if hr_state == "failed":
-                source_errors["heart_rate"] = self._mobile_hr_error or "PC/手机均未采到心率（确认手环心率广播已开 + 已配对）"
-            else:
-                source_errors.pop("heart_rate", None)
+            source_errors.pop("heart_rate", None)
 
         # 最新快照（结构化数据，前端自行格式化）
         snap = None
@@ -1728,8 +1634,6 @@ class SiliconSentinel:
             "hr_last_reading": last_hr,
             "hr_last_reading_time": last_hr_time,
             "gps_enabled": self._gps_enabled,
-            "hr_consecutive_failures": self._hr_source._consecutive_failures if self._hr_source else 0,
-            "hr_error": self._mobile_hr_error,
             # debug
             "debug": {
                 "flash_summary": self._summarizer.get_summary() if hasattr(self, '_summarizer') and self._summarizer else "",

@@ -3,19 +3,6 @@ package com.mirrow.app.plugins;
 import android.app.usage.UsageEvents;
 import android.app.usage.UsageStats;
 import android.app.usage.UsageStatsManager;
-import android.bluetooth.BluetoothAdapter;
-import android.bluetooth.BluetoothDevice;
-import android.bluetooth.BluetoothGatt;
-import android.bluetooth.BluetoothGattCallback;
-import android.bluetooth.BluetoothGattCharacteristic;
-import android.bluetooth.BluetoothGattDescriptor;
-import android.bluetooth.BluetoothGattService;
-import android.bluetooth.BluetoothManager;
-import android.bluetooth.BluetoothProfile;
-import android.bluetooth.le.ScanCallback;
-import android.bluetooth.le.ScanFilter;
-import android.bluetooth.le.ScanResult;
-import android.bluetooth.le.ScanSettings;
 import android.content.Context;
 import android.content.ContentValues;
 import android.content.Intent;
@@ -32,7 +19,6 @@ import android.os.BatteryManager;
 import android.os.Build;
 import android.os.Environment;
 import android.os.PowerManager;
-import android.os.ParcelUuid;
 import android.provider.Settings;
 import android.provider.MediaStore;
 import android.net.Uri;
@@ -851,27 +837,7 @@ public class MobileToolPlugin extends Plugin {
                     break;
                 }
 
-                // ── 🏥 打开华为健康 App ──
-                case "mobile_open_health_app": {
-                    try {
-                        Intent launch = getContext().getPackageManager().getLaunchIntentForPackage("com.huawei.health");
-                        if (launch == null) {
-                            result.put("content", "未找到华为运动健康，请确认已安装。");
-                            result.put("success", false);
-                        } else {
-                            launch.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK);
-                            getContext().startActivity(launch);
-                            result.put("content", "已请求打开华为健康");
-                            result.put("success", true);
-                        }
-                    } catch (Exception e) {
-                        result.put("content", "打开华为健康失败: " + e.getMessage());
-                        result.put("success", false);
-                    }
-                    break;
-                }
-
-                // ── 🚶 步数传感器（累计值，不依赖华为健康）──
+                // ── 🚶 步数传感器（累计值）──
                 case "mobile_steps_sensor": {
                     // 手动刷新标志：仅 force 时弹权限（防自动轮询骚扰）
                     boolean forceSteps = false;
@@ -965,7 +931,7 @@ public class MobileToolPlugin extends Plugin {
                     break;
                 }
 
-                // ── 🚶 步数（旧：含华为健康回退，保留兼容）──
+                // ── 🚶 步数（兼容旧调用）──
                 case "mobile_steps": {
                     try {
                         // Android 10+ need ACTIVITY_RECOGNITION for step sensors
@@ -1018,7 +984,7 @@ public class MobileToolPlugin extends Plugin {
                             result.put("content", "今日步数(传感器): " + steps + " 步");
                             result.put("success", true);
                         } else {
-                            result.put("content", "步数传感器暂无数据。请走几步触发传感器更新后再查询，或使用华为健康同步。");
+                            result.put("content", "步数传感器暂无数据。请走几步触发传感器更新后再查询。");
                             result.put("success", false);
                         }
                     } catch (Exception e) {
@@ -1154,220 +1120,6 @@ public class MobileToolPlugin extends Plugin {
                     break;
                 }
 
-                // ── ❤️ BLE 心率直连（v29：分步诊断 + 冷却机制）──
-                case "mobile_heart_rate": {
-                    String HR_MAC = "";
-                    String HR_CHAR_UUID = "00002a37-0000-1000-8000-00805f9b34fb";
-
-                    // ── 手动重连标志 + 设备 MAC（后端从 SQLite/env 下发）──
-                    boolean forceReconnect = false;
-                    try {
-                        String pStr = call.getString("params");
-                        if (pStr != null && !pStr.isEmpty()) {
-                            org.json.JSONObject pj = new org.json.JSONObject(pStr);
-                            forceReconnect = pj.optBoolean("force", false);
-                            HR_MAC = pj.optString("mac", HR_MAC);
-                        }
-                    } catch (Exception ignored) {}
-
-                    try {
-                        // ── 阶段1: 蓝牙权限（Android 12+）──
-                        // 统一控制模型：仅手动重连(force)时弹权限；后台 auto 轮询缺权限静默失败，不弹窗骚扰
-                        if (Build.VERSION.SDK_INT >= 31) {
-                            boolean scanOk = ContextCompat.checkSelfPermission(getContext(),
-                                android.Manifest.permission.BLUETOOTH_SCAN) == PackageManager.PERMISSION_GRANTED;
-                            boolean connOk = ContextCompat.checkSelfPermission(getContext(),
-                                android.Manifest.permission.BLUETOOTH_CONNECT) == PackageManager.PERMISSION_GRANTED;
-
-                            if (!scanOk || !connOk) {
-                                if (forceReconnect && getActivity() != null) {
-                                    String[] perms = (!scanOk && !connOk)
-                                        ? new String[]{android.Manifest.permission.BLUETOOTH_SCAN, android.Manifest.permission.BLUETOOTH_CONNECT}
-                                        : new String[]{!scanOk ? android.Manifest.permission.BLUETOOTH_SCAN : android.Manifest.permission.BLUETOOTH_CONNECT};
-                                    androidx.core.app.ActivityCompat.requestPermissions(getActivity(), perms,
-                                        !scanOk ? 205 : 206);
-                                    result.put("content", "[BLE:权限✗] 蓝牙权限未授予（扫描=" + scanOk + " 连接=" + connOk + "），请在弹出对话框中授权后重试。");
-                                } else {
-                                    result.put("content", "[BLE:权限✗] 蓝牙权限未授予。请点重连按钮授权，或在系统设置中开启蓝牙权限。");
-                                }
-                                result.put("success", false); break;
-                            }
-                        }
-
-                        // ── 阶段2: 蓝牙开关 ──
-                        BluetoothManager bm = (BluetoothManager) getContext().getSystemService(Context.BLUETOOTH_SERVICE);
-                        BluetoothAdapter adapter = bm.getAdapter();
-                        if (adapter == null) {
-                            result.put("content", "[BLE:蓝牙✗] 设备不支持蓝牙。");
-                            result.put("success", false); break;
-                        }
-                        if (!adapter.isEnabled()) {
-                            if (forceReconnect && getActivity() != null) {
-                                try {
-                                    getActivity().startActivityForResult(
-                                        new Intent(BluetoothAdapter.ACTION_REQUEST_ENABLE), 204);
-                                } catch (Exception ignored) {}
-                                result.put("content", "[BLE:蓝牙✗] 蓝牙未开启，请在弹出对话框中开启蓝牙后重试。");
-                            } else {
-                                result.put("content", "[BLE:蓝牙✗] 蓝牙未开启。请点重连按钮或手动开启蓝牙。");
-                            }
-                            result.put("success", false); break;
-                        }
-
-                        // ── 阶段3: GATT 连接 ──
-                        BluetoothDevice device = adapter.getRemoteDevice(HR_MAC);
-                        final CountDownLatch latch = new CountDownLatch(1);
-                        final int[] hrVal = new int[1];
-                        final String[] hrErr = new String[1];
-                        final int[] gattStatus = new int[1]; // 记录 GATT status
-                        final BluetoothGatt[] gattHolder = new BluetoothGatt[1];
-
-                        gattHolder[0] = device.connectGatt(getContext(), false, new BluetoothGattCallback() {
-                            public void onConnectionStateChange(BluetoothGatt g, int status, int newState) {
-                                gattStatus[0] = status;
-                                if (newState == BluetoothProfile.STATE_CONNECTED) {
-                                    Log.d(TAG, "mobile_hr: GATT connected, discovering services...");
-                                    g.discoverServices();
-                                }
-                                else if (newState == BluetoothProfile.STATE_DISCONNECTED) {
-                                    if (hrVal[0] == 0) {
-                                        if (status != 0) {
-                                            hrErr[0] = "[BLE:GATT✗] 连接失败 status=" + status + "（";
-                                            switch (status) {
-                                                case 133: hrErr[0] += "设备不在范围或已断开"; break;
-                                                case 8:   hrErr[0] += "设备超时"; break;
-                                                case 22:  hrErr[0] += "设备未找到"; break;
-                                                case 257: hrErr[0] += "连接超时"; break;
-                                                default:  hrErr[0] += "未知错误"; break;
-                                            }
-                                            hrErr[0] += "）";
-                                        } else {
-                                            hrErr[0] = "[BLE:GATT✗] 手环已断开";
-                                        }
-                                    }
-                                    latch.countDown();
-                                }
-                            }
-                            public void onServicesDiscovered(BluetoothGatt g, int status) {
-                                if (status != 0) {
-                                    hrErr[0] = "[BLE:服务✗] 服务发现失败 status=" + status;
-                                    latch.countDown(); return;
-                                }
-                                BluetoothGattService svc = g.getService(java.util.UUID.fromString("0000180d-0000-1000-8000-00805f9b34fb"));
-                                if (svc == null) {
-                                    hrErr[0] = "[BLE:服务✗] 手环无心率服务(0x180D)";
-                                    latch.countDown(); return;
-                                }
-                                BluetoothGattCharacteristic hrCh = svc.getCharacteristic(java.util.UUID.fromString(HR_CHAR_UUID));
-                                if (hrCh == null) {
-                                    hrErr[0] = "[BLE:特征✗] 心率服务无0x2A37特征值";
-                                    latch.countDown(); return;
-                                }
-                                if ((hrCh.getProperties() & BluetoothGattCharacteristic.PROPERTY_NOTIFY) != 0) {
-                                    g.setCharacteristicNotification(hrCh, true);
-                                    BluetoothGattDescriptor cccd = hrCh.getDescriptor(java.util.UUID.fromString("00002902-0000-1000-8000-00805f9b34fb"));
-                                    if (cccd != null) {
-                                        cccd.setValue(BluetoothGattDescriptor.ENABLE_NOTIFICATION_VALUE);
-                                        g.writeDescriptor(cccd);
-                                    }
-                                } else {
-                                    g.readCharacteristic(hrCh);
-                                }
-                            }
-                            public void onCharacteristicRead(BluetoothGatt g, BluetoothGattCharacteristic ch, int status) {
-                                if (status == 0 && ch.getValue() != null && ch.getValue().length >= 2) {
-                                    parseHrValue(ch.getValue(), hrVal, hrErr);
-                                } else {
-                                    hrErr[0] = "[BLE:读取✗] 特征值读取失败 status=" + status;
-                                }
-                                g.disconnect();
-                            }
-                            public void onCharacteristicChanged(BluetoothGatt g, BluetoothGattCharacteristic ch) {
-                                if (ch.getValue() != null && ch.getValue().length >= 2) {
-                                    parseHrValue(ch.getValue(), hrVal, hrErr);
-                                }
-                                g.disconnect();
-                            }
-                            public void onDescriptorWrite(BluetoothGatt g, BluetoothGattDescriptor d, int status) {
-                                // Notification enabled, wait for onCharacteristicChanged
-                            }
-                        });
-
-                        boolean done = latch.await(10, TimeUnit.SECONDS);
-                        try { if (gattHolder[0] != null) gattHolder[0].close(); } catch (Exception ignored) {}
-
-                        if (hrVal[0] > 0) {
-                            org.json.JSONObject data = new org.json.JSONObject();
-                            data.put("heart_rate", hrVal[0]);
-                            data.put("method", "ble_direct");
-                            result.put("data", data);
-                            result.put("content", "心率: " + hrVal[0] + " bpm (BLE直连)");
-                            result.put("success", true);
-                            Log.i(TAG, "mobile_heart_rate(v29): " + hrVal[0] + " bpm");
-                        } else {
-                            String err = hrErr[0] != null ? hrErr[0] : "[BLE:超时] 心率读取超时(10s)，手环在附近且蓝牙已开？";
-                            result.put("content", err);
-                            result.put("success", false);
-                            Log.w(TAG, "mobile_heart_rate(v29): " + err);
-                        }
-                    } catch (Exception e) {
-                        result.put("content", "[BLE:异常] " + e.getMessage());
-                        result.put("success", false);
-                        Log.e(TAG, "mobile_heart_rate(v29) exception: " + e.getMessage());
-                    }
-                    break;
-                }
-
-                // ── 🔍 手机已配对蓝牙设备扫描（getBondedDevices → identity address，规避随机地址）──
-                case "mobile_ble_scan": {
-                    boolean forceScan = false;
-                    try {
-                        String pStr = call.getString("params");
-                        if (pStr != null && !pStr.isEmpty()) {
-                            forceScan = new org.json.JSONObject(pStr).optBoolean("force", false);
-                        }
-                    } catch (Exception ignored) {}
-                    try {
-                        if (Build.VERSION.SDK_INT >= 31) {
-                            boolean connOk = ContextCompat.checkSelfPermission(getContext(),
-                                android.Manifest.permission.BLUETOOTH_CONNECT) == PackageManager.PERMISSION_GRANTED;
-                            if (!connOk) {
-                                if (forceScan && getActivity() != null) {
-                                    androidx.core.app.ActivityCompat.requestPermissions(getActivity(),
-                                        new String[]{android.Manifest.permission.BLUETOOTH_CONNECT}, 206);
-                                    result.put("content", "[BLE:权限✗] 蓝牙连接权限未授予，请在弹出对话框中授权后重试。");
-                                } else {
-                                    result.put("content", "[BLE:权限✗] 蓝牙连接权限未授予。");
-                                }
-                                result.put("success", false); break;
-                            }
-                        }
-                        BluetoothManager bm = (BluetoothManager) getContext().getSystemService(Context.BLUETOOTH_SERVICE);
-                        BluetoothAdapter adapter = bm.getAdapter();
-                        if (adapter == null || !adapter.isEnabled()) {
-                            result.put("content", "[BLE:蓝牙✗] 蓝牙未开启。");
-                            result.put("success", false); break;
-                        }
-                        org.json.JSONArray arr = new org.json.JSONArray();
-                        for (BluetoothDevice d : adapter.getBondedDevices()) {
-                            org.json.JSONObject o = new org.json.JSONObject();
-                            o.put("address", d.getAddress());
-                            o.put("name", d.getName() != null ? d.getName() : "");
-                            o.put("type", d.getType());
-                            o.put("source", "bonded");
-                            arr.put(o);
-                        }
-                        org.json.JSONObject data = new org.json.JSONObject();
-                        data.put("devices", arr);
-                        result.put("data", data);
-                        result.put("content", "已配对设备 " + arr.length() + " 个");
-                        result.put("success", true);
-                    } catch (Exception e) {
-                        result.put("content", "[BLE:异常] " + e.getMessage());
-                        result.put("success", false);
-                    }
-                    break;
-                }
 
                 // ── 悬浮球（刷手机模式）──
                 case "show_floating_widget": {
@@ -1547,7 +1299,7 @@ public class MobileToolPlugin extends Plugin {
                             result.put("source", "health_connect");
                             Log.i(TAG, "health_kit: OK → " + content);
                         } else {
-                            result.put("content", "[Health Connect] 未读取到" + action + "数据。请确认华为健康数据已同步到 Health Connect。");
+                            result.put("content", "[Health Connect] 未读取到" + action + "数据。请确认数据源已同步到 Health Connect。");
                             result.put("success", false);
                         }
                     } catch (Throwable e) {
@@ -1863,17 +1615,6 @@ public class MobileToolPlugin extends Plugin {
         } catch (Exception e) {
             return "健康数据解析失败: " + e.getMessage();
         }
-    }
-
-    // ─── BLE 心率值解析 ──────────────────────────────────────
-
-    private static void parseHrValue(byte[] data, int[] hrVal, String[] hrErr) {
-        int flags = data[0] & 0xFF;
-        int hr;
-        if ((flags & 0x01) != 0) hr = ((data[1] & 0xFF) | ((data[2] & 0xFF) << 8));
-        else hr = data[1] & 0xFF;
-        if (hr >= 30 && hr <= 250) hrVal[0] = hr;
-        else hrErr[0] = "心率值异常: " + hr;
     }
 
     /**

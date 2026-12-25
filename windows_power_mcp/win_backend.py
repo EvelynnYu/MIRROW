@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import base64
 import ctypes
+import json
 import locale
 import logging
 import re
@@ -11,7 +12,8 @@ import subprocess
 import sys
 import threading
 import time
-from datetime import datetime, timedelta
+import xml.etree.ElementTree as ET
+from datetime import datetime, timedelta, timezone
 from typing import Any, Callable, Optional, Protocol
 
 logger = logging.getLogger(__name__)
@@ -37,6 +39,7 @@ class FakePowerBackend:
         self.keep_awake_calls: int = 0
         self.restart_calls: list[dict[str, Any]] = []
         self.boot_time: Optional[datetime] = boot_time
+        self.recent_wake_source: dict[str, Any] = {"classification": "unknown"}
         self.readiness_payload: dict[str, Any] = {
             "platform": "windows",
             "supports_s3_sleep": True,
@@ -81,21 +84,8 @@ class FakePowerBackend:
     def inspect_readiness(self) -> dict[str, Any]:
         return dict(self.readiness_payload)
 
-
-def windows_idle_seconds() -> float:
-    """Elapsed time since input in the current Windows session."""
-    if sys.platform != "win32":
-        raise OSError("windows_only")
-
-    class LastInputInfo(ctypes.Structure):
-        _fields_ = [("cbSize", ctypes.c_uint32), ("dwTime", ctypes.c_uint32)]
-
-    info = LastInputInfo()
-    info.cbSize = ctypes.sizeof(info)
-    if not ctypes.windll.user32.GetLastInputInfo(ctypes.byref(info)):
-        raise ctypes.WinError()
-    elapsed = (ctypes.windll.kernel32.GetTickCount() - info.dwTime) & 0xFFFFFFFF
-    return elapsed / 1000.0
+    def inspect_recent_wake_source(self, woke_at: datetime, window_seconds: int = 45) -> dict[str, Any]:
+        return dict(self.recent_wake_source)
 
 
 def _encode_ps(script: str) -> str:
@@ -140,7 +130,6 @@ class WindowsPowerBackend:
         safe_name = str(task_name or "WindowsPowerMCP_WakeTimer").strip()[:120]
         at_iso = wake_at.strftime("%Y-%m-%dT%H:%M:%S")
         script = (
-            "$ErrorActionPreference = 'Stop';\n"
             f"$taskName = {_ps_quote(safe_name)};\n"
             f"$at = [datetime]::ParseExact({_ps_quote(at_iso)}, 'yyyy-MM-ddTHH:mm:ss', $null);\n"
             "$action = New-ScheduledTaskAction -Execute 'cmd.exe' -Argument '/c exit 0';\n"
@@ -203,9 +192,7 @@ class WindowsPowerBackend:
         if sys.platform != "win32":
             return None
         try:
-            uptime = ctypes.windll.kernel32.GetTickCount64
-            uptime.restype = ctypes.c_uint64
-            millis = uptime()
+            millis = int(ctypes.windll.kernel32.GetTickCount64())
             return (datetime.now() - timedelta(milliseconds=millis)).replace(microsecond=0)
         except Exception:
             return None
@@ -313,6 +300,88 @@ class WindowsPowerBackend:
             "system_boot_time": boot_time.isoformat(timespec="seconds") if boot_time else None,
             "notes": notes,
         }
+
+    def inspect_recent_wake_source(self, woke_at: datetime, window_seconds: int = 45) -> dict[str, Any]:
+        """Inspect recent Power-Troubleshooter + Kernel-Power 566 events around wake time."""
+        if sys.platform != "win32":
+            return {"classification": "unknown"}
+        span = max(10, min(300, int(window_seconds)))
+        utc_woke = woke_at.astimezone(timezone.utc) if woke_at.tzinfo else woke_at.astimezone().astimezone(timezone.utc)
+        t0 = (utc_woke - timedelta(seconds=span)).strftime("%Y-%m-%dT%H:%M:%S.000Z")
+        t1 = (utc_woke + timedelta(seconds=15)).strftime("%Y-%m-%dT%H:%M:%S.999Z")
+        xpath = (
+            "*[System[((Provider[@Name='Microsoft-Windows-Power-Troubleshooter'] and EventID=1) "
+            "or (Provider[@Name='Microsoft-Windows-Kernel-Power'] and EventID=566)) "
+            f"and TimeCreated[@SystemTime>='{t0}' and @SystemTime<='{t1}']]]"
+        )
+        flags = getattr(subprocess, "CREATE_NO_WINDOW", 0)
+        try:
+            proc = subprocess.run(
+                ["wevtutil.exe", "qe", "System", "/q:" + xpath, "/f:xml", "/e:Events", "/uni:true"],
+                capture_output=True,
+                timeout=5,
+                check=False,
+                creationflags=flags,
+            )
+        except Exception as exc:
+            logger.debug("inspect_recent_wake_source failed: %s", exc)
+            return {"classification": "unknown"}
+        if proc.returncode != 0 or not proc.stdout:
+            return {"classification": "unknown"}
+
+        text = proc.stdout.decode("utf-16", errors="replace").lstrip("\ufeff").strip()
+        if not text:
+            return {"classification": "unknown"}
+        try:
+            root = ET.fromstring(text)
+        except ET.ParseError:
+            return {"classification": "unknown"}
+
+        ns = {"e": "http://schemas.microsoft.com/win/2004/08/events/event"}
+        pt_type: Optional[int] = None
+        kp_reasons: list[int] = []
+        for ev in root.findall("e:Event", ns):
+            prov_el = ev.find("e:System/e:Provider", ns)
+            eid_el = ev.find("e:System/e:EventID", ns)
+            prov = prov_el.attrib.get("Name", "") if prov_el is not None else ""
+            eid = (eid_el.text or "").strip() if eid_el is not None else ""
+            data_map = {
+                d.attrib.get("Name", ""): (d.text or "").strip()
+                for d in ev.findall("e:EventData/e:Data", ns)
+            }
+            if prov == "Microsoft-Windows-Power-Troubleshooter" and eid == "1":
+                val = data_map.get("WakeSourceType", "")
+                if val:
+                    try:
+                        pt_type = int(val)
+                    except ValueError:
+                        pass
+            elif prov == "Microsoft-Windows-Kernel-Power" and eid == "566":
+                val = data_map.get("Reason", "")
+                if val:
+                    try:
+                        kp_reasons.append(int(val))
+                    except ValueError:
+                        pass
+
+        classification = _classify_os_wake_events(pt_type, kp_reasons)
+        return {
+            "classification": classification,
+            "pt_wake_source_type": pt_type,
+            "kp566_reasons": kp_reasons,
+        }
+
+
+def _classify_os_wake_events(pt_wake_source_type: Optional[int], kp566_reasons: list[int] | tuple[int, ...]) -> str:
+    """Classify Windows wake evidence conservatively; ambiguous cases remain 'unknown'."""
+    reasons = set(kp566_reasons or ())
+    if 32 in reasons or 5 in reasons:
+        return "human_input"
+    if pt_wake_source_type == 8:
+        return "timer"
+    if pt_wake_source_type == 0 and 1 in reasons:
+        return "spurious_unknown"
+    return "unknown"
 
 
 class WakeMonitor:

@@ -10,7 +10,9 @@ class WeatherTool(BaseTool):
     """天气查询工具，使用 wttr.in 免费 API"""
 
     name = "get_weather"
-    single_use = True  # 每轮对话只查一次天气，防止 Flash 重复提取导致多轮循环
+    single_use = False
+    single_use_success_only = True
+    max_calls_per_round = 4
     description = "查询指定城市的天气情况。当用户询问天气相关问题时使用。"
 
     def get_user_facing_description(self, **kwargs) -> str:

@@ -11,7 +11,7 @@ def page(artifact, path, title):
     root = '/api/workshop/artifacts/'+artifact['id']
     if path.suffix.lower() in ('.html','.htm'):
         content = f'<iframe id="work" title="作品预览" sandbox="{SANDBOX}" src="{root}/preview"></iframe>'
-    elif path.suffix.lower() in IMAGES:
+    elif path.suffix.lower() in IMAGES or path.suffix.lower() == '.svg':
         content = f'<img alt="{html.escape(title,quote=True)}" src="{root}/preview">'
     else:
         content = '<p class="file-note">这是一份可保存的作品文件，请通过上方入口下载。</p>'
@@ -29,7 +29,7 @@ async function sendMood(){{
 frame.addEventListener('load',sendMood);setInterval(sendMood,15000);document.addEventListener('visibilitychange',()=>{{if(!document.hidden)sendMood();}});sendMood();
 </script>'''
     document = f'''<!doctype html><html lang="zh-CN"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover"><title>{html.escape(title)} · 小机工作坊</title>
-<style nonce="{nonce}">*{{box-sizing:border-box}}body{{margin:0;background:#f4efe3;color:#474838;font:14px system-ui;display:flex;flex-direction:column;height:100dvh}}header{{display:flex;justify-content:space-between;gap:16px;align-items:center;padding:calc(12px + env(safe-area-inset-top)) 18px 12px;border-bottom:1px solid #d9cfb9}}header small{{display:block;color:#827a62;font-size:10px;letter-spacing:.1em}}h1{{font-size:15px;font-weight:500;margin:4px 0;overflow-wrap:anywhere}}a{{color:inherit;white-space:nowrap}}main{{flex:1;min-height:0;display:flex;align-items:center;justify-content:center;padding-bottom:env(safe-area-inset-bottom)}}iframe{{width:100%;height:100%;border:0}}img{{max-width:100%;max-height:100%;object-fit:contain}}.file-note{{padding:24px}}</style></head>
+<style nonce="{nonce}">*{{box-sizing:border-box}}body{{margin:0;background:#f4efe3;color:#474838;font:14px system-ui;display:flex;flex-direction:column;height:100vh;height:100dvh}}header{{display:flex;justify-content:space-between;gap:16px;align-items:center;padding:calc(12px + env(safe-area-inset-top)) 18px 12px;border-bottom:1px solid #d9cfb9}}header small{{display:block;color:#827a62;font-size:10px;letter-spacing:.1em}}h1{{font-size:15px;font-weight:500;margin:4px 0;overflow-wrap:anywhere}}a{{color:inherit;white-space:nowrap}}main{{flex:1;min-height:0;display:flex;align-items:center;justify-content:center;padding-bottom:env(safe-area-inset-bottom)}}iframe{{width:100%;height:100%;border:0}}img{{max-width:100%;max-height:100%;object-fit:contain}}.file-note{{padding:24px}}</style></head>
 <body><header><div><small>来自 AI 的小机工作坊 · v{artifact['revision']}</small><h1>{html.escape(title)}</h1></div><a href="{root}/download">保存作品 ↓</a></header><main>{content}</main>{script}</body></html>'''
     headers = {'Cache-Control':'no-store','X-Content-Type-Options':'nosniff',
                'Content-Security-Policy':f"default-src 'none'; style-src 'nonce-{nonce}'; script-src 'nonce-{nonce}'; img-src 'self'; frame-src 'self'; connect-src 'self'; base-uri 'none'; frame-ancestors 'none'"}

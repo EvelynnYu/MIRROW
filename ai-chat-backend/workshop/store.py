@@ -10,11 +10,11 @@ import uuid
 from datetime import datetime
 from pathlib import Path
 
-MODELS = {"gpt-6-astra": "6.0 Astra", "gpt-6.1-sol": "6.1 Sol"}
+MODELS = {"gpt-6-astra": "6.0 Astra", "gpt-6.1-sol": "6.1 Sol", "gpt-6.3-astra": "6.3 Astra"}
 DEFAULTS = {"model": "gpt-6.1-sol", "remaining_floor": 30, "token_budget": 100000,
             "target_percent": 10, "budget_mode": "percent", "visit_rounds": 4, "enabled": True,
             "review_model": "gpt-6-luna", "review_token_budget": 30000, "desktop_idle_only": True, "budget_limits_enabled": True,
-            "reasoning_effort": "high", "review_reasoning_effort": "medium", "max_parallel": 1}
+            "review_enabled": False, "reasoning_effort": "high", "review_reasoning_effort": "medium", "max_parallel": 1}
 HOLDING = ("discussing", "awaiting_input", "awaiting_confirmation", "executing", "awaiting_review", "stopping", "recovery_required")
 
 
@@ -108,7 +108,7 @@ class Store:
             raise ValueError("invalid_visit_rounds")
         from .budget import percent
         percent(cfg['target_percent'])
-        if cfg['budget_mode'] not in ('tokens', 'percent') or type(cfg["enabled"]) is not bool or type(cfg['desktop_idle_only']) is not bool or type(cfg['budget_limits_enabled']) is not bool:
+        if cfg['budget_mode'] not in ('tokens', 'percent') or type(cfg["enabled"]) is not bool or type(cfg['review_enabled']) is not bool or type(cfg['desktop_idle_only']) is not bool or type(cfg['budget_limits_enabled']) is not bool:
             raise ValueError("invalid_setting")
         old_cfg = self.settings()
         with self.db() as db:

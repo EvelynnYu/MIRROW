@@ -12,6 +12,7 @@ from .formal_box_policy import FINAL_VERSION
 from .formal_day_node_links import (
     commit_day_node_links,
     load_committed_day_nodes,
+    load_day_nodes_pending_plan,
     load_or_freeze_day_nodes_snapshot,
     recover_pending_day_node_links,
     save_day_nodes_pending_plan,
@@ -257,123 +258,179 @@ async def compile_day(source, planner, day, store, *, completed_before, model_ca
     if use_day_nodes_v2 and v2_batches:
         if planner.plan_active_date(day.active_date) != authority_day:
             return result('source_changed')
-        day_boxes = build_day_box_entries(v2_batches, total_batch_count=len(day.batches))
-        seen_mids: set[str] = set()
-        combined_refs = tuple(
-            ref
-            for item in v2_batches
-            for ref in item['storage'].batch_sources
-            if ref.message_id not in seen_mids and not seen_mids.add(ref.message_id)
-        )
-        day_texts = [getattr(item['event'], 'summary', '') for item in day_boxes]
-
-        def _load_snapshot_payload():
-            loops = (
-                list(active_open_loops)
-                if active_open_loops is not None
-                else (load_active_open_loops() if model_call is None else [])
-            )
-            tails = load_recent_chain_tails_v2(
-                store,
+        existing_pending = None
+        if not source_repair:
+            existing_pending = await asyncio.to_thread(
+                load_day_nodes_pending_plan,
+                directory,
                 active_date=day.active_date,
-                source=source,
                 source_namespace=planner.config.source_namespace,
-                day_texts=day_texts,
+                day_authority_digest=authority_day_digest,
             )
-            prior_nodes = (
-                load_committed_day_nodes(
-                    store.db_path,
-                    source_namespace=planner.config.source_namespace,
-                    active_date=day.active_date,
-                )
-                if any(p is not None for p in ready)
-                else []
+        remaining_digests = [str(item['batch_source_digest']) for item in v2_batches]
+        if existing_pending is not None:
+            batch_node_plans = existing_pending.get('batch_node_plans')
+            saved_digests = {str(d) for d in (existing_pending.get('batch_digests') or ())}
+            if (
+                isinstance(batch_node_plans, dict)
+                and all(d in batch_node_plans for d in remaining_digests)
+            ) or (
+                bool(existing_pending.get('node_contract_error'))
+                and all(d in saved_digests for d in remaining_digests)
+            ):
+                if not existing_pending.get('node_contract_error'):
+                    for item in v2_batches:
+                        bplan = batch_node_plans[str(item['batch_source_digest'])]
+                        idx = item['batch_idx']
+                        prepared[idx] = attach_day_nodes(
+                            prepared[idx],
+                            item['groups'],
+                            bplan.get('valid_nodes') or {},
+                            bplan.get('dropped_nodes') or {},
+                        )
+                pending_v2_plan = existing_pending
+                reports.append({
+                    'stage': FINAL_VERSION + ':day_nodes:v2',
+                    'status': 'cached_pending_plan',
+                    'request_count': 0,
+                    'usage': {},
+                })
+            elif any(p is not None for p in ready):
+                reports.append({
+                    'stage': FINAL_VERSION + ':day_nodes:v2',
+                    'status': 'checkpoint_error',
+                    'error_code': 'incomplete_day_nodes_pending_plan',
+                    'request_count': 0,
+                })
+                return result('formal_checkpoint_error', error_code='incomplete_day_nodes_pending_plan')
+        if pending_v2_plan is None:
+            day_boxes = build_day_box_entries(v2_batches, total_batch_count=len(day.batches))
+            seen_mids: set[str] = set()
+            combined_refs = tuple(
+                ref
+                for item in v2_batches
+                for ref in item['storage'].batch_sources
+                if ref.message_id not in seen_mids and not seen_mids.add(ref.message_id)
             )
-            return {
-                'active_open_loops': loops,
-                'recent_chain_tails': tails,
-                'prior_day_nodes': prior_nodes,
-            }
+            day_texts = [getattr(item['event'], 'summary', '') for item in day_boxes]
 
-        snapshot_path, snapshot = await asyncio.to_thread(
-            load_or_freeze_day_nodes_snapshot,
-            directory,
-            active_date=day.active_date,
-            source_namespace=planner.config.source_namespace,
-            day_authority_digest=authority_day_digest,
-            loader=_load_snapshot_payload,
-        )
-        node_msgs = day_nodes_v2_messages(
-            day_boxes,
-            active_open_loops=snapshot['active_open_loops'],
-            recent_chain_tails=snapshot['recent_chain_tails'],
-            prior_day_nodes=snapshot.get('prior_day_nodes') or (),
-        )
-        node_report, node_result = await step(
-            source,
-            combined_refs,
-            directory=directory,
-            kind=FINAL_VERSION + ':day_nodes:v2',
-            messages=node_msgs,
-            schema=day_nodes_v2_schema(),
-            parse=lambda raw: parse_day_nodes_v2(
-                raw,
+            def _load_snapshot_payload():
+                loops = (
+                    list(active_open_loops)
+                    if active_open_loops is not None
+                    else (load_active_open_loops() if model_call is None else [])
+                )
+                tails = load_recent_chain_tails_v2(
+                    store,
+                    active_date=day.active_date,
+                    source=source,
+                    source_namespace=planner.config.source_namespace,
+                    day_texts=day_texts,
+                )
+                prior_nodes = (
+                    load_committed_day_nodes(
+                        store.db_path,
+                        source_namespace=planner.config.source_namespace,
+                        active_date=day.active_date,
+                    )
+                    if any(p is not None for p in ready)
+                    else []
+                )
+                return {
+                    'active_open_loops': loops,
+                    'recent_chain_tails': tails,
+                    'prior_day_nodes': prior_nodes,
+                }
+
+            snapshot_path, snapshot = await asyncio.to_thread(
+                load_or_freeze_day_nodes_snapshot,
+                directory,
+                active_date=day.active_date,
+                source_namespace=planner.config.source_namespace,
+                day_authority_digest=authority_day_digest,
+                loader=_load_snapshot_payload,
+            )
+            node_msgs = day_nodes_v2_messages(
                 day_boxes,
+                active_open_loops=snapshot['active_open_loops'],
                 recent_chain_tails=snapshot['recent_chain_tails'],
                 prior_day_nodes=snapshot.get('prior_day_nodes') or (),
-            ),
-            model_call=model_call,
-            max_tokens=16384,
-            timeout_seconds=240,
-            model_id=day_model,
-            allow_repair=contract_repair,
-        )
-        reports.append(node_report)
-        if node_result is not None:
-            valid_by_batch, dropped_by_batch, link_proposals, uncertain_nodes, dropped_links = node_result
-            for item in v2_batches:
-                idx = item['batch_idx']
-                prepared[idx] = attach_day_nodes(
-                    prepared[idx],
-                    item['groups'],
-                    valid_by_batch.get(idx, {}),
-                    dropped_by_batch.get(idx, {}),
-                )
-            pending_v2_plan = {
-                'prompt_version': DAY_NODES_DIRECT_PROMPT_VERSION,
-                'proposals': link_proposals,
-                'uncertain_nodes': uncertain_nodes,
-                'dropped_links': dropped_links,
-                'node_contract_error': '',
-            }
-            if not source_repair:
-                await asyncio.to_thread(
-                    save_day_nodes_pending_plan,
-                    snapshot_path,
-                    active_date=day.active_date,
-                    source_namespace=planner.config.source_namespace,
-                    day_authority_digest=authority_day_digest,
-                    pending_plan=pending_v2_plan,
-                )
-        elif node_report.get('status') != 'contract_error':
-            return result('formal_' + node_report['status'])
-        else:
-            pending_v2_plan = {
-                'prompt_version': DAY_NODES_DIRECT_PROMPT_VERSION,
-                'proposals': [],
-                'uncertain_nodes': [],
-                'dropped_links': [],
-                'node_contract_error': str(node_report.get('error_code') or 'contract_error'),
-            }
-            if not source_repair:
-                await asyncio.to_thread(
-                    save_day_nodes_pending_plan,
-                    snapshot_path,
-                    active_date=day.active_date,
-                    source_namespace=planner.config.source_namespace,
-                    day_authority_digest=authority_day_digest,
-                    pending_plan=pending_v2_plan,
-                )
+            )
+            node_report, node_result = await step(
+                source,
+                combined_refs,
+                directory=directory,
+                kind=FINAL_VERSION + ':day_nodes:v2',
+                messages=node_msgs,
+                schema=day_nodes_v2_schema(),
+                parse=lambda raw: parse_day_nodes_v2(
+                    raw,
+                    day_boxes,
+                    recent_chain_tails=snapshot['recent_chain_tails'],
+                    prior_day_nodes=snapshot.get('prior_day_nodes') or (),
+                ),
+                model_call=model_call,
+                max_tokens=16384,
+                timeout_seconds=240,
+                model_id=day_model,
+                allow_repair=contract_repair,
+            )
+            reports.append(node_report)
+            if node_result is not None:
+                valid_by_batch, dropped_by_batch, link_proposals, uncertain_nodes, dropped_links = node_result
+                for item in v2_batches:
+                    idx = item['batch_idx']
+                    prepared[idx] = attach_day_nodes(
+                        prepared[idx],
+                        item['groups'],
+                        valid_by_batch.get(idx, {}),
+                        dropped_by_batch.get(idx, {}),
+                    )
+                pending_v2_plan = {
+                    'prompt_version': DAY_NODES_DIRECT_PROMPT_VERSION,
+                    'batch_digests': remaining_digests,
+                    'batch_node_plans': {
+                        str(item['batch_source_digest']): {
+                            'valid_nodes': valid_by_batch.get(item['batch_idx'], {}),
+                            'dropped_nodes': dropped_by_batch.get(item['batch_idx'], {}),
+                        }
+                        for item in v2_batches
+                    },
+                    'proposals': link_proposals,
+                    'uncertain_nodes': uncertain_nodes,
+                    'dropped_links': dropped_links,
+                    'node_contract_error': '',
+                }
+                if not source_repair:
+                    await asyncio.to_thread(
+                        save_day_nodes_pending_plan,
+                        snapshot_path,
+                        active_date=day.active_date,
+                        source_namespace=planner.config.source_namespace,
+                        day_authority_digest=authority_day_digest,
+                        pending_plan=pending_v2_plan,
+                    )
+            elif node_report.get('status') != 'contract_error':
+                return result('formal_' + node_report['status'])
+            else:
+                pending_v2_plan = {
+                    'prompt_version': DAY_NODES_DIRECT_PROMPT_VERSION,
+                    'batch_digests': remaining_digests,
+                    'batch_node_plans': {},
+                    'proposals': [],
+                    'uncertain_nodes': [],
+                    'dropped_links': [],
+                    'node_contract_error': str(node_report.get('error_code') or 'contract_error'),
+                }
+                if not source_repair:
+                    await asyncio.to_thread(
+                        save_day_nodes_pending_plan,
+                        snapshot_path,
+                        active_date=day.active_date,
+                        source_namespace=planner.config.source_namespace,
+                        day_authority_digest=authority_day_digest,
+                        pending_plan=pending_v2_plan,
+                    )
 
     # Include late messages and edits in the same source-authority check.
     if planner.plan_active_date(day.active_date) != authority_day:

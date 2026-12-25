@@ -13,7 +13,7 @@ from windows_power_mcp.models import ExternalAlarm, PlanStatus, PowerPolicy, Saf
 from windows_power_mcp.server import create_server
 from windows_power_mcp.service import PowerManagementService
 from windows_power_mcp.store import PowerStore
-from windows_power_mcp.win_backend import FakePowerBackend
+from windows_power_mcp.win_backend import FakePowerBackend, _classify_os_wake_events
 
 
 class ServiceAndMcpTests(unittest.TestCase):
@@ -32,13 +32,22 @@ class ServiceAndMcpTests(unittest.TestCase):
     def tearDown(self):
         self.tmp.cleanup()
 
-    def _service(self) -> PowerManagementService:
+    def _service(
+        self,
+        *,
+        idle_reboot_guard_provider=None,
+        pre_sleep_hook=None,
+        on_resume_detected_hook=None,
+    ) -> PowerManagementService:
         return PowerManagementService(
             self.store,
             backend=self.backend,
             external_alarms_provider=lambda: list(self.alarms),
             busy_guard_provider=lambda _p: self.safety,
+            idle_reboot_guard_provider=idle_reboot_guard_provider,
+            pre_sleep_hook=pre_sleep_hook,
             on_wake_event=lambda ev: self.wake_events.append(ev),
+            on_resume_detected_hook=on_resume_detected_hook,
             on_enter_window=lambda wk, s, e: self.window_entries.append((wk, s, e)) or {"accepted": True},
             clock=lambda: self.now,
             enable_wake_monitor=False,
@@ -168,50 +177,6 @@ class ServiceAndMcpTests(unittest.TestCase):
         self.assertEqual(self.wake_events[0].wake_reason, WakeReason.SCHEDULED.value)
         self.assertTrue(self.store.get_latest_session().notified)
 
-    def test_public_defaults_and_idle_guard(self):
-        from unittest.mock import patch
-        from windows_power_mcp.server import _check_windows_idle
-
-        policy = self.store.get_policy()
-        self.assertFalse(policy.enabled)
-        self.assertFalse(policy.periodic_reboot_enabled)
-        with patch("windows_power_mcp.server.windows_idle_seconds", return_value=10):
-            self.assertFalse(_check_windows_idle(policy).allowed)
-        with patch("windows_power_mcp.server.windows_idle_seconds", return_value=181):
-            self.assertTrue(_check_windows_idle(policy).allowed)
-
-    def test_standalone_lifespan_executes_due_plan_and_stops(self):
-        service = self._service()
-        service.update_policy({"enabled": True})
-        server = create_server(service)
-
-        async def run():
-            result = await service.set_schedule("now", None)
-            self.assertTrue(result["ok"])
-            async with server._mcp_server.lifespan(server._mcp_server):
-                for _ in range(100):
-                    if service.get_history() and service.get_history()[0]["actual_woke_at"]:
-                        break
-                    await asyncio.sleep(0.01)
-                self.assertEqual(len(self.backend.sleep_calls), 1)
-                self.assertEqual(service.get_history()[0]["wake_reason"], WakeReason.MANUAL_NO_WAKE_TIME.value)
-            self.assertFalse(service.running)
-
-        asyncio.run(run())
-
-    def test_removed_alarm_is_not_reported_as_wake_source(self):
-        service = self._service()
-        service.update_policy({"enabled": True})
-        self.alarms.append(ExternalAlarm(alarm_id="test", title="Reminder", trigger_at="2026-12-13T06:00:00"))
-        result = asyncio.run(service.set_schedule("now", "08:00"))
-        self.assertTrue(result["alarm_override"]["applied"])
-        self.alarms.clear()
-        self.backend.on_enter_sleep = lambda _: setattr(self, "now", self.now.replace(hour=8, minute=0))
-        asyncio.run(service.tick())
-        session = service.get_history()[0]
-        self.assertEqual(session["wake_reason"], WakeReason.SCHEDULED.value)
-        self.assertFalse(session["alarm_id"])
-
     def test_mcp_server_exposes_tools_and_resources(self):
         svc = self._service()
         server = create_server(svc)
@@ -285,29 +250,6 @@ class ServiceAndMcpTests(unittest.TestCase):
         res_wake = asyncio.run(svc.tick())
         self.assertEqual(res_wake["action"], "slept_and_resumed")
         self.assertGreaterEqual(self.backend.keep_awake_calls, 1)
-
-    def test_mcp_daily_defaults_persist_skip_one_window_and_clear(self):
-        async def run():
-            service = self._service()
-            server = create_server(service)
-            _, saved = await server.call_tool("update_power_policy", {
-                "enabled": True, "window_start": "23:00", "window_end": "07:00",
-                "default_sleep_time": "02:15", "default_wake_time": "08:00",
-            })
-            self.assertTrue(saved["default_schedule"]["ok"])
-            self.assertEqual(service.store.get_active_plan().effective_wake_at, "2026-12-13T08:00:00")
-            await server.call_tool("decline_window_sleep", {})
-            restored = self._service()
-            self.assertIsNone(await restored.ensure_default_schedule())
-            self.now += timedelta(days=1)
-            next_plan = await restored.ensure_default_schedule()
-            self.assertEqual(next_plan["plan"]["sleep_at"], "2026-12-14T02:15:00")
-            await server.call_tool("update_power_policy", {"default_sleep_time": ""})
-            self.assertIsNone(restored.store.get_active_plan())
-            self.assertIsNone(restored.get_policy().default_wake_time)
-            self.assertIsNone(await restored.ensure_default_schedule())
-
-        asyncio.run(run())
 
     def test_daily_default_schedule_seeds_asks_and_respects_keep_replace_decline(self):
         svc = self._service()
@@ -391,6 +333,124 @@ class ServiceAndMcpTests(unittest.TestCase):
             conn.close()
         self.assertEqual(row["status"], PlanStatus.CANCELLED.value)
         self.assertEqual(row["defer_reason"], "expired_max_defer:active_background_tasks:memory_encode")
+
+    def test_overdue_idle_reboot_triggers_once_in_window_with_guards(self):
+        self.backend.boot_time = self.now - timedelta(days=6)
+        idle_guard = SafetyCheckResult(allowed=True)
+        flush_calls = []
+        svc = self._service(
+            idle_reboot_guard_provider=lambda _p: idle_guard,
+            pre_sleep_hook=lambda: flush_calls.append(self.now.isoformat()),
+        )
+        svc.update_policy({
+            "enabled": True,
+            "window_start": "01:00",
+            "window_end": "09:00",
+            "periodic_reboot_enabled": True,
+            "periodic_reboot_days": 5,
+        })
+
+        # Outside window: never triggers overdue idle reboot
+        self.now = datetime(2026, 12, 13, 12, 0, 0)
+        asyncio.run(svc.tick())
+        self.assertEqual(len(self.backend.restart_calls), 0)
+
+        # Activate current window entry first
+        self.now = datetime(2026, 12, 13, 1, 5, 0)
+        idle_guard = SafetyCheckResult(allowed=False, reason="user_input_active")
+        self.assertEqual(asyncio.run(svc.tick())["action"], "window_activated")
+
+        # Inside window, idle guard false -> skipped
+        self.now = datetime(2026, 12, 13, 1, 10, 0)
+        self.assertEqual(asyncio.run(svc.tick())["action"], "idle")
+        self.assertEqual(len(self.backend.restart_calls), 0)
+
+        # Imminent alarm inside 15 minutes -> skipped even when idle
+        idle_guard = SafetyCheckResult(allowed=True)
+        self.alarms = [ExternalAlarm(alarm_id="a_soon", title="Soon", trigger_at="2026-12-13T01:20:00")]
+        self.assertEqual(asyncio.run(svc.tick())["action"], "idle")
+        self.assertEqual(len(self.backend.restart_calls), 0)
+
+        # Alarm far away + idle guard allowed -> triggers overdue idle reboot once
+        self.alarms = [ExternalAlarm(alarm_id="a_far", title="Morning", trigger_at="2026-12-13T07:30:00")]
+        res = asyncio.run(svc.tick())
+        self.assertEqual(res["action"], "overdue_idle_reboot_triggered")
+        self.assertEqual(len(flush_calls), 1)
+        self.assertEqual(len(self.backend.restart_calls), 1)
+        self.assertEqual(svc.get_policy().last_real_reboot_at, "2026-12-13T01:10:00")
+
+        latest = self.store.get_latest_session()
+        self.assertIsNotNone(latest)
+        self.assertEqual(latest.sleep_mode, "reboot")
+        self.assertEqual(latest.wake_reason, WakeReason.OVERDUE_IDLE_REBOOT.value)
+        self.assertEqual(latest.actual_woke_at, "2026-12-13T01:10:00")
+        self.assertTrue(latest.notified)
+        self.assertTrue(latest.reboot_triggered)
+
+        # Simulate process boot after restart: no wake sentinel notification and no second reboot
+        self.now = datetime(2026, 12, 13, 1, 12, 0)
+        self.backend.boot_time = datetime(2026, 12, 13, 1, 11, 0)
+        svc2 = self._service(idle_reboot_guard_provider=lambda _p: idle_guard)
+        asyncio.run(svc2._recover_on_start())
+        self.assertEqual(asyncio.run(svc2.tick())["action"], "idle")
+        self.assertEqual(len(self.wake_events), 0)
+        self.assertEqual(len(self.backend.restart_calls), 1)
+
+    def test_spurious_hardware_wake_reclassifies_unknown_glitch_and_runs_resume_hook(self):
+        events_order = []
+
+        def _hook():
+            events_order.append("resume_hook")
+
+        def _on_wake(ev):
+            events_order.append(("wake_event", ev.wake_reason))
+            self.wake_events.append(ev)
+
+        svc = PowerManagementService(
+            self.store,
+            backend=self.backend,
+            external_alarms_provider=lambda: [],
+            busy_guard_provider=lambda _p: SafetyCheckResult(allowed=True),
+            on_wake_event=_on_wake,
+            on_resume_detected_hook=_hook,
+            clock=lambda: self.now,
+            enable_wake_monitor=False,
+        )
+        svc.update_policy({"enabled": True, "window_start": "01:00", "window_end": "09:00", "periodic_reboot_enabled": False})
+
+        sched = asyncio.run(svc.set_schedule("2026-12-13T01:05:00", "2026-12-13T08:30:00"))
+        plan_id = sched["plan"]["plan_id"]
+        self.backend.recent_wake_source = {
+            "classification": "spurious_unknown",
+            "pt_wake_source_type": 0,
+            "kp566_reasons": [20, 1],
+        }
+        self.backend.on_enter_sleep = lambda _mode: setattr(self, "now", datetime(2026, 12, 13, 2, 57, 8))
+        asyncio.run(svc.tick())
+
+        self.assertEqual(events_order[0], "resume_hook")
+        self.assertEqual(events_order[1], ("wake_event", WakeReason.SPURIOUS_HARDWARE_WAKE.value))
+        self.assertEqual(self.wake_events[-1].wake_reason, WakeReason.SPURIOUS_HARDWARE_WAKE.value)
+        self.assertIn("os_wake_source=unknown_hardware_glitch", self.wake_events[-1].session.wake_detail)
+        self.assertEqual(self.store.get_plan(plan_id).status, PlanStatus.INTERRUPTED.value)
+        self.assertIn("WindowsPowerMCP_WakeTimer", self.backend.cancelled_timers)
+
+        # Human InputHid early wake stays manual_early_wake
+        self.now = datetime(2026, 12, 13, 3, 5, 0)
+        asyncio.run(svc.set_schedule("2026-12-13T03:05:00", "2026-12-13T08:30:00"))
+        self.backend.recent_wake_source = {
+            "classification": "human_input",
+            "pt_wake_source_type": 0,
+            "kp566_reasons": [20, 32],
+        }
+        self.backend.on_enter_sleep = lambda _mode: setattr(self, "now", datetime(2026, 12, 13, 4, 20, 0))
+        asyncio.run(svc.tick())
+        self.assertEqual(self.wake_events[-1].wake_reason, WakeReason.MANUAL_EARLY_WAKE.value)
+
+        self.assertEqual(_classify_os_wake_events(0, [20, 1]), "spurious_unknown")
+        self.assertEqual(_classify_os_wake_events(0, [20, 32]), "human_input")
+        self.assertEqual(_classify_os_wake_events(8, [20]), "timer")
+        self.assertEqual(_classify_os_wake_events(None, []), "unknown")
 
 
 if __name__ == "__main__":

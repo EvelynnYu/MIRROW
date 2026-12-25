@@ -16,6 +16,8 @@ def install(store):
         ''')
         if 'accepted_seq' not in {row['name'] for row in db.execute('PRAGMA table_info(cabinet_views)')}:
             db.execute('ALTER TABLE cabinet_views ADD COLUMN accepted_seq INTEGER NOT NULL DEFAULT 0')
+        if 'source' not in {row['name'] for row in db.execute('PRAGMA table_info(cabinet_views)')}:
+            db.execute("ALTER TABLE cabinet_views ADD COLUMN source TEXT NOT NULL DEFAULT 'cabinet'")
 
 
 def summary(store):
@@ -26,8 +28,12 @@ def summary(store):
 
 
 def view_stats(db, artifact_id):
-    return dict(db.execute('SELECT count(*) AS view_count,max(created_at) AS last_viewed_at '
-                          'FROM cabinet_views WHERE artifact_id=?', (artifact_id,)).fetchone())
+    return dict(db.execute(
+        "SELECT count(*) AS view_count, max(created_at) AS last_viewed_at, "
+        "coalesce(sum(CASE WHEN source='chat' THEN 1 ELSE 0 END), 0) AS chat_open_count, "
+        "coalesce(sum(CASE WHEN source!='chat' THEN 1 ELSE 0 END), 0) AS cabinet_view_count "
+        "FROM cabinet_views WHERE artifact_id=?", (artifact_id,),
+    ).fetchone())
 
 
 def archived_ids(store):
@@ -59,9 +65,78 @@ def record_visit(store, request_id, artifact_ids=None):
             receipt = db.execute("SELECT r.seq,r.body,j.state FROM receipts r JOIN jobs j ON j.id=r.job_id "
                 "JOIN artifacts a ON a.job_id=j.id WHERE a.id=? AND r.kind='accepted_work' ORDER BY r.seq DESC LIMIT 1", (artifact_id,)).fetchone()
             accepted_seq = receipt['seq'] if receipt and receipt['state']=='accepted' and json.loads(receipt['body']).get('artifact_id')==artifact_id else 0
-            db.execute('INSERT OR IGNORE INTO cabinet_views(visit_id,artifact_id,created_at,accepted_seq) VALUES(?,?,?,?)',
-                       (request_id,artifact_id,timestamp,accepted_seq))
+            db.execute('INSERT OR IGNORE INTO cabinet_views(visit_id,artifact_id,created_at,accepted_seq,source) VALUES(?,?,?,?,?)',
+                       (request_id,artifact_id,timestamp,accepted_seq,'cabinet'))
     return {'visit_id':request_id, 'new_visit':bool(inserted), **summary(store)}
+
+
+def record_artifact_open(store, artifact_id, request_id, *, source='chat'):
+    """Record opening/playing an artifact from chat or cabinet without inflating cabinet_visits."""
+    if not isinstance(request_id, str) or not 1 <= len(request_id) <= 128:
+        raise ValueError('invalid_open_id')
+    if source not in ('chat', 'cabinet'):
+        raise ValueError('invalid_open_source')
+    with store.db() as db:
+        row = db.execute(
+            "SELECT a.job_id,a.revision,a.name,j.title FROM artifacts a JOIN jobs j ON j.id=a.job_id "
+            "WHERE a.id=? AND j.deleted=0 AND j.visibility='public'",
+            (artifact_id,),
+        ).fetchone()
+        if not row:
+            raise KeyError('work_not_available')
+        receipt = db.execute(
+            "SELECT r.seq,r.body,j.state FROM receipts r JOIN jobs j ON j.id=r.job_id "
+            "JOIN artifacts a ON a.job_id=j.id WHERE a.id=? AND r.kind='accepted_work' ORDER BY r.seq DESC LIMIT 1",
+            (artifact_id,),
+        ).fetchone()
+        accepted_seq = receipt['seq'] if receipt and receipt['state'] == 'accepted' and json.loads(receipt['body']).get('artifact_id') == artifact_id else 0
+        timestamp = now()
+        visit_key = f'{source}:{request_id}'
+        inserted = db.execute(
+            'INSERT OR IGNORE INTO cabinet_views(visit_id,artifact_id,created_at,accepted_seq,source) VALUES(?,?,?,?,?)',
+            (visit_key, artifact_id, timestamp, accepted_seq, source),
+        ).rowcount
+        stats = view_stats(db, artifact_id)
+        if inserted:
+            where = '聊天窗' if source == 'chat' else '作品柜'
+            store._event(db, '', 'work_opened', {
+                'source': source,
+                'artifact_id': artifact_id,
+                'job_id': row['job_id'],
+                'title': row['title'],
+                'revision': row['revision'],
+                'name': row['name'],
+                'open_count': stats['view_count'],
+                'opened_at': timestamp,
+                'summary': f"人类伙伴在{where}打开了《{row['title']}》v{row['revision']}（累计第 {stats['view_count']} 次）。",
+            })
+    return {'artifact_id': artifact_id, 'new_open': bool(inserted), **stats}
+
+
+def recent_opens(store, *, hours=48, limit=5):
+    """Return recent public artifact open aggregates within the given hour window."""
+    from datetime import datetime, timedelta
+    cutoff = (datetime.now() - timedelta(hours=max(1, int(hours)))).isoformat(timespec='seconds')
+    limit = max(1, min(20, int(limit)))
+    with store.db() as db:
+        rows = db.execute(
+            "SELECT v.artifact_id, a.job_id, j.title, a.revision, a.name, max(v.created_at) AS last_opened_at "
+            "FROM cabinet_views v JOIN artifacts a ON a.id=v.artifact_id JOIN jobs j ON j.id=a.job_id "
+            "WHERE j.deleted=0 AND j.visibility='public' AND v.created_at >= ? "
+            "GROUP BY v.artifact_id ORDER BY last_opened_at DESC, v.artifact_id DESC LIMIT ?",
+            (cutoff, limit),
+        ).fetchall()
+        results = []
+        for row in rows:
+            item = dict(row)
+            latest_src = db.execute(
+                "SELECT source FROM cabinet_views WHERE artifact_id=? ORDER BY created_at DESC, rowid DESC LIMIT 1",
+                (item['artifact_id'],),
+            ).fetchone()
+            item['last_source'] = latest_src['source'] if latest_src else 'cabinet'
+            item.update(view_stats(db, item['artifact_id']))
+            results.append(item)
+        return results
 
 
 def private_archives(store, offset=0):

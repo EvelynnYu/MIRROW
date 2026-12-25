@@ -34,7 +34,7 @@ async def reply(service, job_id, *, timeout=MAX_WAIT_SECONDS):
                 break
             await asyncio.sleep(min(.2, remaining))
         return {'status': status, 'reasons': reasons, 'room': service.store.room(job_id),
-                'mehuman': '仅等待执行器返回，方案仍由 AI 阅读、讨论和结构化确认；超时或排队则留待下次来访。'}
+                'meaning': '仅等待执行器返回，方案仍由 AI 阅读、讨论和结构化确认；超时或排队则留待下次来访。'}
     except asyncio.CancelledError:
         status = 'interrupted'
         raise

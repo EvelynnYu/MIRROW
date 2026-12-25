@@ -2,18 +2,29 @@
 
 from __future__ import annotations
 
+import json
 import logging
 from datetime import datetime
 from typing import Any, Awaitable, Callable, Optional
 
+from wander_manager.event_types import EventType
 from wander_manager.flash_structured import FlashJsonResult, call_flash_json_detailed
 from wander_manager.node_execution_adapter import NodeExecutionResult, NodeExecutionStatus
 from windows_power_mcp.models import WakeReason
 
-from . import AI_NAME, USER_NAME
 from .alarms import collect_upcoming_alarms, format_upcoming_alarms_fact
 
 logger = logging.getLogger(__name__)
+
+_POWER_PLAN_INSTRUCTION = """这是当前托管窗口内的电脑电源托管规划。你可以决定今晚让电脑何时进入休息（睡眠/休眠）、何时自动唤醒，也可以选择不设自动起床时间（留空/null 表示由人类伙伴手动开机），或取消/暂时不睡。
+请只输出一个 JSON 对象：
+{
+  "action": "schedule|cancel|decline|keep",
+  "sleep_at": "HH:MM 或 YYYY-MM-DDTHH:MM:SS（action=schedule 时必填）",
+  "wake_at": "HH:MM 或 YYYY-MM-DDTHH:MM:SS 或 null（允许不设起床时间）",
+  "reason": "简短说明你的想法与安排"
+}
+注意：sleep_at 需落在当前托管时间段内；wake_at 可以超出托管时段结束时间，也可以填 null（由人类伙伴手动开机）。如果未来排期里有闹钟或定时任务，系统会自动提前醒来保证它准时触发；若已有明确安排且无需改动可填 keep，若今晚不打算自动睡眠可填 decline。"""
 
 
 def _build_power_plan_instruction(status: dict[str, Any]) -> str:
@@ -35,7 +46,7 @@ def _build_power_plan_instruction(status: dict[str, Any]) -> str:
             ):
                 plan_desc += f"（因闹钟《{active_plan.get('wake_override_alarm_title')}》已提前）"
         else:
-            plan_desc = f"{sleep_hhmm} 入睡（未设自动起床时间，由{USER_NAME}手动开机）"
+            plan_desc = f"{sleep_hhmm} 入睡（未设自动起床时间，由人类伙伴手动开机）"
         return (
             f"今晚的休眠计划是{plan_desc}（每日默认休息计划），确认是否需要更新？\n"
             "请只输出一个 JSON 对象：\n"
@@ -45,22 +56,9 @@ def _build_power_plan_instruction(status: dict[str, Any]) -> str:
             '  "wake_at": "HH:MM 或 YYYY-MM-DDTHH:MM:SS 或 null（允许不设起床时间）",\n'
             '  "reason": "简短说明你的想法与安排"\n'
             "}\n"
-            "注意：保持默认计划不变请填 keep；需要修改时间请填 schedule（sleep_at 需落在当前托管时间段内，wake_at 可超出托管时段结束时间或填 null）；"
-            "今晚取消默认休眠请填 cancel 或 decline。如果未来排期里有闹钟或定时任务，系统会自动提前醒来保证它准时触发。"
+            "注意：保持默认计划不变请填 keep；需要修改时间请填 schedule（sleep_at 需落在当前托管时间段内，wake_at 可超出托管时段结束时间或填 null）；今晚取消默认休眠请填 cancel 或 decline。如果未来排期里有闹钟或定时任务，系统会自动提前醒来保证它准时触发。"
         )
-    return (
-        f"这是当前托管窗口内的电脑电源托管规划。你可以决定今晚让电脑何时进入休息（睡眠/休眠）、何时自动唤醒，"
-        f"也可以选择不设自动起床时间（留空/null 表示由{USER_NAME}手动开机），或取消/暂时不睡。\n"
-        "请只输出一个 JSON 对象：\n"
-        "{\n"
-        '  "action": "schedule|cancel|decline|keep",\n'
-        '  "sleep_at": "HH:MM 或 YYYY-MM-DDTHH:MM:SS（action=schedule 时必填）",\n'
-        '  "wake_at": "HH:MM 或 YYYY-MM-DDTHH:MM:SS 或 null（允许不设起床时间）",\n'
-        '  "reason": "简短说明你的想法与安排"\n'
-        "}\n"
-        f"注意：sleep_at 需落在当前托管时间段内；wake_at 可以超出托管时段结束时间，也可以填 null（由{USER_NAME}手动开机）。"
-        "如果未来排期里有闹钟或定时任务，系统会自动提前醒来保证它准时触发；若已有明确安排且无需改动可填 keep，若今晚不打算自动睡眠可填 decline。"
-    )
+    return _POWER_PLAN_INSTRUCTION
 
 
 def _format_recent_history(history: list[dict[str, Any]]) -> str:
@@ -69,8 +67,8 @@ def _format_recent_history(history: list[dict[str, Any]]) -> str:
     reason_labels = {
         WakeReason.SCHEDULED.value: "按设定起床时间自动唤醒",
         WakeReason.ALARM_EARLY_WAKE.value: "因闹钟/定时任务提前叫醒",
-        WakeReason.MANUAL_EARLY_WAKE.value: f"{USER_NAME}提前开机/唤醒",
-        WakeReason.MANUAL_NO_WAKE_TIME.value: f"未设起床时间，由{USER_NAME}手动开机",
+        WakeReason.MANUAL_EARLY_WAKE.value: "人类伙伴提前开机/唤醒",
+        WakeReason.MANUAL_NO_WAKE_TIME.value: "未设起床时间，由人类伙伴手动开机",
         WakeReason.UNEXPECTED_RESUME.value: "意外中断/恢复",
     }
     lines = ["近期电脑休息与唤醒记录："]
@@ -84,7 +82,13 @@ def _format_recent_history(history: list[dict[str, Any]]) -> str:
     return "\n".join(lines)
 
 
-def build_power_planning_facts(status: dict[str, Any], history: list[dict[str, Any]], *, schedule_text: str = "") -> str:
+def build_power_planning_facts(
+    status: dict[str, Any],
+    history: list[dict[str, Any]],
+    *,
+    schedule_text: str = "",
+    day_end_text: str = "",
+) -> str:
     policy = status.get("policy") or {}
     active_plan = status.get("active_plan")
     alarms_raw = status.get("upcoming_alarms") or []
@@ -113,7 +117,7 @@ def build_power_planning_facts(status: dict[str, Any], history: list[dict[str, A
             f"状态：{active_plan.get('status')}"
             + ("（每日默认休息计划）" if active_plan.get("source") == "default_schedule" else "")
             + f"；计划睡眠：{active_plan.get('sleep_at')}；"
-            f"{AI_NAME} 设定起床：{active_plan.get('requested_wake_at') or '未设置（手动开机）'}；"
+            f"AI 设定起床：{active_plan.get('requested_wake_at') or '未设置（手动开机）'}；"
             f"实际系统唤醒：{active_plan.get('effective_wake_at') or '未设置'}"
             + (f"（因 {active_plan.get('wake_override_alarm_title')} 提前）" if active_plan.get("wake_override_reason") == WakeReason.ALARM_EARLY_WAKE.value else "")
             + (f"；备注：{active_plan.get('note')}" if active_plan.get("note") else "")
@@ -125,9 +129,11 @@ def build_power_planning_facts(status: dict[str, Any], history: list[dict[str, A
         parts.append(f"[当前日程与提醒]\n{schedule_text}")
     else:
         from windows_power_mcp.models import ExternalAlarm
-
         alarms = [ExternalAlarm(**item) for item in alarms_raw] if alarms_raw else collect_upcoming_alarms()
         parts.append(f"[闹钟冲突检查]\n{format_upcoming_alarms_fact(alarms)}")
+
+    if day_end_text:
+        parts.append(f"[今日日结状态]\n{day_end_text}")
 
     parts.append(f"[历史记录]\n{_format_recent_history(history)}")
     return "\n\n".join(parts)
@@ -162,13 +168,20 @@ async def execute_power_schedule_node(
 
     history = mgr.get_history(limit=5)
     try:
-        from proactive_checkup import current_schedule_context
-
+        from task_scheduler.schedule_context import current_schedule_context
         schedule_text = current_schedule_context()
     except Exception:
         schedule_text = ""
 
-    runtime_facts = build_power_planning_facts(status, history, schedule_text=schedule_text)
+    try:
+        from auto_sleep_day_end import day_end_planning_fact
+        day_end_text = day_end_planning_fact()
+    except Exception:
+        day_end_text = ""
+
+    runtime_facts = build_power_planning_facts(
+        status, history, schedule_text=schedule_text, day_end_text=day_end_text
+    )
     persona = getattr(decision_context, "persona", "") if decision_context else ""
     session_id = getattr(decision_context, "session_id", "") if decision_context else ""
 
@@ -236,7 +249,7 @@ async def execute_power_schedule_node(
             )
         plan = outcome["plan"]
         override = outcome.get("alarm_override") or {}
-        wake_text = plan.get("effective_wake_at") or f"未设置自动起床时间（由{USER_NAME}手动开机）"
+        wake_text = plan.get("effective_wake_at") or "未设置自动起床时间（由人类伙伴手动开机）"
         summary = f"已安排电脑于 {plan.get('sleep_at')} 进入休息，唤醒时间：{wake_text}。"
         if override.get("applied") and override.get("alarm"):
             summary += f"（因闹钟《{override['alarm'].get('title')}》已自动提前唤醒）"
@@ -246,7 +259,7 @@ async def execute_power_schedule_node(
             summary=summary,
             payload={"decision": parsed, "plan": plan, "alarm_override": override},
             side_effect_refs={"power_plan_id": plan.get("plan_id")},
-            audit_model=detailed.model or "wander_power_schedule",
+            audit_model=detailed.model or "wander_node_review",
             audit_input={"runtime_facts": runtime_facts},
             audit_raw_output=detailed.raw_content,
             audit_reasoning=detailed.reasoning,
@@ -260,7 +273,7 @@ async def execute_power_schedule_node(
             completion_signal="power_schedule_cancelled",
             summary="已取消当前电脑睡眠/唤醒计划。" + (f"（{reason}）" if reason else ""),
             payload={"decision": parsed, "outcome": outcome},
-            audit_model=detailed.model or "wander_power_schedule",
+            audit_model=detailed.model or "wander_node_review",
             audit_input={"runtime_facts": runtime_facts},
             audit_raw_output=detailed.raw_content,
             audit_reasoning=detailed.reasoning,
@@ -274,7 +287,7 @@ async def execute_power_schedule_node(
             completion_signal="power_window_declined",
             summary="决定本次托管时段先不自动睡眠。" + (f"（{reason}）" if reason else ""),
             payload={"decision": parsed, "outcome": outcome},
-            audit_model=detailed.model or "wander_power_schedule",
+            audit_model=detailed.model or "wander_node_review",
             audit_input={"runtime_facts": runtime_facts},
             audit_raw_output=detailed.raw_content,
             audit_reasoning=detailed.reasoning,
@@ -286,7 +299,7 @@ async def execute_power_schedule_node(
         completion_signal="power_schedule_kept",
         summary="查看了电脑电源托管状态，维持当前安排不变。" + (f"（{reason}）" if reason else ""),
         payload={"decision": parsed},
-        audit_model=detailed.model or "wander_power_schedule",
+        audit_model=detailed.model or "wander_node_review",
         audit_input={"runtime_facts": runtime_facts},
         audit_raw_output=detailed.raw_content,
         audit_reasoning=detailed.reasoning,

@@ -56,7 +56,7 @@ class DiaryStructuredResult:
         }
 
 
-_MARKDOWN_STRING_ESCAPES = frozenset({"_", "*", "-", "[", "]"})
+_MARKDOWN_STRING_ESCAPES = frozenset({"_", "*", "-", "[", "]", "~", "(", ")", "#", "+", "!", "`", "<", ">", "|", "."})
 _JSON_VALID_ESCAPES = frozenset({'"', "\\", "/", "b", "f", "n", "r", "t", "u"})
 _MARKDOWN_STRUCTURAL_ESCAPES = frozenset({"{", "}", "[", "]"})
 

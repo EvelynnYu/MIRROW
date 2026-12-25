@@ -6,17 +6,18 @@ export interface CalendarEventData {
   id: string;
   title: string;
   description: string;
-  event_type: 'memorial' | 'period' | 'rest_day';
+  event_type: 'memorial' | 'festival' | 'solar_term' | 'period' | 'rest_day';
   date_string: string;  // 0000-MM-DD or YYYY-MM-DD
-  creator: 'AI' | '人类伙伴';
+  creator: 'AI' | '人类伙伴' | 'system';
   emotion?: string;
   is_active: boolean;
+  created_at?: string;
 }
 
 export interface NewEventFormData {
   title: string;
   description: string;
-  event_type: 'memorial' | 'period' | 'rest_day';
+  event_type: 'memorial' | 'festival' | 'solar_term' | 'period' | 'rest_day';
   date_string: string;
   creator: 'AI' | '人类伙伴';
 }
@@ -194,7 +195,7 @@ const CalendarGrid: React.FC<CalendarGridProps> = ({
     const dateStr = formatDateStr(year, month, day);
     const events = eventsByDay[day] || [];
     const periodEvent = events.find(ev => ev.event_type === 'period');
-    const memorialEvent = events.find(ev => ev.event_type === 'memorial');
+    const memorialEvent = events.find(ev => ev.event_type === 'memorial' && ev.creator !== 'system');
     const restEvent = events.find(ev => ev.event_type === 'rest_day');
     const pos = clampFloatPosition(e.clientX, e.clientY, 180, 170);
     setContextMenu({
@@ -287,6 +288,8 @@ const CalendarGrid: React.FC<CalendarGridProps> = ({
               const events = getEventsForDay(day);
               const hasEvents = events.length > 0;
               const hasMemorial = events.some(e => e.event_type === 'memorial');
+              const hasFestival = events.some(e => e.event_type === 'festival');
+              const hasSolarTerm = events.some(e => e.event_type === 'solar_term');
               const periodEvent = events.find(e => e.event_type === 'period');
               const periodDayNum = periodEvent ? parseInt(periodEvent.emotion || '0', 10) : 0;
               const isFirstTwo = periodDayNum >= 1 && periodDayNum <= 2;
@@ -303,6 +306,7 @@ const CalendarGrid: React.FC<CalendarGridProps> = ({
                   className={
                     `calendar-cell${todayClass}${inRange ? ' period-dragging' : ''}` +
                     `${hasEvents ? ' has-events' : ''}${hasMemorial ? ' has-memorial' : ''}` +
+                    `${hasFestival ? ' has-festival' : ''}${hasSolarTerm ? ' has-solar-term' : ''}` +
                     `${hasPeriod ? ' is-period' : ''}${isRestDay ? ' is-rest' : ''}${dragging ? ' drag-mode' : ''}`
                   }
                   onMouseDown={(e) => handleMouseDown(e, day)}
@@ -319,6 +323,8 @@ const CalendarGrid: React.FC<CalendarGridProps> = ({
                   <span className="calendar-day-num">{day}</span>
                   <span className="calendar-dots" aria-hidden="true">
                     {hasMemorial && <span className="calendar-dot dot-memorial" />}
+                    {hasFestival && <span className="calendar-dot dot-festival" />}
+                    {hasSolarTerm && <span className="calendar-dot dot-solar-term" />}
                     {isFirstTwo && <span className="calendar-dot dot-period-deep" />}
                     {isLaterPeriod && <span className="calendar-dot dot-period-light" />}
                     {!isFirstTwo && !isLaterPeriod && hasPeriod && <span className="calendar-dot dot-period-deep" />}
@@ -343,9 +349,19 @@ const CalendarGrid: React.FC<CalendarGridProps> = ({
             <div key={ev.id} className="tooltip-event">
               <div className="tooltip-event-header">
                 <span className={`tooltip-type-badge ${ev.event_type}`}>
-                  {ev.event_type === 'memorial' ? '纪念日' : ev.event_type === 'period' ? '生理期' : '休息日'}
+                  {ev.event_type === 'memorial'
+                    ? '纪念日'
+                    : ev.event_type === 'festival'
+                    ? '节日'
+                    : ev.event_type === 'solar_term'
+                    ? '节气'
+                    : ev.event_type === 'period'
+                    ? '生理期'
+                    : '休息日'}
                 </span>
-                <span className="tooltip-creator">{ev.creator === 'AI' ? 'K创建' : '人类伙伴创建'}</span>
+                <span className="tooltip-creator">
+                  {ev.creator === 'AI' ? 'AI创建' : ev.creator === 'system' ? '系统日历' : '人类伙伴创建'}
+                </span>
               </div>
               <div className="tooltip-title">{ev.title}</div>
               {ev.description && <div className="tooltip-desc">{ev.description}</div>}

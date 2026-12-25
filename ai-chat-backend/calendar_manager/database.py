@@ -195,16 +195,6 @@ def create_event(req: CalendarEventCreateRequest) -> CalendarEvent:
         if len(parts) == 3:
             date_string = f"0000-{parts[1].zfill(2)}-{parts[2].zfill(2)}"
 
-    # 生理期同日期去重
-    if req.event_type == "period":
-        with _get_conn() as conn:
-            existing = conn.execute(
-                "SELECT * FROM calendar_events WHERE event_type='period' AND date_string=?",
-                (date_string,),
-            ).fetchone()
-            if existing:
-                return _row_to_event(existing)
-
     event = CalendarEvent(
         id=event_id,
         title=req.title,
@@ -218,6 +208,14 @@ def create_event(req: CalendarEventCreateRequest) -> CalendarEvent:
         updated_at=now,
     )
     with _get_conn() as conn:
+        if req.event_type == "period":
+            conn.execute("BEGIN IMMEDIATE")
+            existing = conn.execute(
+                "SELECT * FROM calendar_events WHERE event_type='period' AND date_string=? AND is_active=?",
+                (date_string, int(req.is_active)),
+            ).fetchone()
+            if existing:
+                return _row_to_event(existing)
         conn.execute(
             """INSERT INTO calendar_events
                (id, title, description, event_type, date_string, creator, emotion,
@@ -277,10 +275,9 @@ def list_events(year: Optional[int] = None, pending_only: bool = False) -> List[
         conditions = ["is_active=0" if pending_only else "is_active=1"]
         params = []
         if year is not None:
-            # 纪念日（0000 年份）始终返回；生理期和休息日只返回指定年份。
-            # 旧条件把所有年份的 rest_day 都混进任意年份列表。
+            # 纪念日（0000 年份）始终返回；生理期、休息日、节日、节气只返回指定年份。
             conditions.append(
-                "(event_type='memorial' OR ((event_type='rest_day' OR event_type='period') "
+                "(event_type='memorial' OR (event_type IN ('rest_day', 'period', 'festival', 'solar_term') "
                 "AND date_string LIKE ?))"
             )
             params.append(f"{year}-%")
@@ -367,6 +364,20 @@ def get_events_by_month(year: int, month: int) -> Dict[int, List[CalendarEvent]]
                 ev.emotion = str(day_number_map.get(ev.date_string, 0))
                 result.setdefault(day, []).append(ev)
 
+        # 节日与重要节气：匹配 YYYY-MM-DD 的 date_string
+        special_rows = conn.execute(
+            """SELECT * FROM calendar_events
+               WHERE event_type IN ('festival', 'solar_term') AND is_active=1 AND date_string LIKE ?""",
+            (f"{year_str}-{month_str}-%",),
+        ).fetchall()
+        for row in special_rows:
+            ev = _row_to_event(row)
+            try:
+                day = int(ev.date_string.split("-")[2])
+            except (IndexError, ValueError):
+                continue
+            result.setdefault(day, []).append(ev)
+
         # 休息日：匹配 YYYY-MM-DD 的 date_string
         rest_rows = conn.execute(
             """SELECT * FROM calendar_events
@@ -380,6 +391,10 @@ def get_events_by_month(year: int, month: int) -> Dict[int, List[CalendarEvent]]
             except (IndexError, ValueError):
                 continue
             result.setdefault(day, []).append(ev)
+
+    priority = {"memorial": 0, "festival": 1, "solar_term": 2, "period": 3, "rest_day": 4}
+    for day in result:
+        result[day].sort(key=lambda e: (priority.get(e.event_type, 9), e.title))
 
     return result
 
@@ -397,54 +412,15 @@ def get_active_period_today() -> Optional[CalendarEvent]:
 
 
 def get_period_info_today() -> dict:
-    """
-    获取今天的生理期信息，包括：是否在生理期、第几天、提示词。
-
-    通过查出本年度所有活跃生理期日期，找到包含今天的连续区间，
-    计算今天在区间中的位置（从 1 开始）。
-
-    Returns:
-        {"active": bool, "day_number": int|None, "is_first_two_days": bool, "note": str|None}
-    """
-    today = _today_iso()
-    today_dt = datetime.fromisoformat(today)
-
-    with _get_conn() as conn:
-        rows = conn.execute(
-            """SELECT date_string FROM calendar_events
-               WHERE event_type='period' AND is_active=1 AND date_string LIKE ?
-               ORDER BY date_string ASC""",
-            (f"{today_dt.year}-%",),
-        ).fetchall()
-
-    period_dates = sorted([r["date_string"] for r in rows])
-    if today not in period_dates:
+    """日历今天的标记与连续天数，供感知和现有日历接口读取。"""
+    from .period_records import get_period_summary
+    summary = get_period_summary()
+    current = next((p for p in summary["periods"] if p["ongoing"]), None)
+    if current is None:
         return {"active": False, "day_number": None, "is_first_two_days": False, "note": None}
-
-    # 找出包含 today 的连续日期区间
-    from datetime import timedelta
-    # 找到 today 所在连续段的起点
-    idx = period_dates.index(today)
-    start_idx = idx
-    while start_idx > 0:
-        prev_date = datetime.fromisoformat(period_dates[start_idx - 1])
-        curr_date = datetime.fromisoformat(period_dates[start_idx])
-        if (curr_date - prev_date).days == 1:
-            start_idx -= 1
-        else:
-            break
-
-    day_number = idx - start_idx + 1
-    is_first_two_days = day_number <= 2
-
-    if day_number == 1:
-        note = "人类伙伴今天生理期第1天，肚子疼得厉害，整个人不太舒服。你别撩她，多关心她的身体，少整那些暧昧的。"
-    elif day_number == 2:
-        note = "人类伙伴今天生理期第2天，肚子还是疼，还是不太舒服。你别撩她，多关心她的身体，少整那些暧昧的。"
-    else:
-        note = f"人类伙伴生理期第{day_number}天了，好一些了但还没完全恢复。稍微收着点，别太撩她，温和一点就好。"
-
-    return {"active": True, "day_number": day_number, "is_first_two_days": is_first_two_days, "note": note}
+    day = (datetime.fromisoformat(summary["today"]) - datetime.fromisoformat(current["start"])).days + 1
+    return {"active": True, "day_number": day, "is_first_two_days": day <= 2,
+            "note": f"日历中今天为连续标记的第 {day} 天。"}
 
 
 # ── 扫描相关 ─────────────────────────────────────────
@@ -476,6 +452,88 @@ def get_memorial_events_for_today() -> List[CalendarEvent]:
             continue
         events.append(ev)
     return events
+
+
+def get_special_events_for_today(
+    include_scanned: bool = False,
+    today: Optional[datetime] = None,
+) -> List[CalendarEvent]:
+    """获取今天需要提醒的特殊日期（纪念日 + 节日 + 重要节气），按优先级排序。"""
+    dt = today or datetime.now()
+    mm_dd = dt.strftime("%m-%d")
+    today_str = dt.strftime("%Y-%m-%d")
+
+    with _get_conn() as conn:
+        mem_rows = conn.execute(
+            """SELECT * FROM calendar_events
+               WHERE event_type='memorial' AND is_active=1 AND date_string=?""",
+            (f"0000-{mm_dd}",),
+        ).fetchall()
+        sys_rows = conn.execute(
+            """SELECT * FROM calendar_events
+               WHERE event_type IN ('festival', 'solar_term') AND is_active=1 AND date_string=?""",
+            (today_str,),
+        ).fetchall()
+
+    priority = {"memorial": 0, "festival": 1, "solar_term": 2}
+    events: List[CalendarEvent] = []
+    for row in [*mem_rows, *sys_rows]:
+        ev = _row_to_event(row)
+        if ev.event_type == "memorial" and ev.date_string == "0000-02-29" and not _is_leap_year(dt.year):
+            continue
+        if not include_scanned and ev.last_scanned_at and ev.last_scanned_at[:10] == today_str:
+            continue
+        events.append(ev)
+
+    events.sort(key=lambda e: (priority.get(e.event_type, 9), e.title))
+    return events
+
+
+def get_upcoming_special_events(
+    days_ahead: int = 3,
+    today: Optional[datetime] = None,
+) -> List[dict]:
+    """获取今日起未来 days_ahead 天内的纪念日、节日与重要节气，供时间上下文客观注入。"""
+    dt = today or datetime.now()
+    priority = {"memorial": 0, "festival": 1, "solar_term": 2}
+    upcoming: List[dict] = []
+
+    with _get_conn() as conn:
+        for offset in range(days_ahead + 1):
+            target = dt + timedelta(days=offset)
+            mm_dd = target.strftime("%m-%d")
+            iso_str = target.strftime("%Y-%m-%d")
+
+            mem_rows = conn.execute(
+                """SELECT * FROM calendar_events
+                   WHERE event_type='memorial' AND is_active=1 AND date_string=?""",
+                (f"0000-{mm_dd}",),
+            ).fetchall()
+            sys_rows = conn.execute(
+                """SELECT * FROM calendar_events
+                   WHERE event_type IN ('festival', 'solar_term') AND is_active=1 AND date_string=?""",
+                (iso_str,),
+            ).fetchall()
+
+            day_events: List[CalendarEvent] = []
+            for row in [*mem_rows, *sys_rows]:
+                ev = _row_to_event(row)
+                if ev.event_type == "memorial" and ev.date_string == "0000-02-29" and not _is_leap_year(target.year):
+                    continue
+                day_events.append(ev)
+
+            day_events.sort(key=lambda e: (priority.get(e.event_type, 9), e.title))
+            for ev in day_events:
+                upcoming.append({
+                    "days_away": offset,
+                    "date": iso_str,
+                    "title": ev.title,
+                    "event_type": ev.event_type,
+                    "creator": ev.creator,
+                    "description": ev.description,
+                })
+
+    return upcoming
 
 
 def get_missed_memorial_events(days_absent: int) -> List[dict]:
@@ -535,51 +593,24 @@ def batch_update_last_scanned(event_ids: List[str]) -> bool:
 
 def check_duplicate_memorial(mm_dd: str, title_prefix: str = "") -> bool:
     """
-    检查是否已存在同日期同类型的纪念日事件。
-    用于自动检测去重。
+    检查是否已存在同日期同类型的有效纪念日事件。
+    用于创建/检测去重（仅匹配 is_active=1，忽略已停用旧记录）。
     """
     date_string = f"0000-{mm_dd}"
     with _get_conn() as conn:
         if title_prefix:
             row = conn.execute(
                 """SELECT id FROM calendar_events
-                   WHERE event_type='memorial' AND date_string=? AND title LIKE ?""",
+                   WHERE event_type='memorial' AND is_active=1 AND date_string=? AND title LIKE ?""",
                 (date_string, f"{title_prefix}%"),
             ).fetchone()
         else:
             row = conn.execute(
                 """SELECT id FROM calendar_events
-                   WHERE event_type='memorial' AND date_string=?""",
+                   WHERE event_type='memorial' AND is_active=1 AND date_string=?""",
                 (date_string,),
             ).fetchone()
         return row is not None
-
-
-# ── 年度归档 ─────────────────────────────────────────
-
-def delete_period_events_by_year(year: int) -> int:
-    """删除指定年份的生理期事件，返回删除数量"""
-    year_prefix = f"{year:04d}-"
-    with _get_conn() as conn:
-        cursor = conn.execute(
-            """DELETE FROM calendar_events
-               WHERE event_type='period' AND date_string LIKE ?""",
-            (f"{year_prefix}%",),
-        )
-        return cursor.rowcount
-
-
-def archive_old_events() -> dict:
-    """
-    年度归档：删除上个年份及更早的生理期事件，纪念日保留。
-    在每年 1 月 1 日 00:01 调用。
-    Returns: {"deleted_period_count": int}
-    """
-    current_year = datetime.now().year
-    deleted = 0
-    for year in range(current_year - 5, current_year):  # 清理过去 5 年的
-        deleted += delete_period_events_by_year(year)
-    return {"deleted_period_count": deleted}
 
 
 # ── 系统状态 ─────────────────────────────────────────
@@ -607,44 +638,78 @@ def set_system_state(key: str, value: str):
 
 def sync_rest_days_for_year(year: int) -> int:
     """
-    根据中国法定节假日（双休版）生成全年休息日事件。
-    每年 1 月 1 日调用。返回创建的事件数量。
-
-    逻辑：
-    - 普通周六/周日 → 休息日
-    - 法定节假日当天 → 休息日
-    - 调休工作日（周末补班）→ 不标记为休息日
+    根据中国法定节假日（双休版）生成全年休息日事件（单事务写入）。
+    当 chinese-calendar 未收录该年份（如 2027+ 尚未发布官宣调休表）时，
+    优雅降级为标准周末双休，待库升级或再次同步时自动替换。
     """
+    import logging
     from datetime import date, timedelta
 
+    logger = logging.getLogger(__name__)
+    has_cn_cal = False
+    is_workday = None
+    is_holiday = None
     try:
-        from chinese_calendar import is_workday, is_holiday
+        from chinese_calendar import is_workday as _is_workday, is_holiday as _is_holiday
+
+        _is_workday(date(year, 1, 1))
+        has_cn_cal = True
+        is_workday = _is_workday
+        is_holiday = _is_holiday
     except ImportError:
-        import logging
-        logging.getLogger(__name__).warning("chinese-calendar 未安装，跳过休息日同步")
-        return 0
+        logger.warning("chinese-calendar 未安装，使用周末回退生成休息日")
+    except NotImplementedError:
+        logger.info(f"chinese-calendar 尚未收录 {year} 年调休数据，暂按周末双休同步休息日")
 
-    # 删除旧的本年度休息日事件
-    with _get_conn() as conn:
-        conn.execute(
-            "DELETE FROM calendar_events WHERE event_type='rest_day' AND date_string LIKE ?",
-            (f"{year:04d}-%",),
-        )
-
+    now_iso = datetime.now().isoformat()
     created = 0
-    today = date(year, 1, 1)
+    rows = []
+    cur = date(year, 1, 1)
     end = date(year, 12, 31)
-    while today <= end:
-        date_str = today.strftime("%Y-%m-%d")
-        if not is_workday(today):  # 周六日 + 法定节假日，排除调休
+    while cur <= end:
+        date_str = cur.strftime("%Y-%m-%d")
+        is_weekend = cur.weekday() >= 5
+        if has_cn_cal:
+            rest = not is_workday(cur)
+            holiday_name = " 法定节假日" if (rest and is_holiday(cur) and not is_weekend) else ""
+        else:
+            rest = is_weekend
             holiday_name = ""
-            if is_holiday(today):
-                holiday_name = " 法定节假日" if not (today.weekday() >= 5) else ""
-            title = "休息日" + holiday_name
-            desc = f"{date_str} 人类伙伴休息"
-            _create_rest_day_event(date_str, title, desc)
+
+        if rest:
+            rows.append((
+                str(uuid.uuid4()),
+                "休息日" + holiday_name,
+                f"{date_str} 人类伙伴休息",
+                "rest_day",
+                date_str,
+                "system",
+                None,
+                1,
+                now_iso,
+                now_iso,
+            ))
             created += 1
-        today += timedelta(days=1)
+        cur += timedelta(days=1)
+
+    with _get_conn() as conn:
+        conn.execute("BEGIN IMMEDIATE")
+        try:
+            conn.execute(
+                "DELETE FROM calendar_events WHERE event_type='rest_day' AND date_string LIKE ?",
+                (f"{year:04d}-%",),
+            )
+            conn.executemany(
+                """INSERT INTO calendar_events
+                   (id, title, description, event_type, date_string, creator,
+                    last_scanned_at, is_active, created_at, updated_at)
+                   VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)""",
+                rows,
+            )
+            conn.execute("COMMIT")
+        except Exception:
+            conn.execute("ROLLBACK")
+            raise
 
     return created
 

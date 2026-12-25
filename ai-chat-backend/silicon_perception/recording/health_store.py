@@ -380,20 +380,6 @@ class HealthStore:
             return {}
         return {k: row[k] for k in row.keys() if k != "id"}
 
-    def set_hr_device(self, mac=None, name=None):
-        """仅更新心率设备 MAC/名称（独立 surgical setter，绝不触碰 GPS/作息列）。
-        不能复用 upsert_user_schedule——它 ON CONFLICT 全列覆盖会把 GPS/作息清 NULL。"""
-        conn = self._get_conn()
-        conn.execute("""
-            INSERT INTO user_schedule (id, hr_device_mac, hr_device_name, updated_at)
-            VALUES (1, ?, ?, ?)
-            ON CONFLICT(id) DO UPDATE SET
-                hr_device_mac=excluded.hr_device_mac,
-                hr_device_name=excluded.hr_device_name,
-                updated_at=excluded.updated_at
-        """, (mac, name, _now_iso()))
-        conn.commit()
-
     # ── 每日健康汇总 ──────────────────────────────────
 
     def upsert_daily_summary(self, date: str, *, _field_evidence=None, **fields):

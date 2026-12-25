@@ -25,7 +25,9 @@ class WebSearchTool(Tool):
     """Tool for performing web searches via direct HTTP requests."""
     pro_guide = '搜索公开资料时写问题；细读指定网页时带完整网址。'
 
-    single_use = True  # 搜索结果注入上下文后，Pro 不应重复调用
+    single_use = False
+    single_use_success_only = True
+    max_calls_per_round = 4
 
     _REFERENCE_DOMAINS = {
         "baike.baidu.com", "baike.sogou.com", "baike.so.com",

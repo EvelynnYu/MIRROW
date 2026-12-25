@@ -25,6 +25,8 @@ from .window_math import (
     apply_external_alarms,
     classify_wake,
     format_hhmm,
+    has_imminent_alarm,
+    is_periodic_reboot_overdue,
     parse_dt,
     resolve_default_schedule_datetimes,
     resolve_plan_datetimes,
@@ -52,8 +54,10 @@ class PowerManagementService:
         backend: Optional[SystemPowerBackend] = None,
         external_alarms_provider: Optional[Callable[[], Any]] = None,
         busy_guard_provider: Optional[Callable[[PowerPolicy], Any]] = None,
+        idle_reboot_guard_provider: Optional[Callable[[PowerPolicy], Any]] = None,
         pre_sleep_hook: Optional[Callable[[], Any]] = None,
         on_wake_event: Optional[Callable[[WakeEvent], Any]] = None,
+        on_resume_detected_hook: Optional[Callable[[], Any]] = None,
         on_enter_window: Optional[Callable[[str, datetime, datetime], Any]] = None,
         wait_network_ready: Optional[Callable[[], Any]] = None,
         clock: Callable[[], datetime] = lambda: datetime.now().replace(microsecond=0),
@@ -64,8 +68,10 @@ class PowerManagementService:
         self.backend: SystemPowerBackend = backend or WindowsPowerBackend()
         self.external_alarms_provider = external_alarms_provider
         self.busy_guard_provider = busy_guard_provider
+        self.idle_reboot_guard_provider = idle_reboot_guard_provider
         self.pre_sleep_hook = pre_sleep_hook
         self.on_wake_event = on_wake_event
+        self.on_resume_detected_hook = on_resume_detected_hook
         self.on_enter_window = on_enter_window
         self.wait_network_ready = wait_network_ready
         self.clock = clock
@@ -74,16 +80,13 @@ class PowerManagementService:
 
         self._running = False
         self._entering_sleep = False
+        self._reboot_in_progress = False
         self._loop: Optional[asyncio.AbstractEventLoop] = None
         self._loop_task: Optional[asyncio.Task[Any]] = None
         self._startup_task: Optional[asyncio.Task[Any]] = None
         self._resume_lock = asyncio.Lock()
         self._tick_lock = asyncio.Lock()
         self._wake_monitor: Optional[WakeMonitor] = None
-
-    @property
-    def running(self) -> bool:
-        return self._running
 
     async def start(self) -> None:
         if self._running:
@@ -155,11 +158,13 @@ class PowerManagementService:
             logger.warning("Failed to load external alarms", exc_info=True)
             return []
 
-    async def _check_safety(self, policy: PowerPolicy) -> SafetyCheckResult:
-        if self.busy_guard_provider is None:
-            return SafetyCheckResult(allowed=True)
+    async def _run_guard_provider(
+        self,
+        provider: Callable[[PowerPolicy], Any],
+        policy: PowerPolicy,
+    ) -> SafetyCheckResult:
         try:
-            result = await _maybe_await(self.busy_guard_provider(policy))
+            result = await _maybe_await(provider(policy))
             if isinstance(result, SafetyCheckResult):
                 return result
             if isinstance(result, dict):
@@ -167,10 +172,21 @@ class PowerManagementService:
                     allowed=bool(result.get("allowed", True)),
                     reason=str(result.get("reason") or ""),
                     retry_after_seconds=int(result.get("retry_after_seconds") or 60),
+                    exempt_max_defer=bool(result.get("exempt_max_defer", False)),
                 )
         except Exception as exc:
             return SafetyCheckResult(allowed=False, reason=f"safety_check_error:{type(exc).__name__}", retry_after_seconds=60)
         return SafetyCheckResult(allowed=True)
+
+    async def _check_safety(self, policy: PowerPolicy) -> SafetyCheckResult:
+        if self.busy_guard_provider is None:
+            return SafetyCheckResult(allowed=True)
+        return await self._run_guard_provider(self.busy_guard_provider, policy)
+
+    async def _check_idle_reboot_safety(self, policy: PowerPolicy) -> SafetyCheckResult:
+        if self.idle_reboot_guard_provider is None:
+            return SafetyCheckResult(allowed=False, reason="no_idle_reboot_guard")
+        return await self._run_guard_provider(self.idle_reboot_guard_provider, policy)
 
     # ── Public API ──────────────────────────────────────
 
@@ -188,6 +204,7 @@ class PowerManagementService:
             "alarm_lead_minutes",
             "periodic_reboot_enabled",
             "periodic_reboot_days",
+            "overdue_reboot_idle_seconds",
             "safety_idle_seconds",
             "wake_grace_minutes",
             "wake_task_name",
@@ -446,6 +463,12 @@ class PowerManagementService:
                         )
                         return {"action": "window_activated", "window_key": window_key, "outcome": outcome}
 
+            # 2.5 Check conservative managed-window overdue idle auto-reboot fallback.
+            if in_window:
+                reboot_res = await self._maybe_trigger_overdue_idle_reboot(policy, now, window_key, active_plan)
+                if reboot_res is not None:
+                    return reboot_res
+
             # 3. Check due scheduled plan.
             if active_plan and active_plan.status == PlanStatus.SCHEDULED.value:
                 sleep_dt = parse_dt(active_plan.sleep_at)
@@ -459,8 +482,41 @@ class PowerManagementService:
                     except ValueError:
                         pass
 
-                if (now - sleep_dt) > timedelta(minutes=policy.max_defer_minutes):
-                    prev_reason = str(active_plan.defer_reason or "").strip()
+                if not in_window:
+                    active_plan.status = PlanStatus.CANCELLED.value
+                    active_plan.defer_reason = "outside_managed_window"
+                    active_plan.deferred_until = None
+                    active_plan.updated_at = now.isoformat(timespec="seconds")
+                    self.store.save_plan(active_plan)
+                    return {"action": "plan_cancelled_outside_window", "plan_id": active_plan.plan_id}
+
+                safety = await self._check_safety(policy)
+                expired_by_defer = (now - sleep_dt) > timedelta(minutes=policy.max_defer_minutes)
+                if not safety.allowed:
+                    if expired_by_defer and not getattr(safety, "exempt_max_defer", False):
+                        prev_reason = str(active_plan.defer_reason or "").strip()
+                        active_plan.status = PlanStatus.CANCELLED.value
+                        active_plan.defer_reason = (
+                            f"expired_max_defer:{prev_reason}"
+                            if prev_reason and not prev_reason.startswith("expired_max_defer")
+                            else (prev_reason or "expired_max_defer")
+                        )
+                        active_plan.updated_at = now.isoformat(timespec="seconds")
+                        self.store.save_plan(active_plan)
+                        return {"action": "plan_expired", "plan_id": active_plan.plan_id}
+                    defer_dt = now + timedelta(seconds=max(15, safety.retry_after_seconds))
+                    active_plan.defer_reason = safety.reason or "busy"
+                    active_plan.deferred_until = defer_dt.isoformat(timespec="seconds")
+                    active_plan.updated_at = now.isoformat(timespec="seconds")
+                    self.store.save_plan(active_plan)
+                    return {"action": "deferred", "reason": active_plan.defer_reason}
+
+                prev_reason = str(active_plan.defer_reason or "").strip()
+                exempt_prev_defer = (
+                    prev_reason in {"waiting_covenant_day_end", "waiting_auto_sleep_day_end"}
+                    or prev_reason.startswith("active_background_tasks:")
+                )
+                if expired_by_defer and not exempt_prev_defer:
                     active_plan.status = PlanStatus.CANCELLED.value
                     active_plan.defer_reason = (
                         f"expired_max_defer:{prev_reason}"
@@ -471,26 +527,71 @@ class PowerManagementService:
                     self.store.save_plan(active_plan)
                     return {"action": "plan_expired", "plan_id": active_plan.plan_id}
 
-                safety = await self._check_safety(policy)
-                if not safety.allowed:
-                    defer_dt = now + timedelta(seconds=max(15, safety.retry_after_seconds))
-                    active_plan.defer_reason = safety.reason or "busy"
-                    active_plan.deferred_until = defer_dt.isoformat(timespec="seconds")
-                    active_plan.updated_at = now.isoformat(timespec="seconds")
-                    self.store.save_plan(active_plan)
-                    return {"action": "deferred", "reason": active_plan.defer_reason}
-
-                if not in_window:
-                    active_plan.status = PlanStatus.CANCELLED.value
-                    active_plan.defer_reason = "outside_managed_window"
-                    active_plan.deferred_until = None
-                    active_plan.updated_at = now.isoformat(timespec="seconds")
-                    self.store.save_plan(active_plan)
-                    return {"action": "plan_cancelled_outside_window", "plan_id": active_plan.plan_id}
-
                 return await self._execute_sleep(policy, active_plan, now)
 
             return {"action": "idle"}
+
+    async def _maybe_trigger_overdue_idle_reboot(
+        self,
+        policy: PowerPolicy,
+        now: datetime,
+        window_key: str,
+        active_plan: Optional[PowerPlan],
+    ) -> Optional[dict[str, Any]]:
+        if self._entering_sleep or self._reboot_in_progress:
+            return None
+        boot_time = self.backend.get_system_uptime_boot_time()
+        if not is_periodic_reboot_overdue(policy, now, system_boot_time=boot_time):
+            return None
+        alarms = await self._load_alarms()
+        horizon = max(15, int(policy.alarm_lead_minutes) + 10)
+        if has_imminent_alarm(now, alarms, horizon_minutes=horizon) is not None:
+            return None
+        safety = await self._check_idle_reboot_safety(policy)
+        if not safety.allowed:
+            return None
+
+        if self.pre_sleep_hook is not None:
+            try:
+                await _maybe_await(self.pre_sleep_hook())
+            except Exception:
+                logger.warning("pre_sleep_hook failed before overdue idle reboot", exc_info=True)
+
+        now_str = now.isoformat(timespec="seconds")
+        prev_reboot_at = policy.last_real_reboot_at
+        policy.last_real_reboot_at = now_str
+        self.store.save_policy(policy, updated_at=now_str)
+
+        res = self.backend.trigger_restart(
+            delay_seconds=25,
+            reason="Overdue periodic clean restart during managed idle window",
+        )
+        if not res.get("ok"):
+            logger.warning("Overdue idle reboot trigger_restart failed: %s", res.get("error"))
+            policy.last_real_reboot_at = prev_reboot_at
+            self.store.save_policy(policy, updated_at=now_str)
+            return None
+
+        boot_str = boot_time.isoformat(timespec="seconds") if boot_time else "unknown"
+        session = SleepSessionRecord(
+            session_id=new_id("reboot"),
+            plan_id=active_plan.plan_id if active_plan else "",
+            window_key=window_key,
+            sleep_mode="reboot",
+            slept_at=now_str,
+            requested_wake_at=None,
+            effective_wake_at=None,
+            actual_woke_at=now_str,
+            wake_reason=WakeReason.OVERDUE_IDLE_REBOOT.value,
+            wake_detail=f"overdue_idle_reboot; boot_time={boot_str}; triggered_at={now_str}",
+            notified=True,
+            reboot_triggered=True,
+            in_managed_window_on_wake=True,
+            created_at=now_str,
+        )
+        self.store.save_session(session)
+        self._reboot_in_progress = True
+        return {"action": "overdue_idle_reboot_triggered", "session_id": session.session_id}
 
     async def _execute_sleep(self, policy: PowerPolicy, plan: PowerPlan, now: datetime) -> dict[str, Any]:
         # Recompute external alarms fresh right before suspending.
@@ -500,10 +601,11 @@ class PowerManagementService:
         effective_wake_dt: Optional[datetime] = override["effective_wake_at"]
         override_alarm: Optional[ExternalAlarm] = override["alarm"]
 
-        plan.wake_override_reason = override["override_reason"]
-        plan.wake_override_alarm_id = override_alarm.alarm_id if override_alarm else ""
-        plan.wake_override_alarm_title = override_alarm.title if override_alarm else ""
-        plan.wake_override_alarm_at = override_alarm.trigger_at if override_alarm else None
+        if override_alarm is not None:
+            plan.wake_override_reason = override["override_reason"]
+            plan.wake_override_alarm_id = override_alarm.alarm_id
+            plan.wake_override_alarm_title = override_alarm.title
+            plan.wake_override_alarm_at = override_alarm.trigger_at
         plan.effective_wake_at = effective_wake_dt.isoformat(timespec="seconds") if effective_wake_dt else None
 
         if effective_wake_dt is not None and effective_wake_dt <= now + timedelta(minutes=2):
@@ -587,6 +689,12 @@ class PowerManagementService:
                 except Exception:
                     logger.debug("keep_awake_after_resume failed", exc_info=True)
 
+            if self.on_resume_detected_hook is not None:
+                try:
+                    await _maybe_await(self.on_resume_detected_hook())
+                except Exception:
+                    logger.debug("on_resume_detected_hook failed", exc_info=True)
+
             now = woke_at or self.clock()
             now_str = now.isoformat(timespec="seconds")
             policy = self.store.get_policy()
@@ -600,9 +708,22 @@ class PowerManagementService:
                 grace_minutes=policy.wake_grace_minutes,
             )
 
+            extra_detail = ""
+            if wake_reason == WakeReason.MANUAL_EARLY_WAKE.value:
+                inspect_fn = getattr(self.backend, "inspect_recent_wake_source", None)
+                if callable(inspect_fn):
+                    try:
+                        wake_src = await asyncio.to_thread(inspect_fn, now)
+                        if isinstance(wake_src, dict) and wake_src.get("classification") == "spurious_unknown":
+                            wake_reason = WakeReason.SPURIOUS_HARDWARE_WAKE.value
+                            extra_detail = "os_wake_source=unknown_hardware_glitch"
+                    except Exception:
+                        logger.debug("inspect_recent_wake_source failed", exc_info=True)
+
             if open_session.effective_wake_at and wake_reason in (
                 WakeReason.MANUAL_EARLY_WAKE.value,
                 WakeReason.MANUAL_NO_WAKE_TIME.value,
+                WakeReason.SPURIOUS_HARDWARE_WAKE.value,
             ):
                 self.backend.cancel_wake_timer(policy.wake_task_name)
 
@@ -613,6 +734,8 @@ class PowerManagementService:
             detail_parts = [f"slept_at={open_session.slept_at}", f"woke_at={now_str}"]
             if open_session.alarm_title:
                 detail_parts.append(f"alarm={open_session.alarm_title}@{open_session.alarm_at}")
+            if extra_detail:
+                detail_parts.append(extra_detail)
             open_session.actual_woke_at = now_str
             open_session.wake_reason = wake_reason
             open_session.wake_detail = "; ".join(detail_parts)
@@ -624,20 +747,24 @@ class PowerManagementService:
             if plan is not None:
                 plan.status = (
                     PlanStatus.INTERRUPTED.value
-                    if wake_reason in (WakeReason.MANUAL_EARLY_WAKE.value, WakeReason.UNEXPECTED_RESUME.value)
+                    if wake_reason in (
+                        WakeReason.MANUAL_EARLY_WAKE.value,
+                        WakeReason.SPURIOUS_HARDWARE_WAKE.value,
+                        WakeReason.UNEXPECTED_RESUME.value,
+                    )
                     else PlanStatus.COMPLETED.value
                 )
                 plan.updated_at = now_str
                 self.store.save_plan(plan)
 
             if reboot_needed:
+                policy.last_real_reboot_at = now_str
+                self.store.save_policy(policy, updated_at=now_str)
                 res = self.backend.trigger_restart(
                     delay_seconds=25,
                     reason="Scheduled periodic clean restart after managed sleep wake",
                 )
                 if res.get("ok"):
-                    policy.last_real_reboot_at = now_str
-                    self.store.save_policy(policy, updated_at=now_str)
                     # Wake notification will be dispatched cleanly right after reboot startup.
                     return WakeEvent(
                         session=open_session,

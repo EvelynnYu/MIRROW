@@ -184,10 +184,12 @@ class CreateScheduledTaskTool(BaseTool):
     """创建定时任务工具"""
 
     name = "create_scheduled_task"
-    single_use = True  # 每轮对话只允许调用一次，防止 Flash 第二轮重复提取
+    single_use = False
+    single_use_success_only = True
+    max_calls_per_round = 5
     ui_only_result = True
     description = "【重要】当用户要求设置提醒、闹钟、定时任务、周期性通知、日程提醒时，你必须调用此工具来创建定时任务。创建后到达指定时间会自动弹窗通知或AI主动发消息。支持 cron（每天/每周固定时间）和单次日期时间。"
-    flash_description = "设提醒/闹钟/定时任务——到点弹窗或K主动发消息"
+    flash_description = "设提醒/闹钟/定时任务——到点弹窗或AI主动发消息"
     pro_guide = '你可以安排一次或重复的条件提醒，到点结合当时情境决定联系、安静结束本次或稍后复看；安静结束会留下可查阅的说明。需要真正叫醒或响铃时，明确选择开启手机原生闹钟（alarm_enabled=true），消息和弹窗本身不响原生闹钟。说明目标、创建缘由和时间；创建成功表示日程已保存，到点登记手机闹钟是否成功另有设备回执。按掉后留五分钟回复，未回复再由你决定后续。'
 
     def get_user_facing_description(self, **kwargs) -> str:
@@ -326,16 +328,18 @@ class ScheduleSelfTaskTool(BaseTool):
     """AI 给自己安排延时自动任务——定时唤醒、调工具、基于结果发消息"""
 
     name = "schedule_self_task"
-    single_use = True
+    single_use = False
+    single_use_success_only = True
+    max_calls_per_round = 3
     ui_only_result = True
     description = (
-        "【重要】当K需要在未来某个时间点自动执行操作时调用此工具。"
+        "【重要】当AI需要在未来某个时间点自动执行操作时调用此工具。"
         "与提醒(reminder)不同——AI会主动醒来、按届时状态选用工具，"
         "然后根据工具结果给人类伙伴发消息。"
         "查岗感官包括 eyes(摄像头)/check_phone(手机屏幕和状态)/take_screenshot(电脑屏幕)/band(健康)；"
         "其他任务可用 web_search(搜索)/cloud_music(音乐)等。"
         "例如：'过半小时看看我有没有继续玩手机'、'等会儿搜一下XX新闻'。"
-        "不需要等人类伙伴明确要求——K自己决定什么时候需要延时查看/搜索/检查。"
+        "不需要等人类伙伴明确要求——AI自己决定什么时候需要延时查看/搜索/检查。"
     )
     flash_description = "AI给自己设延时任务——到点自动用工具查人类伙伴并回话"
     pro_guide = '定时唤醒自己办事，也可周期查岗。写唤醒时间、是否重复、事项和原因。'
@@ -671,20 +675,22 @@ class ManageScheduledTaskTool(BaseTool):
 
 
 class ManageCalendarTool(BaseTool):
-    """日历工具（创建纪念日/列出事件）"""
+    """日历工具（创建/删除纪念日/列出事件）"""
 
     name = "manage_calendar"
-    ui_only_actions = frozenset({"add_memorial"})
-    description = "想创建纪念日或查看现有纪念日时使用。"
-    flash_description = "日历管理——创建纪念日/列出日历事件"
-    pro_guide = '查看纪念日；新增时写标题、日期、备注和你的感受。'
+    ui_only_actions = frozenset({"add_memorial", "delete_memorial"})
+    description = "想创建、删除纪念日或查看现有纪念日与节日时使用。删除需先通过 list 确认待删项，系统内置节日与节气不可删除。"
+    flash_description = "日历管理——创建/删除纪念日、列出日历事件与节日"
+    pro_guide = '查看纪念日和当年节日节气；新增时写标题、日期（0000-MM-DD，可附 origin_year）、备注和你的感受；需要删除错记或人类伙伴明确要求删掉的纪念日时用 delete_memorial（system 内置节日不可删）。'
 
     parameters_schema = {
         "type": "object",
         "properties": {
-            "action": {"type": "string", "enum": ["add_memorial", "list"], "description": "操作: add_memorial=创建纪念日, list=列出事件"},
-            "title": {"type": "string", "description": "纪念日标题(≤15字)"},
-            "date_string": {"type": "string", "description": "日期 0000-MM-DD"},
+            "action": {"type": "string", "enum": ["add_memorial", "delete_memorial", "list"], "description": "操作: add_memorial=创建纪念日, delete_memorial=删除纪念日(不可删system节日), list=列出纪念日与节日节气"},
+            "event_id": {"type": "string", "description": "delete_memorial 时优先传 list 返回的事件 ID"},
+            "title": {"type": "string", "description": "纪念日标题(≤15字)；delete_memorial 无 event_id 时用于精确匹配"},
+            "date_string": {"type": "string", "description": "日期 0000-MM-DD（或 YYYY-MM-DD，系统会自动归一化为每年重复）"},
+            "origin_year": {"type": "integer", "description": "事件首次发生的年份，如 2026（可选，未传时默认当年）"},
             "description": {"type": "string", "description": "备注描述"},
             "emotion": {"type": "string", "description": "情绪词: 开心/感动/怀念/珍惜等"},
         },
@@ -695,45 +701,106 @@ class ManageCalendarTool(BaseTool):
         action = kwargs.get("action", "")
         if action == "add_memorial":
             return "正在写入日历..."
+        if action == "delete_memorial":
+            return "正在更新日历..."
         return "正在翻日历..."
 
     @property
     def input_schema(self) -> Dict[str, Any]:
         return self.parameters_schema
 
+    @staticmethod
+    def _normalize_memorial_date(raw: str) -> str:
+        val = (raw or "").strip()
+        if len(val) == 5 and val[2] == "-":
+            val = f"0000-{val}"
+        elif len(val) == 10 and val[4] == "-" and val[7] == "-":
+            val = f"0000-{val[5:]}"
+        else:
+            raise ValueError(f"date_string 需为 0000-MM-DD 或 MM-DD，收到: {raw}")
+        mm_dd = val[5:]
+        datetime.strptime(f"2000-{mm_dd}", "%Y-%m-%d")
+        return val
+
     async def execute(self, **kwargs) -> ToolResult:
         try:
+            from calendar_manager import database as db
             from calendar_manager.manager import get_global_calendar_manager
             from calendar_manager.models import CalendarEventCreateRequest
+
             mgr = get_global_calendar_manager()
             action = kwargs.get("action", "list")
 
             if action == "add_memorial":
-                title = kwargs.get("title", "")
-                date_string = kwargs.get("date_string", "")
-                if not title or not date_string:
+                title = (kwargs.get("title") or "").strip()
+                raw_date = (kwargs.get("date_string") or "").strip()
+                if not title or not raw_date:
                     return ToolResult(status=ToolStatus.ERROR, content="", error="title 和 date_string 是必填项")
+                date_string = self._normalize_memorial_date(raw_date)
+                mm_dd = date_string[5:]
+                if db.check_duplicate_memorial(mm_dd, title_prefix=title[:4]):
+                    return ToolResult(
+                        status=ToolStatus.SUCCESS,
+                        content=f"日历已有相近纪念日「{title}」({mm_dd})，未重复创建",
+                    )
+                origin_year = kwargs.get("origin_year")
+                if origin_year is None and len(raw_date) == 10 and raw_date[:4].isdigit() and raw_date[:4] != "0000":
+                    origin_year = int(raw_date[:4])
                 req = CalendarEventCreateRequest(
                     title=title[:30],
-                    description=kwargs.get("description", "")[:100],
+                    description=(kwargs.get("description") or "")[:100],
                     event_type="memorial",
                     date_string=date_string,
-                    creator="K",
-                    emotion=kwargs.get("emotion", ""),
+                    creator="AI",
+                    emotion=(kwargs.get("emotion") or ""),
                     is_active=True,
+                    origin_year=origin_year,
                 )
-                event = mgr.create_event(req)
-                return ToolResult(status=ToolStatus.SUCCESS, content=f"已写入日历: 「{title}」每年{date_string[5:]}")
+                mgr.create_event(req)
+                await mgr.broadcast_update()
+                return ToolResult(status=ToolStatus.SUCCESS, content=f"已写入日历: 「{title}」每年{mm_dd}")
+
+            elif action == "delete_memorial":
+                event_id = (kwargs.get("event_id") or "").strip()
+                title = (kwargs.get("title") or "").strip()
+                target = mgr.get_event(event_id) if event_id else None
+                if target is None and title:
+                    for ev in mgr.list_events(year=datetime.now().year):
+                        if ev.event_type == "memorial" and ev.title == title:
+                            target = ev
+                            break
+                if target is None:
+                    return ToolResult(status=ToolStatus.ERROR, content="", error="未找到匹配的日历事件，请先用 list 确认")
+                if target.creator == "system" or target.event_type in ("festival", "solar_term", "rest_day"):
+                    return ToolResult(status=ToolStatus.ERROR, content="", error="系统内置节日、节气与休息日不可删除")
+                if target.event_type != "memorial":
+                    return ToolResult(status=ToolStatus.ERROR, content="", error="仅支持删除纪念日类型事件")
+                if not mgr.delete_event(target.id):
+                    return ToolResult(status=ToolStatus.ERROR, content="", error="删除纪念日失败")
+                await mgr.broadcast_update()
+                return ToolResult(status=ToolStatus.SUCCESS, content=f"已删除纪念日: 「{target.title}」({target.date_string[5:]})")
 
             elif action == "list":
                 events = mgr.list_events(year=datetime.now().year)
-                events = [ev for ev in events if ev.event_type == "memorial" and ev.is_active]
-                if not events:
-                    return ToolResult(status=ToolStatus.SUCCESS, content="日历上还没有纪念日")
-                lines = [f"共{len(events)}个纪念日:"]
-                for ev in events[:15]:
-                    em = f"（{ev.emotion}）" if ev.emotion else ""
-                    lines.append(f"  {ev.date_string[5:]} {ev.title}{em}")
+                memorials = [ev for ev in events if ev.event_type == "memorial" and ev.is_active]
+                specials = [ev for ev in events if ev.event_type in ("festival", "solar_term") and ev.is_active]
+                if not memorials and not specials:
+                    return ToolResult(status=ToolStatus.SUCCESS, content="日历上还没有纪念日或节日")
+                lines = []
+                if memorials:
+                    lines.append(f"纪念日（共{len(memorials)}个）:")
+                    for ev in memorials[:15]:
+                        em = f"（{ev.emotion}）" if ev.emotion else ""
+                        lines.append(f"  {ev.date_string[5:]} {ev.title}{em} [creator={ev.creator}, id={ev.id[:8]}]")
+                if specials:
+                    lines.append(f"当年节日与重要节气（共{len(specials)}个，节选）:")
+                    today_mmdd = datetime.now().strftime("%Y-%m-%d")
+                    upcoming = [ev for ev in specials if ev.date_string >= today_mmdd][:12]
+                    if not upcoming:
+                        upcoming = specials[:12]
+                    for ev in upcoming:
+                        tag = "节日" if ev.event_type == "festival" else "节气"
+                        lines.append(f"  {ev.date_string} [{tag}] {ev.title}")
                 return ToolResult(status=ToolStatus.SUCCESS, content="\n".join(lines))
 
             return ToolResult(status=ToolStatus.ERROR, content="", error=f"未知操作: {action}")
@@ -992,7 +1059,6 @@ def register_all_tools(
     glm_api_url: str = "",
     glm_model: str = "glm-4v-flash",
     chrome_user_data: str = None,
-    target_qq: str = None,
     camera_device_name: str = "TIGA Device",
     include_agent_tools: bool = True
 ) -> Dict[str, BaseTool]:
@@ -1004,7 +1070,6 @@ def register_all_tools(
         glm_api_url: GLM API地址
         glm_model: GLM模型名称
         chrome_user_data: Chrome用户数据目录
-        target_qq: 目标QQ号
         camera_device_name: 摄像头设备名称
         include_agent_tools: 是否包含 agent_tools_lib 的原生工具
 
@@ -1239,7 +1304,7 @@ def get_visible_tool_capabilities(
 MOBILE_REMOTE_TOOLS = {
     "mobile_camera", "mobile_screenshot",
     "mobile_active_duration", "mobile_notifications",
-    "mobile_heart_rate", "mobile_ble_scan", "mobile_steps_sensor", "mobile_location",
+    "mobile_steps_sensor", "mobile_location",
     "mobile_battery", "mobile_usage", "mobile_notify",
     "mobile_wifi_status",
     "mobile_sensor_context",  # 2026-08-24：手机姿态/运动/光线（AionsHome 移植）

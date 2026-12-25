@@ -285,11 +285,6 @@ class WanderManager:
         self._social_mention_task = asyncio.create_task(
             MentionWatcher(pending_mentions, attend_mentions).run()
         )
-        from .xhs_interaction_runtime import InteractionWatcher, available as interactions_available
-        if interactions_available():
-            self._xhs_interaction_task = asyncio.create_task(
-                InteractionWatcher(runner, idle=self._mode_switch.get_idle_seconds).run()
-            )
         from .game_invitation import resume_pending
         try:
             resume_pending(self._wander_creator)
@@ -298,7 +293,7 @@ class WanderManager:
 
     async def stop(self):
         self._running = False
-        for name in ("_xhs_interaction_task", "_social_mention_task", "_event_projection_task"):
+        for name in ("_social_mention_task", "_event_projection_task"):
             task = getattr(self, name, None)
             if task is not None:
                 task.cancel()

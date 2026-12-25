@@ -26,6 +26,8 @@ class WakeReason(str, Enum):
     ALARM_EARLY_WAKE = "alarm_early_wake"
     MANUAL_EARLY_WAKE = "manual_early_wake"
     MANUAL_NO_WAKE_TIME = "manual_no_wake_time"
+    SPURIOUS_HARDWARE_WAKE = "spurious_hardware_wake"
+    OVERDUE_IDLE_REBOOT = "overdue_idle_reboot"
     UNEXPECTED_RESUME = "unexpected_resume"
 
 
@@ -36,8 +38,9 @@ class PowerPolicy:
     window_end: str = "09:00"
     sleep_mode: str = SleepMode.SLEEP.value
     alarm_lead_minutes: int = 5
-    periodic_reboot_enabled: bool = False
+    periodic_reboot_enabled: bool = True
     periodic_reboot_days: int = 5
+    overdue_reboot_idle_seconds: int = 1200
     last_real_reboot_at: Optional[str] = None
     safety_idle_seconds: int = 180
     wake_grace_minutes: int = 2
@@ -70,6 +73,10 @@ class PowerPolicy:
             alarm_lead_minutes=max(0, min(60, int(data.get("alarm_lead_minutes", defaults.alarm_lead_minutes)))),
             periodic_reboot_enabled=bool(data.get("periodic_reboot_enabled", defaults.periodic_reboot_enabled)),
             periodic_reboot_days=max(1, min(90, int(data.get("periodic_reboot_days", defaults.periodic_reboot_days)))),
+            overdue_reboot_idle_seconds=max(
+                300,
+                min(7200, int(data.get("overdue_reboot_idle_seconds", defaults.overdue_reboot_idle_seconds))),
+            ),
             last_real_reboot_at=(str(data["last_real_reboot_at"]).strip() if data.get("last_real_reboot_at") else None),
             safety_idle_seconds=max(0, min(3600, int(data.get("safety_idle_seconds", defaults.safety_idle_seconds)))),
             wake_grace_minutes=max(0, min(30, int(data.get("wake_grace_minutes", defaults.wake_grace_minutes)))),
@@ -164,3 +171,4 @@ class SafetyCheckResult:
     allowed: bool
     reason: str = ""
     retry_after_seconds: int = 60
+    exempt_max_defer: bool = False

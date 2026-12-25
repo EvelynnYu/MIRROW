@@ -70,10 +70,10 @@ _defaults = {
     "scene_long_message_threshold": 50,
     "active_anchor_limit": 50,    # 日常语义检索参与的活跃锚点池容量
     # ── 场景上下文范围（前端「上下文边界」共用配置）──
-    # 对外社交（QQ 群聊 / 跨家群聊 / 会客室）共用：本家私聊衔接方式与条数
+    # 对外公开扩展场景共用：本家私聊衔接方式与条数
     "social_private_history_mode": "hybrid",   # "hybrid"(场景摘要+最近N条) | "recent"(仅最近N条) | "full"(当日完整) | "off"(不携带)
     "social_private_history_count": 12,        # 0–30，默认 12 条（hybrid/recent 模式生效）
-    # 对外社交（QQ / 跨家 / 会客）共用：Memory V2 长期记忆召回条数
+    # 对外公开扩展场景共用：Memory V2 长期记忆召回条数
     "social_memory_recall_limit": 5,           # 0–8，默认 5 条
     # 主聊天：事件卡去重合并与较早漫想卡归并
     "chat_merge_duplicate_events": True,       # bool，默认 True
@@ -90,6 +90,17 @@ _defaults = {
         "start_time": "00:00",
         "end_time": "23:59",
         "duration_minutes": 30,
+    },
+    # ── 夜间自动识别入睡开启日结（默认关闭） ──
+    "auto_sleep_day_end": {
+        "enabled": False,
+        "start_time": "22:30",
+        "end_time": "05:00",
+        "band_sleep_minutes": 15,
+        "band_quiet_minutes": 20,
+        "fallback_quiet_minutes": 60,
+        "buffer_minutes": 10,
+        "notify_mobile": True,
     },
 }
 

@@ -160,25 +160,25 @@ def compact_workshop_event_text(text: str) -> str:
     cleaned = raw
     cleaned = cleaned.replace("「AI 的保密工单」", "「你的保密工单」")
     cleaned = cleaned.replace("「AI 的工作坊来访」", "「你的工作坊来访」")
-    cleaned = re.sub(r"(?<![A-Za-z0-9_])K\s+(?=分享了|完成了|验收了|打开了)", "你", cleaned)
+    cleaned = re.sub(r"(?<![A-Za-z0-9_])AI\s+(?=分享了|完成了|验收了|打开了)", "你", cleaned)
     cleaned = _WORKSHOP_STATUS_RE.sub(
         lambda m: _WORKSHOP_STATUS_MAP.get(m.group(1), m.group(1)),
         cleaned,
     )
 
     # Remove repetitive static manual text, internal UI routes, and raw cabinet telemetry.
-    cleaned = re.sub(r"\s*K来访时收到的工单状态定义：[^。\n]+。?", "", cleaned)
-    cleaned = re.sub(r"\s*K本次计划选择的工作坊入口：[a-zA-Z0-9_]+；计划目的与实际动作另列。?", "", cleaned)
+    cleaned = re.sub(r"\s*AI来访时收到的工单状态定义：[^。\n]+。?", "", cleaned)
+    cleaned = re.sub(r"\s*AI本次计划选择的工作坊入口：[a-zA-Z0-9_]+；计划目的与实际动作另列。?", "", cleaned)
     cleaned = re.sub(r"\s*本次收到的当前未归档工单数量：\d+。?", "", cleaned)
-    cleaned = re.sub(r"\s*K来访时收到作品柜的参观记录：[^。\n]+。?", "", cleaned)
-    cleaned = re.sub(r"\s*K来访时收到作品柜历史工单数量：\d+[^。\n]*[。…]?", "", cleaned)
+    cleaned = re.sub(r"\s*AI来访时收到作品柜的参观记录：[^。\n]+。?", "", cleaned)
+    cleaned = re.sub(r"\s*AI来访时收到作品柜历史工单数量：\d+[^。\n]*[。…]?", "", cleaned)
     cleaned = re.sub(
-        r"\s*K来访时收到的已完成、尚未分享保密收藏数量：\d+；其中尚未选择分享或收藏：0。明确收藏的作品不属于待办。?",
+        r"\s*AI来访时收到的已完成、尚未分享保密收藏数量：\d+；其中尚未选择分享或收藏：0。明确收藏的作品不属于待办。?",
         "",
         cleaned,
     )
     cleaned = re.sub(
-        r"\s*K来访时收到的已完成、尚未分享保密收藏数量：(\d+)；(?:这是收藏统计，不是待办。?|其中尚未选择分享或收藏：(\d+)。明确收藏的作品不属于待办。?)",
+        r"\s*AI来访时收到的已完成、尚未分享保密收藏数量：(\d+)；(?:这是收藏统计，不是待办。?|其中尚未选择分享或收藏：(\d+)。明确收藏的作品不属于待办。?)",
         lambda m: (
             f" 尚有 {m.group(2)} 份已验收作品待决定分享或收藏。"
             if m.group(2) and int(m.group(2)) > 0
@@ -187,21 +187,46 @@ def compact_workshop_event_text(text: str) -> str:
         cleaned,
     )
     cleaned = re.sub(
-        r"\s*K来访时收到的当前工作坊概况：当前有(\d+)张未完成工单、0份已验收保密作品待选择分享或收藏，共0项待K决定。?",
-        lambda m: f"\n当时工作坊还有 {m.group(1)} 张未完成工单。" if int(m.group(1)) > 0 else "",
+        r"\s*AI来访时收到的当前工作坊概况：当前有(\d+)张未完成工单、(\d+)份已验收保密作品待选择分享或收藏，共\d+项待(?:AI|你)决定。?",
+        lambda m: (
+            "\n当时工作坊还有 "
+            + "、".join(
+                p for p in (
+                    f"{m.group(1)} 张未完成工单" if int(m.group(1)) > 0 else "",
+                    f"{m.group(2)} 份已验收作品待决定" if int(m.group(2)) > 0 else "",
+                ) if p
+            )
+            + "。"
+            if int(m.group(1)) > 0 or int(m.group(2)) > 0
+            else ""
+        ),
         cleaned,
     )
     cleaned = re.sub(
-        r"\s*K来访时收到的当前工作坊概况：工作坊空闲：没有未完成工单或待处理决定。?",
+        r"\s*AI来访时收到的当前工作坊概况：工作坊空闲：没有未完成工单或待处理决定。?",
         "",
         cleaned,
     )
     cleaned = re.sub(
-        r"\s*K本次收到的作品目录：《([^》]+)》[^。\n]*[。…]?",
+        r"\s*AI本次收到的作品目录：《([^》]+)》[^。\n]*[。…]?",
         r"\n看过作品目录：《\1》（未打开）。",
         cleaned,
     )
-    cleaned = cleaned.replace("K 来访结束", "来访结束").replace("待K决定", "待你决定")
+    cleaned = re.sub(r"\s*AI本次提交的工作坊动作：finish；需求版本\d+。?", "", cleaned)
+    cleaned = re.sub(r"；现在可查看讨论、作品并补充灵感。?", "。", cleaned)
+    cleaned = re.sub(r"；?实际动作按原记录保留。?", "", cleaned)
+    cleaned = re.sub(r"。?浏览记录不代表验收或喜欢。?", "", cleaned)
+    cleaned = re.sub(r"；?工单与现场保留。?", "", cleaned)
+    cleaned = re.sub(r"；原方案保留在历史，新一轮方案由\s*(?:AI|你)\s*确认。?", "。", cleaned)
+    cleaned = re.sub(r"，原验收作品保留，新方案仍由\s*(?:AI|你)\s*确认。?", "。", cleaned)
+    cleaned = re.sub(r"；(?:空闲后|条件恢复后)自动续跑(?:，不追加额度)?。?", "。", cleaned)
+    cleaned = cleaned.replace("「你的工作坊来访」· 来访结束：这次工作坊来访已结束", "工作坊来访结束")
+    cleaned = (
+        cleaned.replace("AI 来访结束", "来访结束")
+        .replace("待AI决定", "待你决定")
+    )
+    cleaned = re.sub(r"([：:])\s*。", "。", cleaned)
+    cleaned = re.sub(r"。{2,}", "。", cleaned)
     cleaned = replace_iso_clocks(cleaned)
     cleaned = re.sub(r"\n{2,}", "\n", cleaned).strip()
     return cleaned

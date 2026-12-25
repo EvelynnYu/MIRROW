@@ -112,6 +112,8 @@ async def prepare(attachment, prosody, profile_id, message_id=''):
         if not saved.get('text'):
             plan['note'] = PENDING_NOTE
     else:
+        if saved.get('input_reason') == 'trusted_audio_unavailable':
+            raise ValueError('当前信任原声渠道均不可用，已按隐私策略拦截原声发送；请检查配置或改为本地转写兜底')
         # A manual route change or unreadable audio needs real text first.
         record = await result(job_id)
         if not record['text']:

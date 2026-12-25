@@ -93,3 +93,23 @@
 - 后端单元测试（独立导出目录 `git -c core.autocrlf=false archive`）：`tests/test_public_*.py` 77 项通过（`pytest` 85 项/37 子测试全部通过）、`power_manager`（隔离根路径优先）11 项通过、`windows_power_mcp/tests` 22 项通过。
 - Web 前端：`tests/public-scope.test.mjs` 5 项通过；未修改前端文件。
 - 隐私与增量扫描：`privacy_scan.py` 全仓仅保留基线 `ai-chat-frontend/tests/public-scope.test.mjs`（第 29–30、34–35 行负向断言）4 处既有匹配；`origin/main..HEAD` 全部新增行敏感词与私用模块扫描零命中。
+
+## 2026-12-25 全面公开模块同步更新
+
+在独立公开暂存副本与干净导出目录内（基线 `5134b00a02378c0d8a37c2e2e15fcf82cf716c60`）执行以下静态、单元测试、构建与扫描验证（未连接私人数据库、真实模型供应商、真实设备、Android Gradle 或推送远端）：
+
+- 同步范围与边界：同步已公开后端模块与对应前端、Android 近期更新（涵盖 `memory_v2` 记忆库与压缩、`cognition` 三书单次消化契约 `three-book-digestion-v1` 与人物名称映射、`wander_manager`、`api_sources` 出站脱敏——已覆盖 `sk-`/`AIza`/`ya29.`/`1//`/`ghp_`/`github_pat_` 及扩展键值凭据与 `&` 边界——与可信媒体设置、`auto_sleep_day_end`、`power_manager`、`windows_power_mcp`、`cedartoy`、`calendar_manager`、`context_builder`、`workshop`、`behavior_scheduler`、Web 前端视图/组件与样式、`AndroidManifest.xml` / `MirrowRelayService.java` / `MobileToolPlugin.java` 及 `docs/ARCHITECTURE_BASELINE.md`）；持续排除 SCP、米拉宝典、深夜模式、私用外设工具、生图预设/锚点/画风实验台、跨家会客与群聊、小剧场、淘宝、千问、连环画/心理空间、本地开发站、私密中继标识以及华为 HMS 与旧直连 BLE 心率遥测，并移除 `windows_power_mcp/web_ui.py`、对应 `--ui` 入口与说明，以及 `TARGET_QQ`/`target_qq` 死代码与 `android/build.gradle` 未使用的华为依赖仓声明。
+- 后端单元测试（`python -B`，`pytest -p no:cacheprovider`）：
+  - `unittest discover -s tests -p "test_public_*.py" -v`：82 项全部通过（3.032s）。
+  - `pytest -p no:cacheprovider -v tests/`：90 项通过，37 个子测试全部通过（5.10s；含新增 `tests/test_public_202612_sync.py` 5 项测试）。
+  - `unittest discover -s windows_power_mcp/tests -v`（于仓库根目录执行）：20 项全部通过（1.192s）。
+- Web 前端（`ai-chat-frontend` 内 `npm ci --ignore-scripts` 安装 414 个依赖包）：
+  - `node --test tests/*.test.mjs`：4 份测试文件共 13 项全部通过（2331.66ms）。
+  - `npx tsc -b`：0 错误退出。
+  - `npx vite build`：0 错误完成生产构建（587 个模块，730ms；存在默认包体积提示）。
+- Android 端：完成 `AndroidManifest.xml`、`MirrowRelayService.java` 与 `MobileToolPlugin.java` 源码差异核对（收敛为小米手环与公开传感器/辅助工具，不包含 HMS 与直连 BLE 心率）；本轮未运行 Android Gradle 构建或真机验证。
+- 隐私与增量扫描：
+  - `privacy_scan.py` 全仓扫描仅保留既有 `ai-chat-frontend/tests/public-scope.test.mjs`（第 29–30、34–35 行负向断言）4 处既有匹配，其余文件零命中。
+  - `origin/main..HEAD` 增量扫描：排除模块标识符仅在 `test_public_202612_sync.py` / `test_public_scope.py` 的负向断言与 `docs/ARCHITECTURE_BASELINE.md` 对已移除旧心率链路的说明中出现；`ai-chat-frontend/src` 新增 `dvh` 无缺失前置 `vh` 回退（`CalendarPanel.css` 均附带前置 `vh`）。
+
+

@@ -2,11 +2,13 @@ import { useEffect, useState } from 'react';
 import { cognitionRequest } from './cognitionApi';
 import CognitionReviewIndex, { reviewStatus } from './CognitionReviewIndex';
 import { ReadingBody } from './CognitionReadingBody';
+import CognitionDiffView from './CognitionDiffView';
 import HabitReviewStatus, { type HabitRunStatus } from './HabitReviewStatus';
+import { formatUpdateMeta } from '../utils/cognitionDiff';
 
-type Plan = { id: string; domain: string; name: string; before: string; after: string; revision: string; related?: { name: string; reason: string }[]; [key: string]: unknown };
+type Plan = { id: string; domain: string; name: string; operation?: string; before: string; after: string; revision: string; related?: { name: string; reason: string }[]; [key: string]: unknown };
 type Source = { quote?: string; speaker?: string };
-type Item = { id: string; status: string; item_revision: string; source_date: string; manual_action?: string; restored_at?: string; evidence_warning?: string; source_bundle_id?: string; proposal: { name: string; target_entry: string; domain: string; body: string; evidence: Source[] }; plan: Plan; reason: string };
+type Item = { id: string; status: string; item_revision: string; source_date: string; source_kind?: string; manual_action?: string; restored_at?: string; evidence_warning?: string; source_bundle_id?: string; proposal: { name: string; target_entry: string; domain: string; body: string; evidence: Source[] }; plan: Plan; reason: string };
 type LegacyHint = { id: string; proposed_name: string; target_entry: string; proposed_body: string; reason: string; source: string };
 const labels: Record<string,string> = { completed:'已整理',cached:'已是最新',pending:'等待整理',completed_with_rejections:'部分候选已隔离',running:'整理中',error:'整理未完成',not_run:'尚未整理',interrupted:'上次整理中断',no_evidence:'暂无新材料' };
 const laneLabels: Record<string,string> = {world:'世界书',self:'自我书',interest:'兴趣爱好',other:'他者书',subjective:'自我／他者书',brief:'认知摘要',wander:'漫想自省'};
@@ -22,7 +24,7 @@ export default function CognitionMaintenance({ domainFilter, entryNameFilter, en
   const [preview,setPreview] = useState<{plan:Plan;token:string;itemId:string;requestedTarget:string}|null>(null);
   const [error,setError] = useState('');
   const [busy,setBusy] = useState(false);
-  const [view,setView] = useState('after');
+  const [view,setView] = useState('diff');
   const [target,setTarget] = useState('');
   const [newConfirmed,setNewConfirmed] = useState(false);
   const [editingTarget,setEditingTarget] = useState(false);
@@ -41,6 +43,9 @@ export default function CognitionMaintenance({ domainFilter, entryNameFilter, en
   const activePreview=preview?.itemId===item?.id&&preview?.requestedTarget===target?preview:null;
   const pending=!subjective && !!item && item.proposal.domain !== 'world' && ['pending','applying'].includes(item.status);
   const sourceRefs = sourceBundle && sourceBundle.itemId===item?.id ? sourceBundle.evidence : item?.proposal.evidence||[];
+  const meta = item ? formatUpdateMeta(item) : null;
+  const beforeText = activePreview?.plan.before ?? item?.plan.before ?? '';
+  const afterText = activePreview?.plan.after ?? item?.plan.after ?? '';
   useEffect(()=>{
     if(view!=='source'||!item?.source_bundle_id)return;
     let active=true;
@@ -48,7 +53,7 @@ export default function CognitionMaintenance({ domainFilter, entryNameFilter, en
       .catch(e=>{if(active)setError(e.message);});
     return()=>{active=false;};
   },[item?.id,item?.source_bundle_id,view]);
-  useEffect(()=>{setPreview(null);setView('after');setNewConfirmed(false);setEditingTarget(false);setTarget(item?.plan.name||'');},[item?.id]);
+  useEffect(()=>{setPreview(null);setView('diff');setNewConfirmed(false);setEditingTarget(false);setTarget(item?.plan.name||'');},[item?.id]);
   async function action(fn:()=>Promise<void>){setBusy(true);setError('');try{await fn();}catch(e){setError((e as Error).message);}finally{setBusy(false);}}
   useEffect(()=>{
     if(!pending||!item||!target.trim())return;
@@ -75,12 +80,18 @@ export default function CognitionMaintenance({ domainFilter, entryNameFilter, en
     {busy&&<p role="status">处理中…</p>}
     {!!shown.length&&<CognitionReviewIndex items={shown} index={index} disabled={busy} onSelect={setIndex} />}
     {item ? <article className="review-detail-card" aria-label={item.plan.name} aria-busy={busy}>
-      <header className="review-card-heading"><div><span className="review-status-pill">{item.proposal.domain==='world'&&item.status==='pending'?'继续观察':reviewStatus[item.status]||'更新记录'}</span><h3>{item.plan.name}</h3></div><span>{index+1} / {shown.length}</span></header>
-      {world&&unresolvedWorld(item)&&<p className="review-save-note">{item.status==='applying'?'保存状态待恢复确认，材料与写入记录均已保留。':'材料已保留，尚未写入正式事实。'}{item.reason}</p>}
+      <header className="review-card-heading"><div><div className="review-heading-tags"><span className="review-status-pill">{item.proposal.domain==='world'&&item.status==='pending'?'继续观察':reviewStatus[item.status]||'更新记录'}</span>{meta && <span className={`review-source-micro${meta.isSelfReflection ? ' is-self-reflection' : ''}`}>{meta.sourceTag}</span>}</div><h3>{item.plan.name}</h3></div><span>{index+1} / {shown.length}</span></header>
+      {meta?.reasonText && (
+        <div className={`review-reason-bubble${meta.isSelfReflection ? ' is-self-reflection' : ''}`} role="note" aria-label="更新理由">
+          <span className="review-reason-label">{meta.isSelfReflection ? 'AI 的整理说明' : '更新理由'}</span>
+          <p>{meta.reasonText}</p>
+        </div>
+      )}
+      {world&&unresolvedWorld(item)&&<p className="review-save-note">{item.status==='applying'?'保存状态待恢复确认，材料与写入记录均已保留。':'材料已保留，尚未写入正式事实。'}{!meta?.reasonText ? item.reason : ''}</p>}
       {item.manual_action==='delete'&&<p>{item.restored_at?'已恢复':'已删除，原文保留在备份中'}</p>}
       {item.evidence_warning&&<p className="review-save-note" role="status">{item.evidence_warning}</p>}
-      <div className="review-tabs">{[['after',pending?'更新后':'内容'],['before','原来'],...(!subjective?[['source','原话']]:[])].map(([key,label])=><button key={key} aria-pressed={view===key} onClick={()=>setView(key)}>{label}</button>)}</div>
-      <div className="review-body">{view==='source'?(sourceRefs.length?sourceRefs.map((e,i)=><blockquote key={i}>{e.quote}</blockquote>):<p>{item.source_bundle_id?'正在读取保留的原始材料…':'这条记录没有附带原话。'}</p>):<ReadingBody body={view==='before'?(activePreview?.plan.before??item.plan.before)||'新条目':activePreview?.plan.after??item.plan.after} />}</div>
+      <div className="review-tabs">{[['diff','对比'],['after',pending?'更新后':'内容'],['before','原来'],...(!subjective?[['source','原话']]:[])].map(([key,label])=><button key={key} aria-pressed={view===key} onClick={()=>setView(key)}>{label}</button>)}</div>
+      <div className="review-body">{view==='diff'?<CognitionDiffView before={beforeText} after={afterText} />:view==='source'?(sourceRefs.length?sourceRefs.map((e,i)=><blockquote key={i}>{e.quote}</blockquote>):<p>{item.source_bundle_id?'正在读取保留的原始材料…':'这条记录没有附带原话。'}</p>):<ReadingBody body={view==='before'?beforeText||'新条目':afterText} />}</div>
       {pending&&<div className="review-target"><div className="review-destination"><span>存到 · {activePreview?.plan.name||target}</span><button aria-label="修改保存位置" aria-expanded={editingTarget} disabled={busy||item.status==='applying'} onClick={()=>setEditingTarget(v=>!v)}>{editingTarget?'收起':'修改'}</button></div>{editingTarget&&<label>词条名称<input value={target} disabled={busy||item.status==='applying'} onChange={e=>{setTarget(e.target.value);setPreview(null);}} /></label>}{activePreview?.plan.related?.filter(r=>r.name!==activePreview.plan.name).map(r=><button key={r.name} disabled={busy} onClick={()=>{setTarget(r.name);setPreview(null);setView('before');}}>查看「{r.name}」作为目标</button>)}</div>}
       {activePreview?.plan.revision==='new'&&!!activePreview.plan.related?.length&&<label className="review-new-confirm"><input type="checkbox" checked={newConfirmed} onChange={e=>setNewConfirmed(e.target.checked)} />不是同一对象，保留为新条目</label>}
       {pending&&!!activePreview?.plan.before&&<p className="review-save-note">采用后替换目标正文，不会自动删除其他词条。</p>}

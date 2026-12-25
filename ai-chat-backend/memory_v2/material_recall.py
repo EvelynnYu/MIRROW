@@ -14,7 +14,7 @@ from .recall import RecallResult
 from .process_reading import search_reading
 from .recall_context import RecallContextPolicy, build_recall_context
 from .recall_evidence import RecallEvidenceBundle, RecallEvidencePolicy
-from .recall_routing import route_recall_query
+from .recall_routing import is_strict_time_query, route_recall_query
 from .recall_service import ShadowRecallExecution, run_shadow_recall
 from .source_time import instant
 
@@ -329,8 +329,9 @@ def automatic_projection(service, query, envelope, reference_date, anchor, limit
             and query.date_from
             and lanes in (("event",), ("dated_event",), ("detail",))
             and not last_day
-            and not query.located_box_id
+            and (not query.located_box_id or query.located_box_reason == "dated_box_focus")
             and not (focus and focus.literal)
+            and not is_strict_time_query(query.text, plan.routing)
         ):
             comparison_clause = query.comparison_text or dated_comparison(
                 query.text,
@@ -344,7 +345,7 @@ def automatic_projection(service, query, envelope, reference_date, anchor, limit
                     variants=(),
                     date_from="",
                     date_to="",
-                    proximity_date=plan.date_from or "",
+                    proximity_date="",
                     requested_hours=(),
                     required_report_hours=(),
                     use_event_dates=False,
@@ -357,7 +358,7 @@ def automatic_projection(service, query, envelope, reference_date, anchor, limit
                     relaxed_result = search_reading(
                         service.index,
                         relaxed_query,
-                        limit=min(limit, 6),
+                        limit=min(limit, 8),
                         source=service.source,
                     )
                 except (OSError, sqlite3.Error, ValueError, RuntimeError) as exc:
@@ -380,6 +381,7 @@ def automatic_projection(service, query, envelope, reference_date, anchor, limit
                         strong_match = (
                             hit.direct_match
                             or (hit.semantic_score is not None and hit.semantic_score >= 0.58)
+                            or (hit.semantic_score is not None and hit.semantic_score >= 0.55 and hit.lexical_score >= 0.08)
                             or (getattr(hit, "keyword_score", 0.0) >= 1.0 and hit.lexical_score >= 0.25)
                         )
                         if not strong_match:
@@ -392,7 +394,7 @@ def automatic_projection(service, query, envelope, reference_date, anchor, limit
                                 contextual_reason=hit.contextual_reason or "date_mismatch_candidate",
                             )
                         )
-                        if len(track_b_hits) >= 2:
+                        if len(track_b_hits) >= 3:
                             break
                     if track_b_hits:
                         result = replace(result, hits=(*result.hits, *track_b_hits))

@@ -36,6 +36,7 @@ export default function UserStatusPanel({ currentStatus, onStatusChange, savedCu
   const [statusLog, setStatusLog] = useState<any[]>([]);
   const [showStatusLog, setShowStatusLog] = useState(false);
   const inputRef = useRef<HTMLInputElement>(null);
+  const dirtyCustomTextRef = useRef(false);
 
   const fetchStatusLog = async () => {
     try {
@@ -47,6 +48,7 @@ export default function UserStatusPanel({ currentStatus, onStatusChange, savedCu
   };
 
   useEffect(() => {
+    dirtyCustomTextRef.current = false;
     setCustomText(savedCustomText || '');
   }, [savedCustomText]);
 
@@ -57,9 +59,12 @@ export default function UserStatusPanel({ currentStatus, onStatusChange, savedCu
 
   // Debounced sync of custom text changes
   useEffect(() => {
+    if (!dirtyCustomTextRef.current) return;
     const status = currentStatusRef.current;
     if (status === 'idle' || !status) return;
     const timer = setTimeout(() => {
+      if (!dirtyCustomTextRef.current) return;
+      dirtyCustomTextRef.current = false;
       fetch(`${getApiBase()}/api/wander/user-status`, {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
@@ -72,8 +77,10 @@ export default function UserStatusPanel({ currentStatus, onStatusChange, savedCu
   // beforeunload: flush pending data
   useEffect(() => {
     const onUnload = () => {
+      if (!dirtyCustomTextRef.current) return;
       const status = currentStatusRef.current;
       if (status === 'idle' || !status) return;
+      dirtyCustomTextRef.current = false;
       const blob = new Blob([JSON.stringify({ status, custom_text: customTextRef.current })],
         { type: 'application/json' });
       navigator.sendBeacon(`${getApiBase()}/api/wander/user-status`, blob);
@@ -105,6 +112,7 @@ export default function UserStatusPanel({ currentStatus, onStatusChange, savedCu
     : ` · ${customText}`;
 
   const handleStatusClick = (status: string) => {
+    dirtyCustomTextRef.current = false;
     const isStale = (customText === savedCustomText && customText !== '');
     const textToSend = isStale ? '' : customText;
     if (isStale) setCustomText('');
@@ -113,6 +121,7 @@ export default function UserStatusPanel({ currentStatus, onStatusChange, savedCu
   };
 
   const handlePresetPick = (preset: string) => {
+    dirtyCustomTextRef.current = false;
     setCustomText(preset);
     onStatusChange(currentStatus, preset);
     setShowPresets(false);
@@ -223,7 +232,11 @@ export default function UserStatusPanel({ currentStatus, onStatusChange, savedCu
                 placeholder="输入描述（最多20字）"
                 maxLength={20}
                 value={customText}
-                onChange={(e) => setCustomText(e.target.value.slice(0, 20))}
+                onChange={(e) => {
+                  const next = e.target.value.slice(0, 20);
+                  dirtyCustomTextRef.current = next !== (savedCustomText || '');
+                  setCustomText(next);
+                }}
                 onFocus={() => { if (currentPresets.length > 0) setShowPresets(true); }}
                 onBlur={() => setTimeout(() => setShowPresets(false), 200)}
               />

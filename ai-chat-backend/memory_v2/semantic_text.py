@@ -2,10 +2,52 @@
 from __future__ import annotations
 
 import re
+from typing import Sequence
 
 
 _FINE_PASSAGE_MIN_CHARS = 180
 _FINE_PASSAGE_SALT = 'fine-v1\0'
+_FULL_COVERAGE_PASSAGE_SALT = 'fine-v2-fullcov\0'
+PASSAGE_WINDOW_VERSION = 'full-text-v2'
+
+
+def _raw_sentence_units(stripped: str) -> list[str]:
+    raw = [part.strip() for part in re.split(r'(?<=[。！？；;\n])', stripped) if part.strip()]
+    if len(raw) <= 1:
+        raw = [part.strip() for part in re.split(r'(?<=[，,])', stripped) if part.strip()]
+    return raw
+
+
+def _merge_raw_sentences_balanced(raw: Sequence[str], target_groups: int) -> list[str]:
+    """Partition raw sentences contiguously into at most target_groups balanced non-empty strings."""
+    n = len(raw)
+    if n == 0:
+        return []
+    k = max(1, min(int(target_groups), n))
+    if k == n:
+        return list(raw)
+    groups: list[str] = []
+    pos = 0
+    remaining_chars = sum(len(s) for s in raw)
+    for g in range(k):
+        groups_left = k - g
+        if groups_left == 1:
+            groups.append(''.join(raw[pos:]))
+            break
+        target = remaining_chars / groups_left
+        cur = raw[pos]
+        pos += 1
+        while (n - pos) > (groups_left - 1):
+            nxt = raw[pos]
+            if len(cur) >= target:
+                break
+            if abs((len(cur) + len(nxt)) - target) > abs(len(cur) - target):
+                break
+            cur += nxt
+            pos += 1
+        remaining_chars -= len(cur)
+        groups.append(cur)
+    return groups
 
 
 def sentence_passage_windows(
@@ -16,13 +58,11 @@ def sentence_passage_windows(
     overlap_sentences: int = 1,
     max_passages: int = 24,
 ) -> tuple[str, ...]:
-    """Split long summaries into sentence-aligned overlapping passages for focused semantic matching."""
+    """Split long summaries into sentence-aligned overlapping passages without losing tail sentences."""
     stripped = str(text or '').strip()
     if len(stripped) <= min_split_chars:
         return (text,)
-    raw = [part.strip() for part in re.split(r'(?<=[。！？；;\n])', stripped) if part.strip()]
-    if len(raw) <= 1:
-        raw = [part.strip() for part in re.split(r'(?<=[，,])', stripped) if part.strip()]
+    raw = _raw_sentence_units(stripped)
     if len(raw) <= 1:
         return (text,)
     chunks: list[str] = []
@@ -41,20 +81,78 @@ def sentence_passage_windows(
             break
         i = max(i + 1, j - overlap_sentences) if (j - i) >= 2 else j
     if max_passages > 0 and len(chunks) > max_passages:
-        chunks = chunks[:max_passages]
+        if len(stripped) <= 450 and chunks and chunks[0] == stripped and max_passages >= 2:
+            merged = [stripped, *_merge_raw_sentences_balanced(raw, max_passages - 1)]
+        else:
+            merged = _merge_raw_sentences_balanced(raw, max_passages)
+        deduped: list[str] = []
+        seen: set[str] = set()
+        for piece in merged:
+            if piece and piece not in seen:
+                seen.add(piece)
+                deduped.append(piece)
+        chunks = deduped
     return tuple(chunks) if chunks else (text,)
+
+
+def passage_coverage_stats(
+    text: str,
+    *,
+    target_chars: int = 140,
+    min_split_chars: int = _FINE_PASSAGE_MIN_CHARS,
+    overlap_sentences: int = 1,
+    max_passages: int = 24,
+) -> dict[str, object]:
+    """Report sentence coverage ratio of emitted windows for diagnostics and benchmarks."""
+    stripped = str(text or '').strip()
+    raw = _raw_sentence_units(stripped) if len(stripped) > min_split_chars else ([stripped] if stripped else [])
+    if len(raw) <= 1:
+        passages = sentence_passage_windows(
+            text, target_chars=target_chars, min_split_chars=min_split_chars,
+            overlap_sentences=overlap_sentences, max_passages=max_passages,
+        )
+        return {
+            'raw_sentence_count': len(raw),
+            'emitted_passages': len(passages),
+            'covered_sentences': len(raw),
+            'coverage_ratio': 1.0,
+            'used_balanced_merge': False,
+        }
+    unbounded = sentence_passage_windows(
+        text, target_chars=target_chars, min_split_chars=min_split_chars,
+        overlap_sentences=overlap_sentences, max_passages=0,
+    )
+    passages = sentence_passage_windows(
+        text, target_chars=target_chars, min_split_chars=min_split_chars,
+        overlap_sentences=overlap_sentences, max_passages=max_passages,
+    )
+    covered = sum(1 for unit in raw if any(unit in passage for passage in passages))
+    return {
+        'raw_sentence_count': len(raw),
+        'emitted_passages': len(passages),
+        'covered_sentences': covered,
+        'coverage_ratio': covered / len(raw),
+        'used_balanced_merge': bool(max_passages > 0 and len(unbounded) > max_passages),
+    }
 
 
 class FullTextEmbedder:
     FINE_PASSAGE_MIN_CHARS = _FINE_PASSAGE_MIN_CHARS
     FINE_PASSAGE_SALT = _FINE_PASSAGE_SALT
+    FULL_COVERAGE_PASSAGE_SALT = _FULL_COVERAGE_PASSAGE_SALT
+    PASSAGE_WINDOW_VERSION = PASSAGE_WINDOW_VERSION
 
     def __init__(self, embedder, query_instruction):
         self.embedder = embedder
         self.query_instruction = query_instruction
 
     def passage_digest_salt(self, text: str) -> str:
-        return self.FINE_PASSAGE_SALT if len(str(text or '').strip()) > self.FINE_PASSAGE_MIN_CHARS else ''
+        stripped = str(text or '').strip()
+        if len(stripped) <= self.FINE_PASSAGE_MIN_CHARS:
+            return ''
+        if len(sentence_passage_windows(stripped, min_split_chars=self.FINE_PASSAGE_MIN_CHARS, max_passages=0)) > 24:
+            return self.FULL_COVERAGE_PASSAGE_SALT
+        return self.FINE_PASSAGE_SALT
 
     def passage_windows(self, text: str, *, prefix: str = '', query: bool = False) -> tuple[str, ...]:
         if query:

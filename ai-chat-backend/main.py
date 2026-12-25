@@ -892,7 +892,6 @@ _pushed_event_ids_lock = asyncio.Lock()
 _phone_browser = None
 _cochlea = None
 CHROME_USER_DATA = os.getenv('CHROME_USER_DATA', '')
-TARGET_QQ = os.getenv('TARGET_QQ', '')
 CAMERA_DEVICE_NAME = os.getenv('CAMERA_DEVICE_NAME', '')
 
 @app.on_event('startup')
@@ -988,7 +987,7 @@ async def startup_event():
             _main_profile = resolve_startup_profile()
             if not _main_profile.available and _main_profile.id == DEFAULT_PROFILE_ID:
                 raise RuntimeError('没有可用的主聊天模型配置，请先检查 .env 中的 provider key')
-            behavior_scheduler = init_global_scheduler(call_llm_func=call_llm_for_behavior, glm_api_key=GLM_API_KEY, glm_api_url=GLM_API_URL, glm_model=GLM_MODEL, chrome_user_data=CHROME_USER_DATA, target_qq=TARGET_QQ, camera_device_name=CAMERA_DEVICE_NAME, use_agent_tools=True, llm_provider='deepseek', llm_api_key=DEEPSEEK_FLASH_API_KEY or DEEPSEEK_API_KEY, llm_base_url=(DEEPSEEK_FLASH_API_URL or DEEPSEEK_API_URL).rsplit('/v1', 1)[0] if '/v1' in (DEEPSEEK_FLASH_API_URL or DEEPSEEK_API_URL) else 'https://api.deepseek.com', llm_model=DEEPSEEK_FLASH_MODEL, pro_api_key=_main_profile.api_key, pro_model=_main_profile.model, pro_base_url=_main_profile.base_url, pro_provider=_main_profile.provider, pro_profile_id=_main_profile.id, pro_profile_label=_main_profile.label, pro_supports_vision=_main_profile.supports_vision)
+            behavior_scheduler = init_global_scheduler(call_llm_func=call_llm_for_behavior, glm_api_key=GLM_API_KEY, glm_api_url=GLM_API_URL, glm_model=GLM_MODEL, chrome_user_data=CHROME_USER_DATA, camera_device_name=CAMERA_DEVICE_NAME, use_agent_tools=True, llm_provider='deepseek', llm_api_key=DEEPSEEK_FLASH_API_KEY or DEEPSEEK_API_KEY, llm_base_url=(DEEPSEEK_FLASH_API_URL or DEEPSEEK_API_URL).rsplit('/v1', 1)[0] if '/v1' in (DEEPSEEK_FLASH_API_URL or DEEPSEEK_API_URL) else 'https://api.deepseek.com', llm_model=DEEPSEEK_FLASH_MODEL, pro_api_key=_main_profile.api_key, pro_model=_main_profile.model, pro_base_url=_main_profile.base_url, pro_provider=_main_profile.provider, pro_profile_id=_main_profile.id, pro_profile_label=_main_profile.label, pro_supports_vision=_main_profile.supports_vision)
             print(f'行为调度器初始化成功 (主聊天: {_main_profile.label}; 内部 Flash 独立)')
             from shared_state import set_behavior_scheduler_available
             set_behavior_scheduler_available(True)
@@ -1376,17 +1375,6 @@ async def startup_event():
                 ht.set_step_callback(_step_sensor_callback)
                 logger.info('[HealthTracker] step_callback 已注入（外出步数差值可用）')
 
-                async def _sleep_prompt_callback(sleep_type: str):
-                    if wander_connections:
-                        _msg = json.dumps({'type': 'sleep_prompt', 'sleep_type': sleep_type})
-                        for _ws in list(wander_connections):
-                            try:
-                                await _ws.send_text(_msg)
-                            except Exception:
-                                logger.exception('unexpected error in _sleep_prompt_callback')
-                                pass
-                ht.set_sleep_prompt_callback(_sleep_prompt_callback)
-                logger.info('[HealthTracker] sleep_prompt_callback 已注入')
             except Exception as e:
                 logger.warning(f'[HealthTracker] 回调注入失败: {e}')
 
@@ -1430,7 +1418,7 @@ async def startup_event():
         except Exception as e:
             print(f'定时任务管理器初始化失败: {e}')
     try:
-        from calendar_manager import init_global_calendar_manager, get_global_calendar_manager
+        from calendar_manager import init_global_calendar_manager, reminder_scheduler as cal_reminder_scheduler
         cal_mgr = init_global_calendar_manager()
 
         async def _calendar_llm_generator(prompt: str) -> str:
@@ -1441,7 +1429,47 @@ async def startup_event():
                 ai_message = await call_llm_flash_for_text(prompt, temperature=0.7)
                 trace.set_output(ai_message[:300] if ai_message else '')
             return ai_message.strip() if ai_message else ''
+
+        async def _deliver_calendar_scan_result(scan_result):
+            if not scan_result or not scan_result.messages:
+                return
+            await cal_mgr.broadcast_scan_result(scan_result)
+            sid = _latest_session_id
+            if not sid:
+                return
+            import uuid
+            for msg in scan_result.messages:
+                gen_text = msg.get('generated_message', '')
+                if not gen_text:
+                    continue
+                msg_id = f'cal_daily_{uuid.uuid4().hex[:8]}'
+                try:
+                    await conversation_manager.add_message(
+                        sid, 'assistant', gen_text, message_id=msg_id,
+                        is_wander=False, is_sentinel=False, is_reminder=False,
+                    )
+                except Exception as e:
+                    logger.warning(f'日历扫描 conv_mgr写入失败: {e}')
+                try:
+                    await _persist_special_msg(
+                        sid, msg_id, gen_text, is_wander=False, is_sentinel=False, is_reminder=False,
+                    )
+                except Exception as e:
+                    logger.warning(f'日历扫描 session写入失败: {e}')
+            try:
+                for ws in list(wander_connections):
+                    try:
+                        await ws.send_json({'type': 'chat_reload', 'session_id': sid})
+                    except Exception:
+                        logger.exception('unexpected error in _deliver_calendar_scan_result')
+            except Exception:
+                logger.exception('unexpected error in _deliver_calendar_scan_result')
+
         cal_mgr.set_llm_generator(_calendar_llm_generator)
+        cal_reminder_scheduler.configure(
+            deliver_callback=_deliver_calendar_scan_result,
+            get_online_count=lambda: len(wander_connections),
+        )
         print('日历管理器初始化成功（LLM扫描消息已启用）')
     except Exception as e:
         print(f'日历管理器初始化失败: {e}')
@@ -1503,8 +1531,27 @@ async def startup_event():
         from calendar_manager.manager import get_global_calendar_manager
         cal_mgr = get_global_calendar_manager()
         result = cal_mgr.archive_old_events()
-        print(f"[CALENDAR] 年度归档完成: 删除 {result['deleted_period_count']} 个旧生理期事件")
+        print(f"[CALENDAR] 年度归档完成: 同步 {result['rest_days_synced']} 天休息日")
     get_scheduler().add_job(run_annual_archive, CronTrigger(month=1, day=1, hour=0, minute=1, timezone=pytz.timezone(TIMEZONE)))
+
+    def cron_0000():
+        try:
+            from calendar_manager import reminder_scheduler as cal_reminder_scheduler
+            main_event_loop.call_soon_threadsafe(
+                lambda: asyncio.create_task(cal_reminder_scheduler.maybe_deliver_today_reminders("cron_0000"))
+            )
+        except Exception as exc:
+            logger.warning(f'午夜日历提醒调度失败: {exc}')
+
+    def cron_0001():
+        try:
+            from calendar_manager import festivals as cal_festivals
+            cal_festivals.ensure_synced()
+        except Exception as exc:
+            logger.warning(f'每日节日节气同步失败: {exc}')
+
+    get_scheduler().add_job(cron_0000, CronTrigger(hour=0, minute=0, timezone=pytz.timezone(TIMEZONE)))
+    get_scheduler().add_job(cron_0001, CronTrigger(hour=0, minute=1, timezone=pytz.timezone(TIMEZONE)))
     from apscheduler.triggers.interval import IntervalTrigger
     try:
         from habit_radar.runtime import install as install_habit_shadow
@@ -1516,6 +1563,11 @@ async def startup_event():
     from cognition.brief import install as install_cognition_brief
     install_cognition_brief(main_event_loop, call_llm_flash_for_long_text)
     get_scheduler().start()
+    try:
+        from calendar_manager import reminder_scheduler as cal_reminder_scheduler
+        cal_reminder_scheduler.start_background_tasks(main_event_loop)
+    except Exception as exc:
+        logger.warning(f'日历提醒调度器启动失败: {exc}')
     _schedule_memory_v2_online_ingest('startup')
     print('定时任务调度器已启动：每日维护（6:00），Memory V2日结（6:10），中期记忆更新（周一2:00），年度归档（1月1日 00:01）')
     try:
@@ -1589,41 +1641,9 @@ async def _do_daily_maintenance():
         update_maintenance_progress('bucket_migration', 100, '已废弃', 'completed')
         update_maintenance_progress('log_cleanup', 100, '已废弃', 'completed')
         try:
-            from calendar_manager.manager import get_global_calendar_manager
-            cal_mgr = get_global_calendar_manager()
-            scan_result = await cal_mgr.scan_today_events(days_absent=0)
-            if scan_result and scan_result.messages:
-                await cal_mgr.broadcast_scan_result(scan_result)
-                sid = _latest_session_id
-                if sid:
-                    import uuid
-                    for msg in scan_result.messages:
-                        gen_text = msg.get('generated_message', '')
-                        if not gen_text:
-                            continue
-                        msg_id = f'cal_daily_{uuid.uuid4().hex[:8]}'
-                        try:
-                            await conversation_manager.add_message(sid, 'assistant', gen_text, message_id=msg_id, is_wander=False, is_sentinel=False, is_reminder=False)
-                        except Exception as e:
-                            logger.warning(f'每日日历扫描 conv_mgr写入失败: {e}')
-                        try:
-                            await _persist_special_msg(sid, msg_id, gen_text, is_wander=False, is_sentinel=False, is_reminder=False)
-                        except Exception as e:
-                            logger.warning(f'每日日历扫描 session写入失败: {e}')
-                    try:
-                        for ws in list(wander_connections):
-                            try:
-                                await ws.send_json({'type': 'chat_reload', 'session_id': sid})
-                            except Exception:
-                                logger.exception('calendar refresh broadcast failed')
-                    except Exception:
-                        logger.exception('unexpected error in _do_daily_maintenance')
-                        pass
-                    logger.info(f'每日日历扫描: {len(scan_result.messages)} 条消息已注入会话 {sid}')
-                else:
-                    logger.info(f'每日日历扫描: {len(scan_result.messages)} 条消息但无活跃会话，仅广播')
-            else:
-                logger.info('每日日历扫描: 今天无纪念日/生理期事件')
+            from calendar_manager import reminder_scheduler as cal_reminder_scheduler
+            cal_res = await cal_reminder_scheduler.maybe_deliver_today_reminders("daily_0600")
+            logger.info(f"每日日历扫描: {cal_res.get('status')} ({cal_res.get('reason', '')})")
         except Exception as e:
             logger.warning(f'每日日历扫描失败: {e}')
         try:
@@ -1756,6 +1776,11 @@ async def shutdown_event():
             logger.debug('cleanup: _stop_with_timeout: (asyncio.TimeoutError, asyncio.CancelledError, Exception)')
             pass
         _due_check_task = None
+    try:
+        from calendar_manager import reminder_scheduler as cal_reminder_scheduler
+        await _stop_with_timeout("日历提醒调度器", cal_reminder_scheduler.stop_background_tasks(), timeout=2.0)
+    except Exception:
+        pass
     cancelled = 0
     cancelled_tasks = []
     try:
@@ -3962,6 +3987,9 @@ async def _push_wander_message(payload: dict) -> bool:
         if should_suppress_proactive():
             return False
     event_id = payload.get('event_id', '')
+    if not event_id:
+        from uuid import uuid4
+        event_id = uuid4().hex
     reasoning = payload.get('reasoning', '') or ''
     try:
         from wander_manager.chat_attachment_boundary import sanitize_chat_image_metadata
@@ -4005,7 +4033,7 @@ async def _push_wander_message(payload: dict) -> bool:
             _wander_tc_json = _json_w.dumps(_wander_tc, ensure_ascii=False) if _wander_tc else None
             if is_wander and should_suppress_proactive():
                 return False
-            message_id = f'wander_{event_id}' if event_id else f'wander_{int(datetime.now().timestamp() * 1000)}'
+            message_id = f'wander_{event_id}'
             write = conversation_manager.v2_manager.upsert_message if replace_authoritative else conversation_manager.v2_manager.add_message
             kwargs = dict(message_id=message_id, reasoning_content=reasoning or None, is_wander=record_is_wander, is_sentinel=False, is_reminder=False, event_type=visible_event_type, tool_calls=_wander_tc_json, tool_summary=build_tool_summary(tool_calls), active_date=resolve_active_date(target_session), images=_json_w.dumps(images, ensure_ascii=False) if images else None)
             if not replace_authoritative:
@@ -4033,13 +4061,13 @@ async def _push_wander_message(payload: dict) -> bool:
         print(f'[PUSH_WANDER] 无活跃会话ID，跳过conversation_manager保存', flush=True)
         return False
     if target_session:
-        msg_id = f'wander_{event_id}' if event_id else f'wander_{int(datetime.now().timestamp() * 1000)}'
+        msg_id = f'wander_{event_id}'
         if payload.get('_expression_delivery') is not None:
             payload['_expression_delivery'].finish(True)
     try:
         from behavior_scheduler.tools import push_mobile_notification as _pmn
         import asyncio as _asyncio_pmn
-        _asyncio_pmn.ensure_future(_pmn('AI💭' if is_wander else 'AI', message[:120]))
+        _asyncio_pmn.ensure_future(_pmn('AI💭' if is_wander else 'AI', message, assistant_body=True))
     except Exception:
         logger.exception('unexpected error in _push_wander_message')
         pass
@@ -4197,7 +4225,7 @@ async def _push_sentinel_message(payload: dict):
     try:
         from behavior_scheduler.tools import push_mobile_notification as _pmn
         import asyncio as _asyncio_pmn
-        _asyncio_pmn.ensure_future(_pmn('AI🛡️', message[:120]))
+        _asyncio_pmn.ensure_future(_pmn('AI🛡️', message, assistant_body=True))
     except Exception:
         logger.exception('unexpected error in _push_sentinel_message')
         pass

@@ -1,0 +1,12 @@
+.wander-routes { display: grid; gap: 8px; }
+.wander-route, .wander-route-group {
+  border: 1px solid var(--border-color, #dfd8cc);
+  border-radius: 12px;
+  min-width: 0;
+}
+.wander-routes summary { cursor: pointer; padding: 12px; overflow-wrap: anywhere; }
+.wander-routes summary small { margin-inline-start: .8em; opacity: .75; font-size: .78rem; }
+.wander-route-body { padding: 0 12px 12px; border-top: 1px solid var(--border-color, #dfd8cc); }
+.wander-route-body > p { margin: 10px 0; }
+.wander-route-period { padding-block: 8px; overflow-wrap: anywhere; }
+.wander-route-group > .wander-route { margin: 0 8px 8px; }

@@ -6,7 +6,7 @@ import json
 import re
 from typing import Any, Callable
 
-from .cedartoy_client import CedarToyClient, CedarToyError, CedarToyRejectedAction, GAMES
+from .cedartoy_client import CedarToyClient, CedarToyError, CedarToyRejectedAction, GAMES, max_slots
 from .flash_structured import call_flash_json_detailed
 from .context_projection import activity_history_scope
 
@@ -163,10 +163,36 @@ def _reason_game(reason: str) -> str:
     return next(iter(hits)) if len(hits) == 1 else ""
 
 
+def _saves_readable(saves: dict[str, Any]) -> bool:
+    return isinstance(saves, dict) and isinstance(saves.get("saves"), dict)
+
+
+def _playthrough_key_for(game: str, slot: int, payload: dict[str, Any]) -> str:
+    state = _moonlit_state(payload) if game == "moonlit" else payload
+    playthrough = (str(state.get("save_id") or state.get("seed") or "")
+                   or f"slot:{slot}")
+    return f"{game}:{slot}:{playthrough}"
+
+
+def _playthrough_already_completed(
+    history: list[dict[str, Any]], game: str, slot: int, payload: dict[str, Any],
+) -> bool:
+    key = _playthrough_key_for(game, slot, payload)
+    return any(
+        isinstance(row.get("source_payload"), dict)
+        and row["source_payload"].get("game") == game
+        and row["source_payload"].get("slot") == slot
+        and row["source_payload"].get("playthrough_key") == key
+        and row["source_payload"].get("game_complete") is True
+        for row in history
+    )
+
+
 def _verified_empty_slot(saves: dict[str, Any], game: str, slot: int) -> bool:
-    """A new roguelike run may start only with explicit empty-slot evidence."""
+    """A new run may start without overwrite only with explicit empty-slot evidence."""
     if not isinstance(saves, dict):
         return False
+    valid_slot_strs = {str(i) for i in range(1, max_slots(game) + 1)}
     game_entries = []
 
     def visit(value: Any) -> None:
@@ -193,7 +219,7 @@ def _verified_empty_slot(saves: dict[str, Any], game: str, slot: int) -> bool:
                 if isinstance(item, dict) and str(item.get("slot")) == str(slot):
                     return item.get("empty") is True or item.get("occupied") is False
             # A documented list of occupied saves omits empty slots.
-            if all(isinstance(item, dict) and str(item.get("slot")) in {"1", "2", "3", "4", "5"} for item in slots):
+            if all(isinstance(item, dict) and str(item.get("slot")) in valid_slot_strs for item in slots):
                 return True
         if isinstance(slots, dict):
             item = slots.get(str(slot))
@@ -284,11 +310,17 @@ class GameNodeHandler:
             instruction = (
                 opening
                 +
-                "结合自己的兴趣、此前周目体验和真实存档，选择继续或在空槽开新周目。"
-                "只输出 JSON：{\"game\":\"当前 games 中的游戏 ID\",\"slot\":1到5,"
-                "\"new\":true|false,\"name\":\"新底特律周目名\","
+                "结合自己的兴趣、此前周目体验和真实存档，选择继续、在空槽开新周目，或在已满/确定覆盖时覆盖重开。"
+                "底特律：变人支持 1 到 12 号槽位，其余游戏支持 1 到 5 号槽位。"
+                "只输出 JSON：{\"game\":\"当前 games 中的游戏 ID\",\"slot\":槽位整数,"
+                "\"new\":true|false,\"overwrite\":true|false,\"name\":\"新底特律周目名\","
                 "\"difficulty\":\"casual|experienced|hardcore\",\"reason\":\"为什么此刻想玩\"}。"
-                "新周目选空槽。钓鱼沿用图鉴和装备。下矿可以探索矿洞和收集藏品，午间汉堡铺可以经营出餐，"
+                "开新周目优先选空槽；若槽位已满或你明确决定覆盖旧档重开，把 new 和 overwrite 都设为 true，"
+                "并在 reason 里写明覆盖哪一槽，本地游玩记录会保留旧周目。"
+                "月幕万象的牌组/磨难解锁与名人堂存在各自槽位里：想保留某槽解锁进度重开新局，"
+                "选该已完结槽位并设 new=false，进入结算画面后可直接用「新游戏 ...」「全新重开」「原地重来」或「无限」开新局；"
+                "若设 new=true 且 overwrite=true，则会先清空该槽再开全新档案。"
+                "钓鱼沿用图鉴和装备。下矿可以探索矿洞和收集藏品，午间汉堡铺可以经营出餐，"
                 "花园与猫咪可以回来照料随现实时间生长的花草和来访的猫。"
                 "mbti 使用16题快速版，sins_virtues 使用35题快速版；"
                 "这两项的未完成测试可继续，已完成测试可以在原槽重新作答，历次结果保留在本地游玩记录。"
@@ -297,28 +329,41 @@ class GameNodeHandler:
             async def pick(prompt):
                 return await self._decide(context, activity, pick_history_text, prompt, choices)
             def problem(value):
+                raw_slot = value.get("slot")
+                if isinstance(raw_slot, bool):
+                    return "没读出游戏槽位，请填写有效的数字槽位。"
                 try:
-                    slot = int(value.get("slot"))
+                    slot = int(raw_slot)
                 except (TypeError, ValueError):
-                    return "没读出游戏槽位，请填 1 到 5。"
-                if forced_game and str(value.get("game")) != forced_game:
+                    return "没读出游戏槽位，请填写数字槽位。"
+                selected_game = str(value.get("game") or "")
+                if forced_game and selected_game != forced_game:
                     return f"这次活动起意是《{GAMES[forced_game]}》，请选择它的存档。"
-                if str(value.get("game")) not in choices["games"] or slot not in range(1, 6):
-                    return "游戏或槽位没对上，请从当前游戏目录和槽位中重选。"
-                if value.get("new") is True and value.get("game") in ('moonlit', 'delve', 'burger', 'garden_cat') and not _verified_empty_slot(saves, value["game"], slot):
-                    return "新周目需要一个已确认的空槽，也可以继续旧存档。"
-                if value.get("new") is True and value.get("game") == 'detroit':
+                limit = max_slots(selected_game) if selected_game in GAMES else 5
+                if selected_game not in choices["games"] or slot not in range(1, limit + 1):
+                    return f"游戏或槽位没对上，该游戏支持 1 到 {limit} 号槽位。"
+                if value.get("new") is True and selected_game in ('detroit', 'moonlit', 'delve', 'burger', 'garden_cat', 'fishing'):
+                    overwrite = value.get("overwrite") is True
+                    if not _verified_empty_slot(saves, selected_game, slot):
+                        if not overwrite:
+                            return "这个槽位已有存档；如需覆盖该槽开新周目，请把 overwrite 设为 true，或改选空槽／继续旧存档。"
+                        if not _saves_readable(saves):
+                            return "远端存档列表未确认，暂时不能覆盖已有槽位。"
+                if value.get("new") is True and selected_game == 'detroit':
                     name = str(value.get('name') or '').strip()
                     if not name or len(name) > 60 or (value.get('difficulty') or 'casual') not in ('casual','experienced','hardcore'):
                         return "新底特律存档的名字或难度无效，请按当前存档格式选择。"
                 return ""
             selection = await node_retry.choose(pick, instruction, lambda value: value, problem, '选择游戏存档') or {}
             game = str(selection.get("game") or "")
+            raw_slot = selection.get("slot")
+            if isinstance(raw_slot, bool):
+                raise CedarToyError("invalid_game_slot")
             try:
-                slot = int(selection.get("slot"))
+                slot = int(raw_slot)
             except (TypeError, ValueError):
                 raise CedarToyError("invalid_game_slot") from None
-            if game not in GAMES or (forced_game and game != forced_game) or slot not in range(1, 6):
+            if game not in GAMES or (forced_game and game != forced_game) or slot not in range(1, max_slots(game) + 1):
                 raise CedarToyError("invalid_game_selection")
             if selection.get("new") is True:
                 active_playthrough = ""
@@ -345,38 +390,58 @@ class GameNodeHandler:
 
         params = {"slot": slot}
         if selection.get("new") is True:
-            if game == "moonlit" and not _verified_empty_slot(saves, game, slot):
+            overwrite = selection.get("overwrite") is True
+            overwritten = not _verified_empty_slot(saves, game, slot)
+            if overwritten and (not overwrite or not _saves_readable(saves)):
                 raise CedarToyError("game_empty_slot_not_verified")
             if game == "detroit":
                 name = str(selection.get("name") or "").strip()
                 difficulty = str(selection.get("difficulty") or "casual")
                 if not name or len(name) > 60 or difficulty not in {"casual", "experienced", "hardcore"}:
                     raise CedarToyError("invalid_detroit_save_metadata")
-                action, action_params = "create_save", {**params, "name": name,
-                                                        "difficulty": difficulty}
+                action_params = {**params, "name": name, "difficulty": difficulty}
+                if overwritten:
+                    action_params["confirm"] = True
+                action = "create_save"
             else:
                 action, action_params = "new", params
-            # Neither action sends confirm=true. CedarToy rejects occupied
-            # slots rather than overwriting a prior run.
+                if overwritten:
+                    await self.client.delete_save(game, slot)
             outcome = await self.client.play(game, action, action_params)
             state = await self._read(game, params)
-            return self._receipt(game, slot, action, action_params, outcome, state,
-                                 reason=str(selection.get("reason") or "").strip()[:500])
+            receipt = self._receipt(game, slot, action, action_params, outcome, state,
+                                    reason=str(selection.get("reason") or "").strip()[:500])
+            if overwritten:
+                receipt["overwritten"] = True
+            return receipt
 
         before = await self._read(game, params)
-        if _completion(game, before):
-            return self._receipt(game, slot, 'read_completed_result', params, before, before)
+        was_terminal = _completion(game, before)
+        if was_terminal:
+            if (game != "moonlit"
+                    or (prior and prior.get("game_complete") is True)
+                    or not _playthrough_already_completed(history, game, slot, before)):
+                return self._receipt(game, slot, 'read_completed_result', params, before, before)
         detroit_actions = self._detroit_available_actions(before) if game == "detroit" else ()
         if game == "detroit" and not detroit_actions:
             raise CedarToyError("detroit_no_available_action")
+        moonlit_guidance = (
+            "月幕万象：用 cmd 提交一条当前规则和 actions 允许的 command；"
+            "预览可先做一节点，出牌前应先核对预览，不读取隐藏存档。"
+        )
+        if game == "moonlit" and was_terminal:
+            moonlit_guidance += (
+                "当前存档正停在上一局结算画面（已归档到本地记录）。"
+                "你可以直接按画面 actions 执行「新游戏 deck=... stake=...」「全新重开」「原地重来」「无限」「留信 ...」「命名 ...」「collection decks」等指令，"
+                "在保留本槽牌组/磨难解锁与名人堂的前提下开新局。"
+            )
         action_guidance = (
             "当前底特律画面对应的协议操作是 " + detroit_actions[0] + "，由适配器提交。"
             "有选项时 play_step 使用画面上的原样 label；"
             "save_chapter_reflection 填写此章自己的 reflection；"
             "start_next_chapter 表示进入下一章。"
             if game == "detroit" else
-            "月幕万象：用 cmd 提交一条当前规则和 actions 允许的 command；"
-            "预览可先做一节点，出牌前应先核对预览，不读取隐藏存档。"
+            moonlit_guidance
         )
         decision_contract = (
             "你是 AI，基于当前游戏可见状态决定选择及缘由。只输出 JSON："
@@ -431,12 +496,14 @@ class GameNodeHandler:
         after = await self._read(game, params)
         receipt = self._receipt(game, slot, action, action_params, outcome, after,
                                 before=before, reason=reason)
-        terminal = _completion(game, after) or _completion(game, outcome)
+        terminal = (not was_terminal) and (_completion(game, after) or _completion(game, outcome))
         if terminal:
             # The existing settlement LLM has the full sequence of node
             # reflections and writes the one final activity summary. Keep the
             # action itself durable even if that later LLM call fails.
             receipt["game_complete"] = True
+        elif was_terminal and receipt.get("game_complete"):
+            receipt["game_complete"] = False
         return receipt
 
     async def _read(self, game: str, params: dict[str, Any]) -> dict[str, Any]:
@@ -502,21 +569,21 @@ class GameNodeHandler:
         command = str(move.get("command") or "").strip()
         if not command or len(command) > 240 or "\n" in command:
             raise CedarToyError("invalid_moonlit_command")
-        if (re.match(r"(?i)^(new|restart|reset|import|export)\b", command)
-                or command.startswith(("重开", "重置", "重新开始"))):
+        if re.match(r"(?i)^(reset|import|export)\b", command) or command.startswith("重置"):
             raise CedarToyError("moonlit_reset_requires_new_empty_slot")
+        if not _completion("moonlit", before):
+            if (re.match(r"(?i)^(new|restart|retry)\b", command)
+                    or command.startswith(("重开", "重新开始", "全新重开", "原地重来", "新游戏"))):
+                raise CedarToyError("moonlit_reset_requires_new_empty_slot")
         return "cmd", {**params, "command": command}
 
     @staticmethod
     def _receipt(game: str, slot: int, action: str, params: dict[str, Any],
                  outcome: dict[str, Any], after: dict[str, Any], *,
                  before: dict[str, Any] | None = None, reason: str = "") -> dict[str, Any]:
-        state = _moonlit_state(after) if game == "moonlit" else after
-        playthrough = (str(state.get("save_id") or state.get("seed") or "")
-                       or f"slot:{slot}")
         clean_params = {k: v for k, v in params.items() if k not in {"confirm_retry"}}
         return {"game": game, "game_name": GAMES[game], "slot": slot,
-                "playthrough_key": f"{game}:{slot}:{playthrough}",
+                "playthrough_key": _playthrough_key_for(game, slot, after),
                 "action": action, "action_params": _visible(clean_params),
                 "reason": reason, "before": _visible(before or {}),
                 "outcome": _visible(outcome), "checkpoint": _visible(after),

@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import hashlib
 import os
 from dataclasses import dataclass
 from functools import lru_cache
@@ -11,11 +12,17 @@ from typing import Mapping
 from .semantic_candidates import (
     SQLiteSemanticCandidateIndex,
 )
+from .semantic_text import PASSAGE_WINDOW_VERSION
 
 
 DEFAULT_MODEL_NAME = "BAAI/bge-small-zh-v1.5"
 DEFAULT_QUERY_INSTRUCTION = "为这个句子生成表示以用于检索相关文章："
 QUERY_INSTRUCTION_VERSION = "query-instruction-v1"
+
+
+def query_instruction_fingerprint(instruction: str) -> str:
+    """Short stable hash of query_instruction so prompt tuning invalidates caches."""
+    return hashlib.sha256(str(instruction or "").encode("utf-8")).hexdigest()[:12]
 
 
 @dataclass(frozen=True)
@@ -25,11 +32,13 @@ class LocalSemanticProfile:
     snapshot_path: Path
     vector_cache_path: Path
     query_instruction: str
+    window_version: str = PASSAGE_WINDOW_VERSION
 
     @property
     def model_id(self) -> str:
+        qi_fp = query_instruction_fingerprint(self.query_instruction)
         return (
-            f"{self.model_name}@{self.revision}+{QUERY_INSTRUCTION_VERSION}+full-text-v1"
+            f"{self.model_name}@{self.revision}+{QUERY_INSTRUCTION_VERSION}-{qi_fp}+{self.window_version}"
         )
 
 
@@ -59,6 +68,16 @@ def _configured_value(
 ) -> str:
     value = str(values.get(key, "") or "").strip()
     return value or default
+
+
+def _default_vector_cache_name(model_name: str) -> str:
+    """Isolate default SQLite vector cache files per semantic model name."""
+    clean = str(model_name or "").strip()
+    if clean == DEFAULT_MODEL_NAME:
+        return "memory_v2_semantic_bge_small_zh_v15.db"
+    tail = clean.replace("\\", "/").split("/")[-1].lower()
+    slug = "".join(ch if ch.isalnum() else "_" for ch in tail).strip("_") or "custom_model"
+    return f"memory_v2_semantic_{slug}.db"
 
 
 def discover_local_semantic_profile(
@@ -109,7 +128,7 @@ def discover_local_semantic_profile(
         _configured_value(
             values,
             "MIRROW_MEMORY_V2_SEMANTIC_CACHE",
-            str(root / ".tmp" / "memory_v2_semantic_bge_small_zh_v15.db"),
+            str(root / ".tmp" / _default_vector_cache_name(model_name)),
         )
     ).resolve()
     return LocalSemanticProfile(
@@ -156,7 +175,9 @@ __all__ = [
     "DEFAULT_MODEL_NAME",
     "DEFAULT_QUERY_INSTRUCTION",
     "LocalSemanticProfile",
+    "PASSAGE_WINDOW_VERSION",
     "QUERY_INSTRUCTION_VERSION",
     "discover_local_semantic_profile",
     "open_local_semantic_index",
+    "query_instruction_fingerprint",
 ]

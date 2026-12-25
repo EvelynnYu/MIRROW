@@ -69,12 +69,9 @@ export interface SentinelStatus {
     concern_level?: string;
     resolved_at?: string;
   }>;
-  hr_enabled: boolean;
   hr_connection: string;
   hr_last_reading: number | null;
   hr_last_reading_time: string | null;
-  hr_consecutive_failures: number;
-  hr_error: string | null;
   gps_enabled?: boolean;
   debug?: {
     flash_summary?: string;
@@ -114,7 +111,6 @@ export interface PerceptionSettings {
   screen: { input_idle_suspect_sec: number; input_idle_away_sec: number; late_night_start_hour: number; late_night_end_hour: number };
   gps: { home_lat: number | null; home_lng: number | null; work_lat: number | null; work_lng: number | null; home_radius_m: number; work_radius_m: number; places?: RegisteredPlace[] };
   weather?: { city: string; auto_refresh_location: boolean };
-  hr_device?: { mac: string | null; name: string | null };
   cooldowns: { critical_sec: number; high_sec: number; medium_sec: number };
 }
 
@@ -124,7 +120,6 @@ const defaultSettings: PerceptionSettings = {
   screen: { input_idle_suspect_sec: 120, input_idle_away_sec: 1800, late_night_start_hour: 0, late_night_end_hour: 6 },
   gps: { home_lat: null, home_lng: null, work_lat: null, work_lng: null, home_radius_m: 200, work_radius_m: 200 },
   weather: { city: '', auto_refresh_location: false },
-  hr_device: { mac: null, name: null },
   cooldowns: { critical_sec: 7200, high_sec: 3600, medium_sec: 10800 },
 };
 
@@ -210,30 +205,9 @@ export function useSentinelToggle() {
     const res = await fetch(`${getApiBase()}/api/sentinel/toggle`, { method: 'POST' });
     return res.json();
   }, []);
-  const toggleHr = useCallback(async () => {
-    const res = await fetch(`${getApiBase()}/api/sentinel/hr/toggle`, { method: 'POST' });
-    return res.json();
-  }, []);
-  const reconnectHr = useCallback(async () => {
-    const res = await fetch(`${getApiBase()}/api/sentinel/hr/reconnect`, { method: 'POST' });
-    return res.json();
-  }, []);
   const toggleGps = useCallback(async () => {
     const res = await fetch(`${getApiBase()}/api/sentinel/gps/toggle`, { method: 'POST' });
     return res.json();
   }, []);
-  return { toggle, toggleHr, reconnectHr, toggleGps };
-}
-
-/** 心率设备扫描：PC bleak 广播扫描 + 手机已配对列表（scan-mobile 端点 Phase C 提供） */
-export function useHrDevices() {
-  const scanPc = useCallback(async () => {
-    const r = await fetch(`${getApiBase()}/api/sentinel/hr/scan`, { method: 'POST' });
-    return r.json();
-  }, []);
-  const scanMobile = useCallback(async () => {
-    const r = await fetch(`${getApiBase()}/api/sentinel/hr/scan-mobile`, { method: 'POST' });
-    return r.json();
-  }, []);
-  return { scanPc, scanMobile };
+  return { toggle, toggleGps };
 }

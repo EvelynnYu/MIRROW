@@ -2,7 +2,12 @@
 MESSAGES = {
     'explicit_completion_disposition_required':'看过当前成品后，用 finish 的 disposition 明确选择 share 或 keep；需要改进用 message。',
     'published_work_cannot_be_retracted':'这份工单已经公开。keep 表示保留当前可见性并收进收藏，不能撤回已经披露的内容。',
-    'delivery_review_required':'当前交付组还有检查未完成，先查看当前报告；failed/interrupted 可用 review 重试，作品需修改则 message 返工，inspect 查看不会重启质检。',
+    '独立质检已关闭':'默认免自动质检；可用 review 主动邀请 Luna 协助检查，或用 inspect 查看作品。',
+    'delivery_review_required':'当前交付组还有检查未完成或文件检查未通过；查看当前报告，或用 review 重新邀请 Luna、message/craft 返工。',
+    'craft_title_required':'亲自手写新建作品时请填写标题（最多 120 字）。',
+    'craft_content_invalid':'请填写要交付的完整文件正文（非空且不超过 256 KB）。',
+    'craft_filename_invalid':'文件名须为单段安全名称，支持 .html/.htm/.svg/.txt/.md。',
+    'craft_job_busy':'当前工单正在执行或已暂停，先处理当前状态再修订。',
     'wrong_work_order':'作品属于另一份工单；读取作品对应的原房间后再决定操作。',
     'revision_required_or_stale':'工单版本已变化或未提供；重新读取房间中的当前 revision。',
     'stale_artifact':'这份作品不属于当前待操作版本；重新读取当前房间与交付记录。',

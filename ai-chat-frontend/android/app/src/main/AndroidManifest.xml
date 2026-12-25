@@ -59,7 +59,6 @@
 
     <!-- 允许查询 Health Connect 应用 -->
     <queries>
-        <package android:name="com.huawei.health" />
         <package android:name="com.google.android.apps.healthdata" />
         <package android:name="com.netease.cloudmusic" />
     </queries>

@@ -2,19 +2,15 @@
 
 from __future__ import annotations
 
-import sys
+import os
 
 from .server import create_server
 
 
 def main() -> None:
-    if "--ui" in sys.argv[1:]:
-        from .web_ui import main as ui_main
-
-        rest = [arg for arg in sys.argv[1:] if arg != "--ui"]
-        ui_main(rest)
-        return
-    create_server().run(transport="stdio")
+    transport = str(os.getenv("WINDOWS_POWER_MCP_TRANSPORT", "stdio") or "stdio").strip()
+    server = create_server()
+    server.run(transport=transport)
 
 
 if __name__ == "__main__":

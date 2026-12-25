@@ -14,6 +14,11 @@ BASE_URL = "https://toy.cedarstar.org"
 GAMES = {"detroit": "底特律：变人", "moonlit": "月幕万象",
          "mbti": "MBTI 人格", "sins_virtues": "七宗罪 VS 七美德", "fishing": "AI钓鱼",
          "delve": "下矿", "burger": "午间汉堡铺", "garden_cat": "花园与猫咪"}
+MAX_SLOTS = {"detroit": 12}
+
+
+def max_slots(game: str) -> int:
+    return MAX_SLOTS.get(game, 5)
 
 
 class CedarToyError(RuntimeError):
@@ -69,6 +74,15 @@ class CedarToyClient:
 
     async def my_saves(self) -> dict[str, Any]:
         return await self._call("account", {"action": "my_saves"})
+
+    async def delete_save(self, game: str, slot: int) -> dict[str, Any]:
+        if game not in GAMES:
+            raise CedarToyError("unsupported_game")
+        if type(slot) is not int or not 1 <= slot <= max_slots(game):
+            raise CedarToyError("invalid_game_slot")
+        return await self._call("account", {
+            "action": "delete_save", "game": game, "slot": slot, "confirm": True,
+        })
 
     async def _call(self, name: str, args: dict[str, Any]) -> dict[str, Any]:
         request = {"jsonrpc": "2.0", "id": 1, "method": "tools/call",

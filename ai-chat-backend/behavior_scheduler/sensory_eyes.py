@@ -155,7 +155,7 @@ class EyesTool(BaseTool):
         if errors:
             fused += f" 未取得：{'；'.join(errors)}。"
         images_meta = [
-            {"source_key": s["source"], "label": s["label"], "image_url": s["image_url"],
+            {"source_key": s["source"], "label": s["label"], "image_url": s["image_url"], "media_kind": "camera",
              **({"attachment": s["attachment"]} if s.get("attachment") else {})}
             for s in sources if s.get("image_url")
         ]

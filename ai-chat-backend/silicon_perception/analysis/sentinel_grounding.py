@@ -516,6 +516,11 @@ class SentinelFactContract:
         for name, fact in self.facts.items():
             if name == "period":  # 日历观测留供内部核对，主动联系材料省略。
                 continue
+            if name == "location_detail":
+                from api_sources.outbound_privacy import privacy_flag
+                if privacy_flag("mask_gps_address"):
+                    lines.append("- 位置明细：已按隐私策略脱敏［不可作为确定事实］")
+                    continue
             title, value_map = labels.get(name, (name, {}))
             if fact.usable:
                 value = value_map.get(fact.value, fact.value)
@@ -537,6 +542,15 @@ class SentinelFactContract:
         for name, fact in self.facts.items():
             if name == "period":  # 日历观测留供内部核对，主动联系材料省略。
                 continue
+            if name == "location_detail":
+                from api_sources.outbound_privacy import privacy_flag
+                if privacy_flag("mask_gps_address"):
+                    lines.append(
+                        "- field=location_detail; value=None; state=unknown; "
+                        "source=privacy_policy; captured_at=unknown; age_seconds=unknown; "
+                        "confidence=high; evidence=GPS detail masked by privacy policy"
+                    )
+                    continue
             value = fact.value
             if isinstance(value, Mapping):
                 value = dict(value)

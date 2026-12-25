@@ -41,14 +41,12 @@ async def call(messages, *, schema, max_tokens, audit_path=None, task_id=None, t
     from api_sources.runner import run_structured_once
     if source_ids is None:
         sources, timeout = await asyncio.to_thread(resolve_chain, 'memory_encoding')
-        sources = [s for s in sources if s['model']['id'] == 'direct_flash']
-        response_format = None
     else:
         sources, timeout = await asyncio.to_thread(_resolve_ordered_sources, tuple(source_ids), route='memory_encoding')
-        response_format = (
-            {'type': 'json_schema', 'json_schema': {'name': schema_name, 'schema': schema}}
-            if schema_name else None
-        )
+    response_format = (
+        {'type': 'json_schema', 'json_schema': {'name': schema_name, 'schema': schema}}
+        if schema_name else None
+    )
     # Preserve configured chat transport when no structured schema name is requested.
     # For named schemas, build_request() sends native json_schema on Gemini/relay sources
     # and degrades direct_flash to json_object + prompt schema on chat completions.

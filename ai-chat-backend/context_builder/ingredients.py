@@ -29,7 +29,7 @@ _WEEKDAYS_CN = ["星期一", "星期二", "星期三", "星期四", "星期五",
 # ═══════════════════════════════════════════════════════════
 
 def build_time_section() -> str:
-    """构建时间上下文（工作日/休息日 + 日期时间）。"""
+    """构建时间上下文（工作日/休息日 + 日期时间 + 今日及临近日历事实）。"""
     now = datetime.now()
     date_str = now.strftime('%Y/%m/%d')
     time_str = now.strftime('%H:%M')
@@ -37,11 +37,41 @@ def build_time_section() -> str:
     try:
         from calendar_manager.database import is_rest_day_today
         if is_rest_day_today and is_rest_day_today():
-            return f'日历将今天标记为休息日。当前日期: {date_str} {weekday_str} {time_str}'
+            base_text = f'日历将今天标记为休息日。当前日期: {date_str} {weekday_str} {time_str}'
         else:
-            return f'日历未标记今天为休息日，工作安排未知。当前日期: {date_str} {weekday_str} {time_str}'
+            base_text = f'日历未标记今天为休息日，工作安排未知。当前日期: {date_str} {weekday_str} {time_str}'
     except Exception:
-        return f'当前日期: {date_str} {weekday_str} {time_str}。日历状态暂不可读。'
+        base_text = f'当前日期: {date_str} {weekday_str} {time_str}。日历状态暂不可读。'
+
+    try:
+        from calendar_manager.database import get_upcoming_special_events
+        upcoming = get_upcoming_special_events(days_ahead=3, today=now)
+    except Exception:
+        upcoming = []
+
+    if not upcoming:
+        return base_text
+
+    type_labels = {"memorial": "纪念日", "festival": "节日", "solar_term": "节气"}
+    today_items = [u for u in upcoming if u["days_away"] == 0]
+    soon_items = [u for u in upcoming if u["days_away"] > 0]
+    lines = [base_text]
+    if today_items:
+        parts = []
+        for u in today_items:
+            tag = type_labels.get(u["event_type"], u["event_type"])
+            creator = f"/{u['creator']}" if u["event_type"] == "memorial" and u.get("creator") else ""
+            parts.append(f"《{u['title']}》[{tag}{creator}]")
+        lines.append("今日日历: " + "、".join(parts))
+    if soon_items:
+        day_names = {1: "明天", 2: "后天"}
+        parts = []
+        for u in soon_items:
+            d_label = day_names.get(u["days_away"], f"{u['days_away']}天后")
+            tag = type_labels.get(u["event_type"], u["event_type"])
+            parts.append(f"{d_label}({u['date'][5:]}) 《{u['title']}》[{tag}]")
+        lines.append("临近日历: " + "；".join(parts))
+    return "\n".join(lines)
 
 
 def build_timeline_anchor() -> str:
@@ -636,6 +666,45 @@ def build_recent_inner_wander(
     return "\n".join(lines)
 
 
+
+def build_workshop_recent_opens_section(hours: int = 24, limit: int = 3, store=None) -> str:
+    """Factual summary of recent public workshop artifact opens from chat or cabinet."""
+    try:
+        import os
+        from pathlib import Path
+        from workshop import service as workshop_service
+        from workshop.cabinet import recent_opens
+
+        if store is None:
+            if workshop_service._service is not None:
+                store = workshop_service._service.store
+            else:
+                db_path = Path(
+                    os.getenv("MIRROW_WORKSHOP_HOME") or Path.home() / ".mirrow-workshop"
+                ).resolve() / "workshop.sqlite3"
+                if not db_path.is_file():
+                    return ""
+                store = workshop_service.get_service().store
+        rows = recent_opens(store, hours=hours, limit=limit)
+    except Exception:
+        logger.debug("workshop recent opens unavailable", exc_info=True)
+        return ""
+    if not rows:
+        return ""
+    lines = ["## 近期工作坊作品打开记录"]
+    for row in rows:
+        where = "聊天窗" if row.get("last_source") == "chat" else "作品柜"
+        raw_time = str(row.get("last_opened_at") or "")
+        clock = raw_time[11:16] if len(raw_time) >= 16 else raw_time
+        lines.append(
+            f"- 《{row.get('title') or '未命名'}》v{row.get('revision', 1)}："
+            f"累计打开 {row.get('view_count', 0)} 次"
+            f"（聊天窗 {row.get('chat_open_count', 0)} 次，作品柜 {row.get('cabinet_view_count', 0)} 次；"
+            f"最近 {clock} 于{where}）"
+        )
+    lines.append("注：打开记录只反映实际点开次数，不代表验收、评价或喜好。")
+    return "\n".join(lines)
+
 def build_random_remembrance(**_kwargs) -> str:
     """One older record surfacing on its own; material for the planning turn."""
     try:
@@ -946,7 +1015,7 @@ async def get_conversation_memories(session_id: str, current_message: str,
 
 
 # ═══════════════════════════════════════════════════════════
-# 知识检索（世界书 / SCP）
+# 知识检索（世界书）
 # ═══════════════════════════════════════════════════════════
 
 def build_world_book_section(user_message: str, top_k: int = 3, cap: Optional[int] = None) -> str:
@@ -1449,5 +1518,6 @@ _INGREDIENTS.update({
     "music_cochlea": build_music_cochlea_section,
     "voice_cochlea": build_voice_cochlea_section,
     "activity_summary": build_activity_summary_section,
+    "workshop_recent_opens": build_workshop_recent_opens_section,
     "last_user_message_ago": build_last_user_message_ago,
 })

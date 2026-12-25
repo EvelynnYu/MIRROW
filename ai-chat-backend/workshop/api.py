@@ -15,10 +15,11 @@ from .service import get_service
 router = APIRouter(prefix='/api/workshop', tags=['workshop'])
 ASSETS = Path(__file__).parent / 'assets'
 ACTION_SCHEMA = {'type': 'object', 'properties': {
-    'action': {'type': 'string', 'enum': ['list', 'room', 'create', 'message', 'edit', 'confirm', 'pause', 'resume', 'reconcile', 'cancel', 'delete', 'inspect', 'accept', 'publish']},
+    'action': {'type': 'string', 'enum': ['list', 'room', 'create', 'craft', 'message', 'edit', 'confirm', 'pause', 'resume', 'reconcile', 'cancel', 'delete', 'inspect', 'accept', 'publish']},
     'job_id': {'type': 'string'}, 'request_id': {'type': 'string'}, 'revision': {'type': 'integer'},
     'plan_version': {'type': 'integer'}, 'artifact_id': {'type': 'string'}, 'offset': {'type': 'integer'},
-    'title': {'type': 'string'}, 'text': {'type': 'string'}}, 'required': ['action'], 'additionalProperties': False}
+    'title': {'type': 'string'}, 'text': {'type': 'string'}, 'filename': {'type': 'string'},
+    'content': {'type': 'string'}, 'summary': {'type': 'string'}}, 'required': ['action'], 'additionalProperties': False}
 ACTION_SCHEMA['properties']['selector'] = {'type': 'string'}
 from .browser import ACTION_SCHEMA as BROWSER_ACTION_SCHEMA
 ACTION_SCHEMA['properties']['browser_actions'] = BROWSER_ACTION_SCHEMA
@@ -136,6 +137,28 @@ async def cabinet_visit(request: Request):
         raise HTTPException(400,'参观记录参数无效') from None
 
 
+@router.post('/artifacts/{artifact_id}/open')
+async def artifact_open(artifact_id: str, request: Request):
+    same_machine_ui(request)
+    from .cabinet import record_artifact_open
+    try:
+        body = await request.json() if await request.body() else {}
+        if not isinstance(body, dict):
+            raise ValueError('invalid_body')
+        result = record_artifact_open(
+            get_service().store,
+            artifact_id,
+            body.get('request_id'),
+            source=body.get('source', 'chat'),
+        )
+        get_service().wake.set()
+        return result
+    except KeyError:
+        raise HTTPException(404, '作品不存在或尚未公开') from None
+    except (ValueError, AttributeError, TypeError):
+        raise HTTPException(400, '打开记录参数无效') from None
+
+
 @router.post('/rooms/{job_id}/inspiration')
 async def inspiration(job_id: str, request: Request):
     same_machine_ui(request)
@@ -162,7 +185,7 @@ async def review(job_id: str, request: Request):
     except KeyError:
         raise HTTPException(404, '工单不存在或尚未公开') from None
     except ValueError as exc:
-        detail = str(exc) if str(exc).startswith('质检预算') else '作品版本已变化，请刷新后重试'
+        detail = str(exc) if str(exc).startswith(('质检预算', '独立质检已关闭')) else '作品版本已变化，请刷新后重试'
         raise HTTPException(409, detail) from None
 
 
@@ -206,6 +229,8 @@ async def settings(request: Request):
         candidate = {**service.store.settings(), **data}
         from .reasoning import validate_catalog
         for model_key, effort_key in (('model','reasoning_effort'),('review_model','review_reasoning_effort')):
+            if model_key == 'review_model' and not candidate['review_enabled']:
+                continue
             validate_catalog(candidate[model_key], candidate[effort_key], service.quota.get('reasoning_options', {}))
         cfg = service.store.configure(data)
         service.wake.set()
@@ -290,7 +315,7 @@ async def artifact(artifact_id: str, mode: str):
         return Response(document,media_type='text/html',headers=headers)
     from .preview import HEADERS
     headers = HEADERS
-    if mode == 'preview' and path.suffix.lower() in ('.html', '.htm', '.png', '.jpg', '.jpeg', '.gif', '.webp', '.txt', '.md'):
+    if mode == 'preview' and path.suffix.lower() in ('.html', '.htm', '.png', '.jpg', '.jpeg', '.gif', '.webp', '.txt', '.md', '.svg'):
         return FileResponse(path, headers=headers)
     return FileResponse(path, filename=record['name'], headers=headers)
 

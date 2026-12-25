@@ -19,7 +19,8 @@ import { messageSourceLabel } from '../lib/messageSourceLabel';
 import MessageSourceFrame from './MessageSourceFrame';
 
 import GameEventCard from './GameEventCard';
-import WorkshopEventCard from './WorkshopEventCard';
+import WorkshopEventCard, { WorkshopEventGroupCard, type WorkshopCard } from './WorkshopEventCard';
+import type { WorkshopActivityNote } from '../lib/chatReceipts';
 import WorkshopGiftCard from '../workshop/WorkshopGiftCard';
 import { invitationDisplay } from '../workshop/invitationDisplay';
 
@@ -195,8 +196,6 @@ const TOOL_ICONS: Record<string, string> = {
   band: '⌚',
   mobile_camera: '📷',
   mobile_steps_sensor: '👣',
-  mobile_heart_rate: '❤️',
-  mobile_ble_scan: '🟦',
   mobile_active_duration: '⏱️',
   mobile_battery: '🔋',
   mobile_usage: '📊',
@@ -735,11 +734,37 @@ function MessageBody({
   const eventType = (message as any).eventType || (message as any).event_type;
   
   if (eventType === 'workshop_event') {
+    const group = Array.isArray(message.notificationMetadata?.workshopGroup)
+      ? message.notificationMetadata.workshopGroup as WorkshopCard[] : null;
+    if (group && group.length > 1) return <WorkshopEventGroupCard cards={group} onOpen={onOpenWorkshop} />;
     const card = message.toolCalls?.find(call => call.extra_data?.workshop)?.extra_data?.workshop;
     if (card) return <WorkshopEventCard card={card} onOpen={onOpenWorkshop} />;
   }
   if (eventType === 'social_gift') {
     return <div className="lounge-event-row"><details className="social-gift-event"><summary className="lounge-event-trigger"><span className="lounge-event-icon" aria-hidden="true"><EventGlyph eventType="social_gift" /></span><span className="lounge-event-copy">共域赠礼 · 点击查看</span></summary><p>{message.content}</p></details></div>;
+  }
+  if (eventType === 'wander_workshop_activity') {
+    const events = Array.isArray(message.notificationMetadata?.workshopEvents)
+      ? message.notificationMetadata.workshopEvents as WorkshopCard[] : [];
+    const activities = Array.isArray(message.notificationMetadata?.workshopActivities)
+      ? message.notificationMetadata.workshopActivities as WorkshopActivityNote[] : [];
+    const isWorkshopCall = (call: ToolCallRecord) =>
+      /工作坊|workshop/i.test(`${call?.tool || ''} ${call?.description || ''}`)
+      || Boolean(call?.extra_data?.workshop);
+    const calls = (Array.isArray(message.toolCalls) ? message.toolCalls : []).filter(call => !isWorkshopCall(call));
+    return <div key={message.id} className="message notification tool-event-row lounge-linked-activity">
+      <WorkshopEventGroupCard
+        cards={events}
+        onOpen={onOpenWorkshop}
+        compact
+        activities={activities}
+        fallbackReflection={message.content}
+      />
+      {calls.length > 0 && (
+        <ToolCallsDisplay toolCalls={calls} onOpenImage={openLightbox} activityEvent />
+      )}
+      {lightboxView}
+    </div>;
   }
   if (eventType === 'wander_activity') {
     const calls = Array.isArray(message.toolCalls) ? message.toolCalls : [];
@@ -903,7 +928,7 @@ function MessageBody({
   const workshopGifts = message.role === 'assistant'
     ? (message.toolCalls || []).filter(tc => tc.extra_data?.workshop?.kind === 'artifact_shared' && tc.extra_data?.workshop?.source === 'k' && tc.extra_data?.workshop?.artifacts?.length)
     : [];
-  const supportingShare = workshopGifts.length > 0 && workshopGifts.every(tc => tc.extra_data!.workshop.artifacts.every((item:{name:string}) => !/\.(png|jpe?g|webp|gif|html?|txt|md)$/i.test(item.name)));
+  const supportingShare = workshopGifts.length > 0 && workshopGifts.every(tc => tc.extra_data!.workshop.artifacts.every((item:{name:string}) => !/\.(png|jpe?g|webp|gif|svg|html?|txt|md)$/i.test(item.name)));
   const ordinaryToolCalls = message.role === 'assistant'
     ? (message.toolCalls || []).filter(tc => !workshopGifts.includes(tc) && tc.tool !== 'send_voice' && tc.tool !== 'ambient_event_link' && tc.extra_data?.xhs_comment !== true && !tc.extra_data?.lounge_visit && !tc.extra_data?.music_card && !tc.extra_data?.xhs_post_card && !tc.extra_data?.essay_card && !tc.extra_data?.reading_illustration && tc.extra_data?.attachment_kind !== 'music')
     : [];

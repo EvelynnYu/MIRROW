@@ -16,7 +16,9 @@ def frontier(service, record):
     except KeyError:
         return '', 'blocked', '原工单已不存在'
     if job['deleted'] or job['state']=='canceled':return '', 'blocked', '原工单已取消'
-    if record['segment']==0 and job['state']=='accepted':return 'opening', 'opening', ''
+    from .collection_inventory import pending
+    undecided = any(row['id']==job['id'] for row in pending(service.store))
+    if record['segment']==0 and job['state']=='accepted' and not undecided:return 'opening', 'opening', ''
     if not service.store.settings()['enabled']:return '', 'blocked', '工作坊已关闭'
     if job['state'] in ('paused','budget_paused','recovery_required','stopping'):
         return '', 'blocked', {'budget_paused':'工单预算暂停','recovery_required':'工具手现场需要核对',
@@ -35,7 +37,7 @@ def frontier(service, record):
             row=db.execute("SELECT max(seq) FROM messages WHERE job_id=? AND role='codex'",(job['id'],)).fetchone()
         if row and row[0]:return f"reply:{job['revision']}:{row[0]}", 'discussing', ''
         return '', 'blocked', '工具手回合结束，尚无可处理的方案或回复'
-    if job['plan'] and job['plan_version']!=job['confirmed_version'] and job['state'] not in ('discussing','executing'):
+    if job['plan'] and job['plan_version']!=job['confirmed_version'] and job['state'] not in ('discussing','executing','accepted'):
         return f"plan:{job['revision']}:{job['plan_version']}", 'discussing', ''
     if job['state'] in ('awaiting_review','accepted'):
         from .delivery_policy import job_status
@@ -157,7 +159,9 @@ async def run(service, identity):
         if outcome.get('status')!='success':return finish(service,record,'本轮未取得实际回应，现场保留')
         if not record['job_id']:return finish(service,record)
         if target=='opening' and service.store.job(record['job_id'])['state']=='accepted':
-            return finish(service,record)
+            from .collection_inventory import pending
+            if not any(row['id']==record['job_id'] for row in pending(service.store)):
+                return finish(service,record)
         fresh,_,blocked=frontier(service,record)
         if blocked:return finish(service,record,blocked)
         if fresh==target:

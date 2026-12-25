@@ -44,9 +44,10 @@ async def run_recoverable(messages, *, route, sources=None, task_id=None, max_ro
         sources,timeout=await asyncio.to_thread(resolve_chain,route)
         kwargs.setdefault("timeout_seconds",timeout)
     snapshot=current_snapshot()
-    if snapshot is None or not sources or not sources[0].get("selection",{}).get("managed",sources[0].get("selection",{}).get("inherited")) or route_role(route)!="internal" or category_for(route,snapshot[0].assignments) not in snapshot[0].policies:
+    category = None if snapshot is None else category_for(route, snapshot[0].assignments, snapshot[0].policies)
+    if snapshot is None or not sources or not sources[0].get("selection",{}).get("managed",sources[0].get("selection",{}).get("inherited")) or route_role(route)!="internal" or category not in snapshot[0].policies:
         return await run_structured_once(messages,route=route,sources=sources,task_id=task_id,**kwargs)
-    policy=snapshot[0].policies[category_for(route,snapshot[0].assignments)]
+    policy=snapshot[0].policies[category]
     job_id=current_job() or task_id or uuid.uuid4().hex
     phase_material = {"messages": messages, "revision": snapshot[2]}
     if kwargs.get("image_batch"):

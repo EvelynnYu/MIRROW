@@ -9,6 +9,8 @@ from windows_power_mcp.models import ExternalAlarm, PowerPolicy, WakeReason
 from windows_power_mcp.window_math import (
     apply_external_alarms,
     classify_wake,
+    has_imminent_alarm,
+    is_periodic_reboot_overdue,
     resolve_default_schedule_datetimes,
     resolve_plan_datetimes,
     resolve_window,
@@ -175,6 +177,32 @@ class WindowMathTests(unittest.TestCase):
                 "12:00",
                 "14:00",
             )
+
+    def test_is_periodic_reboot_overdue_and_has_imminent_alarm(self):
+        now = datetime(2026, 12, 20, 1, 30)
+        boot_old = now - timedelta(days=6)
+        policy = PowerPolicy(enabled=True, periodic_reboot_enabled=False, periodic_reboot_days=5)
+        self.assertFalse(is_periodic_reboot_overdue(policy, now, system_boot_time=boot_old))
+
+        policy.periodic_reboot_enabled = True
+        self.assertTrue(is_periodic_reboot_overdue(policy, now, system_boot_time=boot_old))
+        self.assertFalse(is_periodic_reboot_overdue(policy, now, system_boot_time=now - timedelta(days=4, hours=23)))
+
+        policy.last_real_reboot_at = (now - timedelta(days=2)).isoformat()
+        self.assertFalse(is_periodic_reboot_overdue(policy, now, system_boot_time=boot_old))
+
+        policy.last_real_reboot_at = (now - timedelta(days=5, minutes=1)).isoformat()
+        self.assertTrue(is_periodic_reboot_overdue(policy, now, system_boot_time=now))
+
+        alarms = [
+            ExternalAlarm(alarm_id="past", title="Past", trigger_at=(now - timedelta(minutes=1)).isoformat()),
+            ExternalAlarm(alarm_id="later", title="Later", trigger_at=(now + timedelta(minutes=20)).isoformat()),
+            ExternalAlarm(alarm_id="soon", title="Soon", trigger_at=(now + timedelta(minutes=10)).isoformat()),
+        ]
+        imminent = has_imminent_alarm(now, alarms, horizon_minutes=15)
+        self.assertIsNotNone(imminent)
+        self.assertEqual(imminent.alarm_id, "soon")
+        self.assertIsNone(has_imminent_alarm(now, [alarms[0], alarms[1]], horizon_minutes=15))
 
 
 if __name__ == "__main__":

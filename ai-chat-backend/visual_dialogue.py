@@ -17,18 +17,34 @@ from behavior_scheduler.vision_envelope import (
 logger = logging.getLogger(__name__)
 
 
+def _infer_media_kind(tool: str, source_key: str, explicit: Any = None) -> str:
+    if explicit:
+        return str(explicit)
+    key = str(source_key or "")
+    tname = str(tool or "")
+    if tname in {"eyes", "capture_camera"} or key in {"pc_camera", "mobile_front", "mobile_back"} or key.startswith(("camera", "home_cam")):
+        return "camera"
+    if tname in {"take_screenshot", "check_phone"} or key in {"pc_screen", "phone_screen"}:
+        return "screenshot"
+    return "other"
+
+
 def tool_visual_images(receipt: dict[str, Any]) -> list[dict[str, Any]]:
     """Extract only fresh, unanalyzed tool images, retaining exact source IDs."""
     extra = receipt.get("extra_data") or {}
     if extra.get("vision_analyzed") is True:
         return []
-    images = [item for item in extra.get("images") or []
-              if isinstance(item, dict) and item.get("image_url")]
+    tool = str(receipt.get("tool") or "tool")
+    images = [
+        {**item, "media_kind": _infer_media_kind(tool, str(item.get("source_key") or ""), item.get("media_kind"))}
+        for item in extra.get("images") or []
+        if isinstance(item, dict) and item.get("image_url")
+    ]
     if not images and extra.get("image_base64"):
-        tool = str(receipt.get("tool") or "tool")
         images = [{
             "source_key": tool, "label": receipt.get("description") or tool,
             "image_url": "data:image/jpeg;base64," + extra["image_base64"],
+            "media_kind": _infer_media_kind(tool, tool),
         }]
     return images
 
@@ -72,6 +88,63 @@ async def generate_visual_dialogue(
         + "\n" + build_vision_contract(sources, allow_tools=allow_tools)
     )})
     request = [*messages, {"role": "user", "content": content}]
+
+    from api_sources.availability import readiness
+    from api_sources.message_sources import public_receipt
+    from api_sources.trusted_media import get_trusted_media_policy, resolve_trusted_chain
+
+    policy = get_trusted_media_policy()
+    kinds = [_infer_media_kind("", str(img.get("source_key") or ""), img.get("media_kind")) for img in images]
+    trusted_required = bool(
+        policy.visual_enabled and any(
+            (kind == "camera" and policy.protect_camera)
+            or (kind == "screenshot" and policy.protect_screenshots)
+            for kind in kinds
+        )
+    )
+    if trusted_required:
+        from llm_client import call_trusted_visual_source
+
+        for source in resolve_trusted_chain("visual"):
+            if not readiness(source, terminal=True)["eligible"]:
+                continue
+            try:
+                raw = await call_trusted_visual_source(
+                    deepcopy(request), source, response_format=VISION_RESPONSE_FORMAT
+                )
+                envelope = parse_vision_envelope(raw.get("content", ""), [s["key"] for s in sources])
+                if envelope is None:
+                    logger.warning("Trusted visual dialogue rejected: %s", vision_response_diagnostics(
+                        raw.get("content", ""), [s["key"] for s in sources],
+                    ))
+                    raise ValueError("Invalid visual dialogue envelope")
+                if not allow_tools and (envelope["tool_calls"] or envelope["action_blocks"]):
+                    raise ValueError("Tool actions returned in final-expression stage")
+                station, m = source["station"], source["model"]
+                receipt = public_receipt({
+                    "station_id": station["id"],
+                    "station_name": station["name"],
+                    "model": m["model"],
+                    "model_label": m["label"],
+                    "source_id": m["id"],
+                    "ordinal": source.get("ordinal", 1),
+                })
+                return {
+                    "content": envelope["natural_language"],
+                    "reasoning": raw.get("reasoning") or "",
+                    "tool_calls": envelope["tool_calls"],
+                    "vision_envelope": envelope,
+                    "model_source": receipt,
+                }
+            except Exception as exc:
+                logger.warning(
+                    "Trusted visual source %s failed (%s)",
+                    (source.get("model") or {}).get("id", "?"),
+                    type(exc).__name__,
+                )
+        if policy.visual_fallback == "block":
+            raise ValueError("信任视觉渠道均不可用，已拦截实拍画面以防经普通中转站发送")
+
     for model in ("flash-vision", "glm"):
         try:
             raw = await call_llm_api_visual(deepcopy(request), model, response_format=VISION_RESPONSE_FORMAT)

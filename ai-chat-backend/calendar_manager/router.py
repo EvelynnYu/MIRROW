@@ -5,13 +5,15 @@ REST API + WebSocket 端点
 前缀: /api/calendar
 """
 import logging
-from datetime import datetime
+from datetime import date, datetime
 from typing import Optional
 
-from fastapi import APIRouter, WebSocket, WebSocketDisconnect, Query
+from fastapi import APIRouter, HTTPException, WebSocket, WebSocketDisconnect, Query
+from pydantic import BaseModel
 
 from .models import CalendarEventCreateRequest, CalendarEventUpdateRequest
 from .manager import get_global_calendar_manager
+from .period_records import change_period_range, get_period_summary
 
 logger = logging.getLogger(__name__)
 
@@ -71,8 +73,13 @@ async def update_event(event_id: str, req: CalendarEventUpdateRequest):
 
 @router.delete("/events/{event_id}")
 async def delete_event(event_id: str):
-    """删除日历事件"""
+    """删除日历事件（禁止删除系统内置节日与节气）"""
     mgr = get_global_calendar_manager()
+    existing = mgr.get_event(event_id)
+    if existing is None:
+        return {"error": "事件不存在"}, 404
+    if existing.creator == "system" and existing.event_type in ("festival", "solar_term", "rest_day"):
+        raise HTTPException(status_code=400, detail="系统内置节日、节气与休息日不可删除")
     success = mgr.delete_event(event_id)
     if not success:
         return {"error": "事件不存在"}, 404
@@ -85,6 +92,11 @@ async def delete_event(event_id: str):
 @router.get("/month/{year}/{month}")
 async def get_month_events(year: int, month: int):
     """获取指定月份每天的事件映射"""
+    try:
+        from . import festivals
+        festivals.ensure_synced()
+    except Exception as exc:
+        logger.debug(f"按月查询前双轨同步跳过: {exc}")
     mgr = get_global_calendar_manager()
     events_by_day = mgr.get_month_events(year, month)
     return {
@@ -120,6 +132,17 @@ async def sync_rest_days(year: int = None):
     await mgr.broadcast_update()
     return {"synced": count}
 
+
+@router.post("/festivals/sync")
+async def sync_festivals(force: bool = False):
+    """手动触发公历节日、农历传统节日与重要节气双轨同步"""
+    from . import festivals
+
+    result = festivals.ensure_synced(force=force)
+    mgr = get_global_calendar_manager()
+    await mgr.broadcast_update()
+    return {"success": True, **result}
+
 @router.get("/rest-day/today")
 async def check_rest_day_today():
     """查询今天是否为休息日"""
@@ -128,6 +151,35 @@ async def check_rest_day_today():
 
 
 # ── 生理期查询 ───────────────────────────────────────
+
+class PeriodRange(BaseModel):
+    start: date
+    end: date
+
+
+@router.get("/period/summary")
+def period_summary():
+    return get_period_summary()
+
+
+async def _change_range(period: PeriodRange, *, remove: bool):
+    try:
+        change_period_range(period.start, period.end, remove=remove)
+    except ValueError as exc:
+        raise HTTPException(status_code=422, detail=str(exc)) from exc
+    await get_global_calendar_manager().broadcast_update()
+    return {"success": True}
+
+
+@router.put("/period/range")
+async def mark_period_range(period: PeriodRange):
+    return await _change_range(period, remove=False)
+
+
+@router.delete("/period/range")
+async def unmark_period_range(period: PeriodRange):
+    return await _change_range(period, remove=True)
+
 
 @router.get("/period/active")
 async def check_period_active():
@@ -174,6 +226,16 @@ async def calendar_websocket(ws: WebSocket):
     mgr = get_global_calendar_manager()
     await ws.accept()
     mgr.add_connection(ws)
+    try:
+        from . import festivals
+        festivals.ensure_synced()
+    except Exception as exc:
+        logger.debug(f"WS 接入双轨同步跳过: {exc}")
+    try:
+        from . import reminder_scheduler
+        reminder_scheduler.schedule_ws_connect_check()
+    except Exception:
+        pass
     try:
         while True:
             # 保持连接，接收客户端的 keepalive 或忽略消息

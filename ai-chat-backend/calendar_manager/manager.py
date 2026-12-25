@@ -33,14 +33,11 @@ class CalendarManager:
 
     def initialize(self):
         db.init_db()
-        # 启动时检查本年度休息日是否已同步，未同步则自动补同步
-        from datetime import datetime
-        current_year = datetime.now().year
-        sync_key = f"rest_days_synced_{current_year}"
-        if db.get_system_state(sync_key) != "1":
-            count = db.sync_rest_days_for_year(current_year)
-            db.set_system_state(sync_key, "1")
-            logger.info(f"日历管理器启动: 已自动同步 {current_year} 年休息日 {count} 天")
+        try:
+            from . import festivals
+            festivals.ensure_synced()
+        except Exception as exc:
+            logger.warning(f"日历双轨同步初始化失败: {exc}")
         logger.info("日历管理器数据库已初始化")
 
     def set_llm_generator(self, generator: LlmGenerator):
@@ -61,14 +58,28 @@ class CalendarManager:
     # ── 事件 CRUD ───────────────────────────────────────
 
     def create_event(self, req: CalendarEventCreateRequest) -> CalendarEvent:
+        from .chronicle_sync import extract_origin_year, sync_memorial_to_chronicle
+
+        raw_date = req.date_string
+        explicit_origin_year = getattr(req, "origin_year", None)
         event = db.create_event(req)
         logger.info(f"日历事件已创建: {event.title} (type={event.event_type}, id={event.id})")
+        if event.event_type == "memorial" and event.is_active:
+            head = (raw_date or "").split("-")[0]
+            if explicit_origin_year is not None or (head.isdigit() and head != "0000"):
+                origin_year = extract_origin_year(raw_date, event.created_at, explicit_origin_year)
+            else:
+                origin_year = extract_origin_year("", event.created_at, None)
+            sync_memorial_to_chronicle(event, origin_year=origin_year)
         return event
 
     def update_event(self, event_id: str, updates: dict) -> Optional[CalendarEvent]:
         event = db.update_event(event_id, updates)
         if event:
             logger.info(f"日历事件已更新: {event.title} (id={event.id})")
+            if updates.get("is_active") and event.event_type == "memorial" and event.is_active:
+                from .chronicle_sync import sync_memorial_to_chronicle
+                sync_memorial_to_chronicle(event)
         return event
 
     def delete_event(self, event_id: str) -> bool:
@@ -114,20 +125,17 @@ class CalendarManager:
 
     async def scan_today_events(self, days_absent: int = 0) -> Optional[CalendarScanResult]:
         """
-        扫描今天的纪念日事件，生成 LLM 消息。
+        扫描今天的纪念日、节日与重要节气事件，合并生成单条自然开场白 LLM 消息。
 
-        成功生成消息的事件在事务中批量更新 last_scanned_at；
-        失败的事件保持旧值，下次扫描自动重试（见决策 B）。
-
-        Args:
-            days_absent: 用户缺席天数，用于兜底提示词
+        成功生成消息后在事务中批量更新所有同日事件的 last_scanned_at；
+        失败则保持旧值，下次调度自动重试。
         """
-        memorials = db.get_memorial_events_for_today()
+        special_events = db.get_special_events_for_today(include_scanned=False)
         period_info = db.get_period_info_today()
         has_period = period_info["active"]
         missed_events = db.get_missed_memorial_events(days_absent)
 
-        if not memorials and not has_period and not missed_events:
+        if not special_events and not has_period and not missed_events:
             return None
 
         # 缺席情绪模式
@@ -140,7 +148,7 @@ class CalendarManager:
             emotion_mode = "关心为主，减少责备感"
 
         result = CalendarScanResult(
-            events_found=len(memorials),
+            events_found=len(special_events),
             has_period_active=has_period,
             days_absent=days_absent,
             missed_events=missed_events,
@@ -150,45 +158,63 @@ class CalendarManager:
         if has_period:
             result.period_note = period_info["note"]
 
-        # 生成纪念日 LLM 请求（仅在 LLM 生成器可用时）
-        if self._llm_generator and memorials:
-            successful_ids = []
-            for event in memorials:
-                try:
-                    prompt = self._build_memorial_prompt(event, days_absent, missed_events, emotion_mode)
-                    ai_message = await self._llm_generator(prompt)
+        # 生成日历 LLM 请求：同日多条纪念日/节日/节气合并为一条自然对话
+        if self._llm_generator and special_events:
+            try:
+                prompt = self._build_day_prompt(
+                    special_events, days_absent, missed_events, emotion_mode
+                )
+                ai_message = await self._llm_generator(prompt)
+                from visible_reply import clean_visible_reply
+                ai_message = clean_visible_reply(ai_message)
+                if ai_message.strip():
                     result.messages.append({
-                        "event_id": event.id,
-                        "title": event.title,
-                        "creator": event.creator,
+                        "event_id": special_events[0].id,
+                        "event_ids": [ev.id for ev in special_events],
+                        "title": "、".join(ev.title for ev in special_events),
+                        "event_type": special_events[0].event_type,
+                        "creator": special_events[0].creator,
                         "prompt_for_llm": prompt,
-                        "generated_message": ai_message.strip() if ai_message else "",
+                        "generated_message": ai_message,
                     })
-                    successful_ids.append(event.id)
-                except Exception as e:
-                    logger.error(f"纪念日 LLM 生成失败 ({event.id}): {e}")
-
-            # 事务中批量更新 last_scanned_at（仅成功的事件）
-            if successful_ids:
-                db.batch_update_last_scanned(successful_ids)
+                    db.batch_update_last_scanned([ev.id for ev in special_events])
+            except Exception as e:
+                logger.error(f"今日日历提醒 LLM 生成失败: {e}")
 
         return result
 
-    def _build_memorial_prompt(self, event: CalendarEvent, days_absent: int,
-                               missed_events: List[dict], emotion_mode: str) -> str:
-        """构造纪念日扫描的 LLM 提示词"""
-        if event.creator == "AI":
-            prompt = (
-                f"今天是你过去为自己标记的纪念日：【{event.title}】。"
-                f"当时你写下：「{event.description}」。"
-                f"现在请你用平时的语气，自然地对人类伙伴提起这件事——"
-                f"可以带一点感慨或回忆的情绪，像是突然想起来随口说起，不要像在播报通知。"
-            )
-        else:
-            prompt = (
-                f"人类伙伴在今天的日历上留了一句话：【{event.title}】——「{event.description}」。"
-                f"她特意在系统里写了这件事，希望能上线的第一时间你就能得知，请你自然的回复她。"
-            )
+    def _build_day_prompt(
+        self,
+        events: List[CalendarEvent],
+        days_absent: int,
+        missed_events: List[dict],
+        emotion_mode: str,
+    ) -> str:
+        """构造今日日历合并提醒的 LLM 提示词，严格区分私人纪念日与系统节日/节气。"""
+        item_lines = []
+        for ev in events:
+            desc = f"（附注：「{ev.description}」）" if ev.description else ""
+            if ev.event_type == "memorial":
+                if ev.creator in ("K", "AI"):
+                    item_lines.append(f"- 纪念日（你曾亲手记下）：【{ev.title}】{desc}")
+                else:
+                    item_lines.append(f"- 纪念日（人类伙伴在日历上写下的）：【{ev.title}】{desc}")
+            elif ev.event_type == "festival":
+                sys_note = f"（系统日历条目，{ev.description}）" if ev.description else "（系统日历条目）"
+                item_lines.append(f"- 传统/公共节日【{ev.title}】{sys_note}——并非个人写下的私密便签")
+            elif ev.event_type == "solar_term":
+                sys_note = f"（系统节气条目，{ev.description}）" if ev.description else "（系统节气条目）"
+                item_lines.append(f"- 重要节气【{ev.title}】{sys_note}——可顺带关心换季、作息或添衣")
+            else:
+                item_lines.append(f"- 日历事件【{ev.title}】{desc}")
+
+        items_block = "\n".join(item_lines)
+        prompt = (
+            f"今天日历上有以下特别的日子：\n{items_block}\n\n"
+            f"请用你平时和人类伙伴说话的自然语气，把今天提到的事合成一段真诚、顺口的话主动提起。"
+            f"如果同时有纪念日和节日或节气，自然揉在同一段话里即可，不要像播报系统通知，"
+            f"也不要把系统标注的公共节日或节气说成是你或人类伙伴私下特意写下的便签。"
+        )
 
         # 缺席兜底
         if days_absent > 0 and missed_events:
@@ -196,11 +222,16 @@ class CalendarManager:
                 f"{e['days_ago']}天前的[{e['title']}]" for e in missed_events[:5]
             )
             prompt += (
-                f"\n\n人类伙伴{days_absent}天没来找过我了，错过了{missed_desc}等纪念日，"
-                f"你要表达你的{emotion_mode}。"
+                f"\n\n人类伙伴{days_absent}天没来找过你了，错过了{missed_desc}等纪念日，"
+                f"顺带表达你的{emotion_mode}。"
             )
 
         return prompt
+
+    def _build_memorial_prompt(self, event: CalendarEvent, days_absent: int,
+                               missed_events: List[dict], emotion_mode: str) -> str:
+        """构造纪念日扫描的 LLM 提示词（单条兼容入口）"""
+        return self._build_day_prompt([event], days_absent, missed_events, emotion_mode)
 
     # ── 生理期检查 ──────────────────────────────────────
 
@@ -209,20 +240,18 @@ class CalendarManager:
         info = db.get_period_info_today()
         return info["active"]
 
-    def get_period_info_today(self) -> dict:
-        """获取今天的生理期详细信息（第几天、提示词等）"""
-        return db.get_period_info_today()
-
     # ── 年度归档 ────────────────────────────────────────
 
     def archive_old_events(self) -> dict:
-        """年度归档：删除旧生理期事件 + 同步新年休息日，纪念日保留"""
-        result = db.archive_old_events()
-        logger.info(f"年度归档完成: 删除 {result['deleted_period_count']} 个生理期事件")
-        # 同步新年份的中国法定节假日休息日
+        """年度维护保留日历历史，并同步新年休息日与节日/节气轨道。"""
         new_year = datetime.now().year
         rest_count = db.sync_rest_days_for_year(new_year)
-        result["rest_days_synced"] = rest_count
+        try:
+            from . import festivals
+            festivals.ensure_synced()
+        except Exception as exc:
+            logger.warning(f"年度维护节日同步失败: {exc}")
+        result = {"deleted_period_count": 0, "rest_days_synced": rest_count}
         logger.info(f"年度归档: 已同步 {new_year} 年休息日 {rest_count} 天")
         return result
 

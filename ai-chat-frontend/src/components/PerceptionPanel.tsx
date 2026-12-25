@@ -1,6 +1,6 @@
 import React, { useState, useEffect, useCallback } from 'react';
-import { getApiBase, getPlatform } from '../config';
-import { useSentinelStatus, usePerceptionSettings, useSentinelToggle, useSentinelAutoRefresh, useHrDevices } from '../hooks/useSentinel';
+import { getApiBase } from '../config';
+import { useSentinelStatus, usePerceptionSettings, useSentinelAutoRefresh } from '../hooks/useSentinel';
 import {
   SOURCE_GROUP_META,
   formatBehaviorState,
@@ -20,14 +20,6 @@ import './PerceptionPanel.css';
 
 interface Props { show: boolean; onClose: () => void; }
 type TabId = 'overview' | 'health' | 'baseline' | 'deviations' | 'triggers' | 'records' | 'thresholds' | 'settings';
-
-interface HrScanDevice {
-  source?: string;
-  address: string;
-  name?: string;
-  has_hr_service?: boolean;
-  rssi?: number;
-}
 
 interface DeviationItem {
   timestamp: string;
@@ -85,8 +77,6 @@ const TABS: { id: TabId; label: string }[] = [
   { id: 'thresholds', label: '提醒灵敏度' },
   { id: 'settings', label: '偏好设置' },
 ];
-
-const isMobile = getPlatform() === 'mobile';
 
 function fmtAgo(iso: string): string {
   try {
@@ -152,21 +142,16 @@ export const PerceptionPanel: React.FC<Props> = ({ show, onClose }) => {
   const [tab, setTab] = useState<TabId>('overview');
   const { status, refetch } = useSentinelStatus();
   const { settings, saveSettings } = usePerceptionSettings();
-  const { reconnectHr } = useSentinelToggle();
   const [st, setSt] = useState({ today: 0, outing: 0, avg7d: 0 });
   const [baseline, setBaseline] = useState<BaselineData | null>(null);
   const [sleepData, setSleepData] = useState<{ date: string; sleep_min: number } | null>(null);
-  const [healthExp, setHealthExp] = useState<Record<string, boolean>>({ hr: true, steps: false, sleep: false, gps: false });
+  const [healthExp, setHealthExp] = useState<Record<string, boolean>>({ steps: false, sleep: false, gps: false });
   const [recDate, setRecDate] = useState(new Date().toISOString().slice(0, 10));
   const [recEvents, setRecEvents] = useState<SentinelEventRecord[]>([]);
   const [recOffset, setRecOffset] = useState(0);
   const [recTotal, setRecTotal] = useState(0);
   const [recLoading, setRecLoading] = useState(false);
   const [expandedSrc, setExpandedSrc] = useState<string | null>(null);
-  const { scanPc, scanMobile } = useHrDevices();
-  const [hrDevices, setHrDevices] = useState<HrScanDevice[]>([]);
-  const [hrScanning, setHrScanning] = useState(false);
-  const [showHrGuide, setShowHrGuide] = useState(false);
   const [toastMsg, setToastMsg] = useState('');
   const [triggers, setTriggers] = useState<TriggerData | null>(null);
   const [deviationData, setDeviationData] = useState<DeviationData | null>(null);
@@ -174,27 +159,6 @@ export const PerceptionPanel: React.FC<Props> = ({ show, onClose }) => {
   const showToast = (m: string, dur = 3000) => {
     setToastMsg(m);
     setTimeout(() => setToastMsg(''), dur);
-  };
-
-  const scanHr = async (which: 'pc' | 'mobile') => {
-    if (hrDevices.length > 0) { setHrDevices([]); return; }
-    setHrScanning(true);
-    setHrDevices([]);
-    try {
-      const d = which === 'pc' ? await scanPc() : await scanMobile();
-      if (d.success) {
-        setHrDevices((d.devices || []) as HrScanDevice[]);
-        if (!(d.devices || []).length) showToast('暂未发现可配对手环，请先打开蓝牙完成系统配对');
-      } else {
-        showToast(`❌ ${d.error || '扫描失败'}`);
-      }
-    } catch { showToast('❌ 扫描失败'); }
-    setHrScanning(false);
-  };
-
-  const selectHr = (dev: HrScanDevice) => {
-    saveSettings({ ...settings, hr_device: { mac: dev.address, name: dev.name || '' } });
-    showToast(`✅ 已选中：${dev.name || '穿戴设备'}`);
   };
 
   const fetchHealth = useCallback(async () => {
@@ -551,7 +515,7 @@ export const PerceptionPanel: React.FC<Props> = ({ show, onClose }) => {
                 <div className="sentinel-hero-head">
                   <div>
                     <div className="sentinel-hero-title">
-                      {status.running ? 'K 正在安静留意你的日常节奏' : '生活感知目前处于休眠状态'}
+                      {status.running ? 'AI 正在安静留意你的日常节奏' : '生活感知目前处于休眠状态'}
                     </div>
                     <div className="sentinel-hero-sub">
                       每 {status.tick_interval} 秒轻声巡检一次 · 今日轻声提醒 {status.recent_alerts?.length || 0} 次
@@ -631,91 +595,6 @@ export const PerceptionPanel: React.FC<Props> = ({ show, onClose }) => {
           {tab === 'health' && (
             <div className="sentinel-list-stack" style={{ gap: 12 }}>
               <MiBandPanel />
-
-              <MetricCard
-                label="手环心率"
-                icon="♡"
-                stateValue={status?.hr_connection || 'unknown'}
-                expanded={healthExp.hr}
-                onToggle={() => setHealthExp(p => ({ ...p, hr: !p.hr }))}
-                actions={(
-                  <button
-                    type="button"
-                    className="sentinel-btn"
-                    onClick={async () => {
-                      const result = await reconnectHr();
-                      showToast(result?.success ? '✅ 心率已刷新' : `❌ 刷新失败：${result?.error || '设备暂未响应'}`);
-                      setTimeout(() => { refetch(); }, 3000);
-                    }}
-                  >
-                    刷新读数
-                  </button>
-                )}
-              >
-                {status?.hr_last_reading != null ? (
-                  <div className="sentinel-big-num">
-                    {Math.round(status.hr_last_reading)}
-                    <small>次/分{status.hr_last_reading_time ? ` · 采集于 ${fmtAgo(status.hr_last_reading_time)}` : ''}</small>
-                  </div>
-                ) : (
-                  <p className="sentinel-subcopy">暂未读到心率；当电脑未直连手环时，将由手机端每 5 分钟自动接管同步。</p>
-                )}
-
-                <div className="sentinel-subcopy" style={{ color: 'inherit' }}>
-                  当前设备：{settings.hr_device?.mac
-                    ? <strong>{settings.hr_device.name || '已配对手环'}（尾号 {settings.hr_device.mac.slice(-5)}）</strong>
-                    : '尚未选定手环，请先扫描配对'}
-                </div>
-
-                <div className="sentinel-btn-row">
-                  {isMobile ? (
-                    <button type="button" className="sentinel-btn" disabled={hrScanning} onClick={() => void scanHr('mobile')}>
-                      查看手机已配对设备
-                    </button>
-                  ) : (
-                    <button type="button" className="sentinel-btn" disabled={hrScanning} onClick={() => void scanHr('pc')}>
-                      扫描周边穿戴设备
-                    </button>
-                  )}
-                  <button
-                    type="button"
-                    className="sentinel-btn"
-                    onClick={async () => {
-                      const r = await reconnectHr();
-                      showToast(r?.success ? `✅ 连接成功${r.heart_rate ? ` · ${Math.round(r.heart_rate)} 次/分` : ''}` : `❌ ${r?.error || '连接失败'}`, 8000);
-                      setTimeout(refetch, 2000);
-                    }}
-                  >
-                    测试连接
-                  </button>
-                </div>
-
-                {hrScanning && <p className="sentinel-subcopy">正在搜索附近的蓝牙穿戴设备（约需 6 秒）…</p>}
-
-                {hrDevices.map(d => (
-                  <button
-                    key={(d.source || '') + d.address}
-                    type="button"
-                    className={`sentinel-btn${settings.hr_device?.mac === d.address ? ' active' : ''}`}
-                    style={{ justifyContent: 'space-between', display: 'flex', width: '100%' }}
-                    onClick={() => selectHr(d)}
-                  >
-                    <span>{d.has_hr_service ? '♡ ' : ''}{d.name || '穿戴设备'}</span>
-                    <span style={{ opacity: 0.65 }}>{d.address.slice(-8)}{d.rssi != null ? ` · 信号 ${d.rssi}` : ''}</span>
-                  </button>
-                ))}
-
-                <button type="button" className="sentinel-subcopy" style={{ border: 'none', background: 'transparent', textAlign: 'left', cursor: 'pointer', padding: 0 }} onClick={() => setShowHrGuide(!showHrGuide)}>
-                  配对说明 {showHrGuide ? '▴' : '▾'}
-                </button>
-                {showHrGuide && (
-                  <ol className="sentinel-subcopy" style={{ paddingLeft: 18, margin: 0 }}>
-                    <li>在手环配套 App 中开启「心率广播」功能。</li>
-                    <li>在手机或电脑的系统蓝牙设置中先完成一次配对，确保能拿到稳定的设备地址。</li>
-                    <li>回到此处扫描选中设备，轻点「测试连接」确认成功读出心率数值。</li>
-                  </ol>
-                )}
-              </MetricCard>
 
               <MetricCard
                 label="每日步数"

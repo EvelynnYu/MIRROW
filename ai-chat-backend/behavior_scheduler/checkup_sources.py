@@ -46,7 +46,7 @@ class CheckupVisualSource(BaseTool):
                 except Exception as exc:
                     logging.getLogger(__name__).warning("Phone preview save failed (%s)", type(exc).__name__)
             label = result.get("label") or self.label
-            image = {"source_key": self.name, "label": label, "image_url": result["image_url"]}
+            image = {"source_key": self.name, "label": label, "image_url": result["image_url"], "media_kind": "screenshot"}
             if attachment:
                 image["attachment"] = attachment
             return ToolResult(
@@ -60,7 +60,8 @@ class CheckupVisualSource(BaseTool):
         if res.status != ToolStatus.SUCCESS or not images or not images[0].get("image_url"):
             return ToolResult(ToolStatus.ERROR, "", error=getattr(res, "error", None) or f"{self.label}未取得画面")
         first = dict(images[0])
-        image = {"source_key": self.name, "label": first.get("label") or self.label, "image_url": first["image_url"]}
+        media_kind = "camera" if self.name in DEVICES else "screenshot"
+        image = {"source_key": self.name, "label": first.get("label") or self.label, "image_url": first["image_url"], "media_kind": media_kind}
         attachment = extra.get("attachment")
         if attachment:
             image["attachment"] = attachment

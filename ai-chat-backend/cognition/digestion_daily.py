@@ -3,7 +3,7 @@ import asyncio
 import json
 from datetime import datetime
 from . import books, brief, maintenance, digestion, digestion_materials, digestion_habits
-from .digestion_prompt import BOOK_NAMES, VERSION, WRITING_TASK, identity, messages
+from .digestion_prompt import BOOK_NAMES, VERSION, WRITING_TASK, habit_writing_task, identity, messages
 from .daily_resume import lane_receipt
 from . import habit_book_materials, habit_book_progress
 
@@ -66,7 +66,6 @@ async def run(rows, *, path, rid, source_date, session_id, evidence, other_evide
         report(domain, 'running')
         try:
             def prepare():
-                packets = [p for p in state.get('habit_context', {}).get('packets', []) if p['domain'] == domain]
                 findings = []
                 if not integrated:
                     from .habit_discovery import feedback
@@ -76,15 +75,13 @@ async def run(rows, *, path, rid, source_date, session_id, evidence, other_evide
                     from .period_growth import due_period_background
                     period_evidence = due_period_background(source_date, domain)
                 evidence = digestion_materials.sources(context['evidence'],
-                    *(f['evidence'] for f in findings), *(p['evidence'] for p in packets),
+                    *(f['evidence'] for f in findings),
                     period_evidence)
                 material = digestion_materials.prepare(domain, evidence, context['memory'], context['brief'],
                                                        source_date, findings)
-                if integrated:
-                    habit_book_materials.attach(material, packets)
                 material['payload']['writing_task'] = ('写下这次要更新的《世界书》稳定事实、背景或约定词条；个人情感与单日经过留给其他书或记忆库。没有变化就返回 {"changes":[]}。'
                     if domain == 'world' else WRITING_TASK.format(book=BOOK_NAMES[domain]))
-                material['messages'] = messages(context['persona'], material['payload'], integrated_habits=integrated)
+                material['messages'] = messages(context['persona'], material['payload'], integrated_habits=False)
                 return material
             from llm_usage_scope import usage_scope
             with usage_scope('cognition_daily_' + domain):
@@ -92,11 +89,6 @@ async def run(rows, *, path, rid, source_date, session_id, evidence, other_evide
                                               session_id=session_id, prepare=prepare)
             state['lane_results'][domain] = lane_receipt(result)
             state['items'] = list(dict.fromkeys([*state['items'], *result['items']]))
-            if integrated and not result.get('pending_changes'):
-                for packet in state['habit_context']['packets']:
-                    if packet['domain'] == domain:
-                        packet.update(status='completed', digestion_run_id=result['id'])
-                habit_book_materials.counts(state)
             if domain == 'self':
                 state['lane_results']['interest'] = lane_receipt(result)
                 report('interest', result['status'])
@@ -111,6 +103,132 @@ async def run(rows, *, path, rid, source_date, session_id, evidence, other_evide
                 errors['interest'] = errors[domain]; report('interest', 'error')
         if progress_cb:
             progress_cb()
+    if integrated:
+        packets = state.get('habit_context', {}).get('packets', [])
+        if not packets:
+            report('habit', 'not_triggered')
+        else:
+            report('habit', 'running')
+            habit_items, habit_errors, habit_pending, habit_accepted = [], [], [], 0
+            for packet in packets:
+                if packet.get('status') == 'completed':
+                    for b in packet.get('batches', []):
+                        for iid in b.get('items', []):
+                            if iid not in habit_items:
+                                habit_items.append(iid)
+                    continue
+                if 'batches' not in packet:
+                    packet['batches'] = habit_book_materials.partition_packet(packet)
+                    save()
+                domain = packet['domain']
+                if domain not in books.DOMAINS:
+                    continue
+                for batch in packet['batches']:
+                    if batch.get('status') == 'completed':
+                        for iid in batch.get('items', []):
+                            if iid not in habit_items:
+                                habit_items.append(iid)
+                        continue
+                    def prepare_batch(domain=domain, pkt=packet, b=batch):
+                        material = digestion_materials.prepare(domain, b['evidence'], [], context['brief'], source_date)
+                        batch_view = {
+                            **{k: pkt[k] for k in ('subject_id', 'dimension', 'first_material_date',
+                                                   'due_date', 'checkpoint_day', 'previous_checkpoint_day')},
+                            **b,
+                        }
+                        habit_book_materials.attach(material, [batch_view])
+                        material['payload']['writing_task'] = habit_writing_task(domain)
+                        material['messages'] = messages(context['persona'], material['payload'], integrated_habits=True)
+                        return material
+                    try:
+                        from llm_usage_scope import usage_scope
+                        with usage_scope('cognition_habit_' + domain):
+                            result = await digestion.run(
+                                domain, llm, daily_id=rid, source_date=source_date, session_id=session_id,
+                                prepare=prepare_batch,
+                                run_key={
+                                    'kind': 'habit_batch',
+                                    'subject_id': packet['subject_id'],
+                                    'dimension': packet['dimension'],
+                                    'checkpoint_day': packet['checkpoint_day'],
+                                    'batch_index': batch['batch_index'],
+                                    'batch_count': batch['batch_count'],
+                                    'batch_dates': batch['batch_dates'],
+                                },
+                            )
+                        for iid in result['items']:
+                            if iid not in state['items']:
+                                state['items'].append(iid)
+                            if iid not in habit_items:
+                                habit_items.append(iid)
+                        if result.get('pending_changes'):
+                            batch.update(
+                                status='completed_with_rejections',
+                                digestion_run_id=result['id'],
+                                items=result['items'],
+                                pending_changes=result['pending_changes'],
+                            )
+                            habit_pending.extend(result['pending_changes'])
+                            habit_accepted += result.get('accepted_change_count', 0)
+                            save()
+                            break
+                        batch.update(status='completed', digestion_run_id=result['id'], items=result['items'])
+                        batch.pop('error_code', None)
+                        batch.pop('pending_changes', None)
+                        save()
+                    except asyncio.CancelledError:
+                        state.update(status='interrupted')
+                        report('habit', 'interrupted')
+                        raise
+                    except Exception as exc:
+                        code = getattr(exc, 'code', 'call_failed')
+                        batch.update(status='error', error_code=code)
+                        habit_errors.append({
+                            'domain': domain,
+                            'dimension': packet['dimension'],
+                            'batch_index': batch['batch_index'],
+                            'type': type(exc).__name__,
+                            'code': code,
+                        })
+                        save()
+                        break
+                if packet['batches'] and all(b.get('status') == 'completed' for b in packet['batches']):
+                    packet.update(
+                        status='completed',
+                        digestion_run_ids=[b['digestion_run_id'] for b in packet['batches']],
+                        digestion_run_id=packet['batches'][-1]['digestion_run_id'],
+                    )
+                    habit_book_materials.counts(state)
+                    save()
+            habit_book_materials.counts(state)
+            if habit_errors:
+                errors['habit'] = {
+                    'type': habit_errors[0]['type'],
+                    'code': habit_errors[0]['code'],
+                    'message': '跨日习惯分批消化未全部完成；已完成批次与原返回保留待核查',
+                }
+                state['lane_results']['habit'] = {
+                    'status': 'error',
+                    'items': habit_items,
+                    'batch_errors': habit_errors,
+                }
+                report('habit', 'error')
+            elif habit_pending:
+                state['lane_results']['habit'] = {
+                    'status': 'completed_with_rejections',
+                    'items': habit_items,
+                    'pending_changes': habit_pending,
+                    'accepted_change_count': habit_accepted,
+                }
+                report('habit', 'completed_with_rejections')
+            else:
+                state['lane_results']['habit'] = {
+                    'status': 'completed',
+                    'items': habit_items,
+                }
+                report('habit', 'completed')
+            if progress_cb:
+                progress_cb()
     report('brief', 'running')
     try:
         state['brief'] = await brief.refresh(llm, source_date=source_date)

@@ -32,6 +32,8 @@ def classify(path):
         return 'image'
     if suffix in {'.txt', '.md'}:
         return 'text'
+    if suffix == '.svg':
+        return 'static_card'
     if suffix in {'.html', '.htm'}:
         parser = CardParser()
         try:
@@ -73,7 +75,7 @@ def basic_checks(path, kind):
 def group_status(reports):
     reports = list(reports)
     ready = bool(reports) and all(row and row.get('status') in ('completed', 'skipped') for row in reports)
-    light = ready and all(row['status'] == 'skipped' for row in reports)
+    light = ready and all(row['status'] == 'skipped' and (row.get('body') or {}).get('review_mode') not in ('disabled', 'on_demand') for row in reports)
     return {'review_ready': ready, 'lightweight_ready': light}
 
 
@@ -99,32 +101,40 @@ def review_progress(reports):
     ready = group_status(reports)
     if ready['review_ready']:
         light = ready['lightweight_ready']
-        return {'phase':'ready', 'label':'已交付 · 可欣赏' if light else '质检已返回 · 等 AI 验收',
+        label = '已交付 · 可欣赏' if light else '质检已返回 · 等 AI 验收'
+        if any((row.get('body') or {}).get('review_mode') in ('disabled', 'on_demand') for row in reports):
+            label = '已交付 · 待 AI 查看验收'
+        return {'phase':'ready', 'label':label,
                 'waiting_for':None if light else 'k', 'pending_k_action':None if light else 'accept'}
     return {'phase':'running' if 'running' in statuses else 'queued',
             'label':'Luna 正在质检' if 'running' in statuses else 'Luna 质检排队',
             'waiting_for':'codex', 'pending_k_action':None}
 
 
-def skip_review(service, artifact, previous):
+def skip_review(service, artifact, previous, *, enabled=False):
     """Append a local check, retaining any old Luna report verbatim."""
     import uuid
     from .quality import latest
     from .store import now
     if previous and (previous['status'] == 'running' or previous['body'].get('manual_review')):
         return None
-    if previous and previous['body'].get('review_mode') == 'light':
+    if previous and previous['body'].get('review_mode') in ('light', 'disabled', 'on_demand'):
         return previous
     try:
         path = service.artifact_path(artifact)
         kind = classify(path)
-        if kind == 'standard':
+        if kind == 'standard' and enabled:
             return None
+        if not enabled and kind == 'standard' and previous and previous['status'] == 'completed':
+            return previous
         checks, error = basic_checks(path, kind)
     except (ValueError,OSError):
         kind,checks,error='unavailable',[],'交付文件缺失或已改变，请制作方重新交付。'
-    body = {'review_mode':'light', 'delivery_kind':kind, 'basic_checks':checks,
-            'execution_summary':error or '文件基础检查完成，这类静态作品免 Luna 质检，可以直接欣赏。',
+    bypass = not enabled and kind == 'standard'
+    summary = ('本地文件检查完成，作品已可由 AI 查看验收；如需帮手可主动邀请 Luna 质检。' if bypass else
+               '文件基础检查完成，这类静态作品免 Luna 质检，可以直接欣赏。')
+    body = {'review_mode':'on_demand' if bypass else 'light', 'delivery_kind':kind, 'basic_checks':checks,
+            'execution_summary':error or summary,
             'coverage_note':'本地文件检查不代表审美认可、完整需求验收或 AI 已验收。',
             'previous_review_id':previous['id'] if previous else None}
     import json
@@ -133,7 +143,7 @@ def skip_review(service, artifact, previous):
         db.execute('INSERT INTO quality_reviews(id,artifact_id,job_id,revision,model,status,token_cap,usage_known,body,reason,created_at,updated_at) VALUES(?,?,?,?,?,?,?,?,?,?,?,?)',
                    (uuid.uuid4().hex,artifact['id'],artifact['job_id'],artifact['revision'],'',status,0,1,json.dumps(body,ensure_ascii=False),error,now(),now()))
         if previous and previous['status'] == 'queued':
-            db.execute("UPDATE quality_reviews SET status='obsolete',reason='改走静态作品基础检查',updated_at=? WHERE id=?", (now(),previous['id']))
+            db.execute("UPDATE quality_reviews SET status='obsolete',reason='改走本地文件检查',updated_at=? WHERE id=?", (now(),previous['id']))
         if previous:
             # Preserve cumulative review usage; the local check adds zero tokens.
             db.execute('UPDATE quality_reviews SET tokens=?,usage_known=? WHERE id=(SELECT id FROM quality_reviews WHERE artifact_id=? ORDER BY seq DESC LIMIT 1)',

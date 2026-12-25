@@ -197,6 +197,7 @@ class OnlineIngestResult:
     repaired_count: int = 0
     ingested_count: int = 0
     refresh_status: str = "not_requested"
+    remaining_unsettled_active_dates: tuple[str, ...] = ()
 
     def safe_dict(self) -> dict[str, Any]:
         return {
@@ -215,6 +216,7 @@ class OnlineIngestResult:
             "repaired_count": self.repaired_count,
             "ingested_count": self.ingested_count,
             "refresh_status": self.refresh_status,
+            "remaining_unsettled_active_dates": list(self.remaining_unsettled_active_dates),
         }
 
 
@@ -899,6 +901,9 @@ async def ingest_completed_days(
             repaired_count=repaired_count,
             ingested_count=ingested_count,
             refresh_status=refresh_status,
+            remaining_unsettled_active_dates=tuple(
+                sorted({d for d, k in selected if k in {"ingest", "repair"} and d not in processed})
+            ),
         )
 
 

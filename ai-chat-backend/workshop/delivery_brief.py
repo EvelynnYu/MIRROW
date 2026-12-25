@@ -5,9 +5,13 @@ async def prepare(service, job):
     from .progress import current_artifacts
     from .presentation import entries
     artifacts = entries(current_artifacts(service.store, job))
+    from .delivery_policy import job_status
+    readiness = job_status(service.store, job)
     packet = {'source':'本版真实交付与检查报告；图片仅在本轮传入后才算AI收到',
               'revision':job['revision'], 'brief':job['brief'], 'plan':job['plan'],
-              'artifacts':artifacts, 'mehuman':'查看成品后可finish选择share或keep；需要修改则message回原单'}
+              **readiness, 'artifacts':artifacts,
+              'meaning':'查看成品后可finish选择share或keep；需要修改则message回原单' if readiness['review_ready'] else
+              '当前检查未完成，finish尚不可用。结合artifacts中的真实报告判断：检查步骤/执行问题用review重试，作品问题用message讨论返工。'}
     if not artifacts:
         return {'delivery_brief':packet}
     artifact = artifacts[0]

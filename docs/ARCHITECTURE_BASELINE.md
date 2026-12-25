@@ -33,7 +33,7 @@ Memory V2 使用真实来源构建可追溯的经历与召回；认知书是派�
 
 ## 自主电源托管边界
 
-- 核心策略、托管时间窗口、计划与睡眠/唤醒记录持久化以及 Windows 电源/一次性唤醒定时器操作封装在独立的 `windows_power_mcp`（附带零外部前端依赖的本地 Web 设置界面 `windows_power_mcp/web_ui.py`）。
+- 核心策略、托管时间窗口、计划与睡眠/唤醒记录持久化以及 Windows 电源/一次性唤醒定时器操作封装在独立的 `windows_power_mcp` MCP 服务包；MIRROW 前端 `PowerManagementSettings` 通过后端 `/api/power-management/*` 读写规则与记录。
 - `ai-chat-backend/power_manager` 为 MIRROW 宿主适配层，只桥接漫想 `EventType.POWER_SCHEDULE`、`task_scheduler` 闹钟提前唤醒约束、输入空闲/前台任务保护、哨兵 4 类苏醒触发与记忆召回，以及设置路由 `/api/power-management/*`。系统状态、硬件支持与唤醒归因均以 OS/本地库实测为准，不凭空构造成功回执。
 
 ## 阶段记忆、事件节点链与手机双光感同步边界
@@ -49,3 +49,10 @@ Memory V2 使用真实来源构建可追溯的经历与召回；认知书是派�
 - 开放线索新增不可见副信道（`open_loops.sidecar`）与固定时间戳锚点（`记于`／`更新于`），在主聊天、漫想、提醒、守望推送及公开工坊等保留出口持久化前剥离控制标记并落库；`deep_recall` 与原文检索支持多关键词协同匹配及按说话人（`k`／`human`／`all`）筛选过往活跃日原话。
 - 旧事件级 `continuation_pages` 写路径默认退场（`MIRROW_MEMORY_V2_LEGACY_CONTINUATION=0`，库内历史 `thread:` 维持只读兼容）；`formal_box_day.compile_day` 默认启用轻量整日 `day_nodes:v2`（`mode="box"` 盒级锚定）与一步直连提交（`formal_day_node_links.py`、`formal-day-nodes-direct-v1`），读取层（`episode_node_reading.py`）双格式兼容句级与盒级校验；自动召回补充多盒长线子盒重排（`event_rerank.py`）与夜间硬时段零命中放宽补查（`material_recall.py`、`context_shadow.py`、`recall_evidence.py`）。
 - 日记结构化解析（`diary_structured.py`）增加受控 Markdown 转义修复；召回诊断库（`trace_store.py`、`trace_candidates.py`）压缩淘汰候选、按需读时重建 `actual_injected_text` 并建立独立持久的回复-原话绑定表（`memory_recall_turn_links`），供 `recall_original_turns.py` 跨清理周期稳定溯源。
+
+## 模型路由隐私、入睡自动日结与公开体验同步边界
+
+- `api_sources` 新增中转站出站脱敏开关与细则（`outbound_privacy.py`）、原声/视觉隐私媒体信任路由（`trusted_media.py`）、5 档后台智力供应链策略继承，以及漫想分阶段供应视图（`WanderRoutes`）；不引入未获公开的本机外部 CLI 登录站点或私人中转标识。
+- 哨兵与约定日结新增睡眠检测自动日结（`auto_sleep_day_end.py`）：在夜间窗内结合小米手环连续睡眠与设备静默触发可撤销缓冲期，缓冲期内活跃即取消；心率感知统一收敛为小米手环单一链路，前后端及 Android 原生层移除旧 BLE 直连心率（`mobile_heart_rate` / `mobile_ble_scan`）与 HMS 健康依赖，仍严格排除私人蓝牙硬件模块。
+- 日历系统新增离线节假日/传统节日/重要节气双轨同步（`calendar_manager/festivals.py`）、纪念日与连续生理期区间管理及周期提醒调度（`reminder_scheduler.py`），并保持 `"AI"` / `"人类伙伴"` / `"system"` 公开主体标识。
+- 公开认知三书与工作坊新增更新对比视图（`cognitionDiff.ts` / `CognitionDiffView.tsx`）、`.svg` 作品支持、`craft` 自写单文件直交、按需 Luna 质检开关及作品打开回执（`recent_opens`）；所有面向界面与回执的称呼保持公开规范。

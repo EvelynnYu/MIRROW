@@ -20,11 +20,15 @@ export function liveLabel(job:Job, desktop?:{status:string;ready:boolean}, idleO
   return labels[job.state] || job.state;
 }
 
-export default function WorkshopLiveStatus({job,desktop,idleOnly,checkedAt,error,floating=false,pool,jobs,account,collaboration}:{collaboration?:Collaboration|null;pool?:{capacity:number;running:{job_id:string;kind:string}[]};jobs?:Job[];account?:{bucket:string;observed_percent:number|null;window_mins?:number;active:boolean}[];job?:Job;desktop?:{status:string;ready:boolean};idleOnly:boolean;checkedAt:number|null;error:string;floating?:boolean}){
+export default function WorkshopLiveStatus({job,desktop,idleOnly,checkedAt,error,floating=false,pool,jobs,account,collaboration,onOpen}:{onOpen?:()=>void;collaboration?:Collaboration|null;pool?:{capacity:number;running:{job_id:string;kind:string}[]};jobs?:Job[];account?:{bucket:string;observed_percent:number|null;window_mins?:number;active:boolean}[];job?:Job;desktop?:{status:string;ready:boolean};idleOnly:boolean;checkedAt:number|null;error:string;floating?:boolean}){
   const stale=!checkedAt || Date.now()-checkedAt>8000 || Boolean(error);
   const label=stale?'连接待恢复':job?liveLabel(job,desktop,idleOnly):'暂无进行中的工单';
   const paused=job && ['budget_paused','paused','recovery_required'].includes(job.state);
   const working=job && ['executing','discussing'].includes(job.state);
+  if(floating) return <button className="workshop-status-pill" data-state={stale?'offline':paused?'paused':working?'working':'waiting'} onClick={onOpen} aria-label="查看工作坊进度" aria-haspopup="dialog">
+    <i aria-hidden="true"/><span>{stale?label:collaboration?.active?collaboration.summary:job?label:'工坊休息中'}</span>
+    {!!pool?.running.length && <small>{pool.running.length} 单进行中</small>}<b aria-hidden="true">›</b>
+  </button>;
   reasons.k_decision_required='工具手有一个明确问题待回答；邀请 AI 查看问题后，用问题答复继续，已有方案确认保留';
   const qualityReason=job?.state==='awaiting_review'?job.quality_summary?.find(row=>['failed','budget_paused','interrupted'].includes(row.status))?.reason:'';
   const detail=stale?'当前画面可能已过期，正在重新读取；恢复连接后立即更新':job?(job.reason==='execution_no_delivery'?'本版没有交付，方案确认仍保留；展开制作节点查看工具回复与卡点':qualityReason || reasons[job.reason] || job.waiting_reasons?.join('；') || (working?'进度与阶段记录会自动更新':'查看工单可展开每轮记录')):'可以邀请 AI 来工作坊';

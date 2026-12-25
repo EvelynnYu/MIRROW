@@ -262,16 +262,13 @@ def classify_wake(
     return WakeReason.SCHEDULED.value
 
 
-def should_trigger_periodic_reboot(
+def is_periodic_reboot_overdue(
     policy: PowerPolicy,
     now: datetime,
-    wake_reason: str,
     system_boot_time: Optional[datetime] = None,
 ) -> bool:
-    """Return True when a scheduled wake should perform a clean periodic restart."""
+    """Return True when periodic reboot is enabled and elapsed uptime/reboot age meets threshold."""
     if not policy.periodic_reboot_enabled:
-        return False
-    if wake_reason != WakeReason.SCHEDULED.value:
         return False
     now_local = parse_dt(now)
     anchor: Optional[datetime] = None
@@ -285,3 +282,37 @@ def should_trigger_periodic_reboot(
     if anchor is None:
         return False
     return (now_local - anchor) >= timedelta(days=max(1, int(policy.periodic_reboot_days)))
+
+
+def should_trigger_periodic_reboot(
+    policy: PowerPolicy,
+    now: datetime,
+    wake_reason: str,
+    system_boot_time: Optional[datetime] = None,
+) -> bool:
+    """Return True when a scheduled wake should perform a clean periodic restart."""
+    if wake_reason != WakeReason.SCHEDULED.value:
+        return False
+    return is_periodic_reboot_overdue(policy, now, system_boot_time=system_boot_time)
+
+
+def has_imminent_alarm(
+    now: datetime,
+    alarms: Sequence[ExternalAlarm],
+    horizon_minutes: int = 15,
+) -> Optional[ExternalAlarm]:
+    """Return the earliest alarm falling inside ``[now, now + horizon_minutes]``."""
+    now_local = parse_dt(now)
+    cutoff = now_local + timedelta(minutes=max(1, int(horizon_minutes)))
+    candidates: list[tuple[datetime, ExternalAlarm]] = []
+    for alarm in alarms:
+        try:
+            alarm_dt = parse_dt(alarm.trigger_at)
+        except ValueError:
+            continue
+        if now_local <= alarm_dt <= cutoff:
+            candidates.append((alarm_dt, alarm))
+    if not candidates:
+        return None
+    candidates.sort(key=lambda pair: pair[0])
+    return candidates[0][1]

@@ -41,6 +41,12 @@ async def deliver_push(callback, payload, *, store, event, context=None):
         except Exception as exc:
             state = "delivery_failed"
             logger.warning("Sentinel delivery failed: %s", type(exc).__name__)
+    if pushed:
+        try:
+            from shared_state import set_last_sentinel_push_at
+            set_last_sentinel_push_at()
+        except Exception:
+            pass
     if context is not None:
         context.update(pushed=pushed, delivery_state=state)
         if pushed:

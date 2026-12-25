@@ -6,7 +6,7 @@ from html.parser import HTMLParser
 
 def kind(artifact):
     suffix = Path(artifact['name']).suffix.lower()
-    if suffix in ('.png', '.jpg', '.jpeg', '.webp', '.gif'):
+    if suffix in ('.png', '.jpg', '.jpeg', '.webp', '.gif', '.svg'):
         return 'image'
     if suffix in ('.html', '.htm'):
         return 'html'

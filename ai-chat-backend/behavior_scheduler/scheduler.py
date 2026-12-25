@@ -78,6 +78,8 @@ from .vision_envelope import (
 )
 from .tool_standardizer import ToolCallStandardizer
 from .intent_parser import TOOL_KEYWORD_MAP, _REMOTE_FALLBACK_KEYWORDS
+from .intent_recovery import RECOVERABLE_TOOLS, can_recover
+from api_sources.trusted_media import get_trusted_media_policy
 from .intent_recovery import can_recover
 from .action_candidate_gate import detect_action_candidate
 
@@ -323,7 +325,6 @@ class BehaviorScheduler:
         glm_api_url: str = "",
         glm_model: str = "glm-4v-flash",
         chrome_user_data: str = None,
-        target_qq: str = None,
         use_agent_tools: bool = True,
         llm_provider: str = "deepseek",
         llm_api_key: str = None,
@@ -349,7 +350,6 @@ class BehaviorScheduler:
             glm_api_url=glm_api_url,
             glm_model=glm_model,
             chrome_user_data=chrome_user_data,
-            target_qq=target_qq,
             camera_device_name=camera_device_name
         )
 
@@ -618,7 +618,7 @@ class BehaviorScheduler:
                 try:
                     from .tools import push_mobile_notification as _pmn
                     import asyncio as _asyncio_pmn
-                    _asyncio_pmn.ensure_future(_pmn("K", content, assistant_body=True))
+                    _asyncio_pmn.ensure_future(_pmn("AI", content, assistant_body=True))
                 except Exception:
                     pass
 
@@ -756,7 +756,24 @@ class BehaviorScheduler:
             1 for record in tool_calls
             if isinstance(record, dict)
             and record.get("tool") == tool_name
+            and record.get("status") not in {"skipped", "rejected"}
             and (not success_only or record.get("success") is True)
+        )
+
+    @staticmethod
+    def _is_retryable_failed_signature(
+        tool_instance: Any,
+        signature: str,
+        tool_call_results: Dict[str, Dict[str, Any]],
+        tool_call_attempts: Dict[str, int],
+    ) -> bool:
+        """Allow at most one bounded retry on the same signature when single_use_success_only is enabled."""
+        previous = tool_call_results.get(signature)
+        return (
+            bool(getattr(tool_instance, "single_use_success_only", False))
+            and previous is not None
+            and not previous.get("success")
+            and tool_call_attempts.get(signature, 0) < 2
         )
 
     @staticmethod
@@ -1034,7 +1051,7 @@ class BehaviorScheduler:
                     description=description,
                     event_type="memorial",
                     date_string=f"{datetime.now().year:04d}-{today_mm_dd}",
-                    creator="K",
+                    creator="AI",
                     emotion=emotion,
                     is_active=False,  # 待用户确认
                 )
@@ -1224,51 +1241,50 @@ class BehaviorScheduler:
     # 注意：不含 "让我看看"/"我看一下"——角色对话中太常见（"手伸过来让我看看"），
     #   不含单字 "显示"——太宽泛（"屏幕显示""表情显示"等日常表达）
     _RESULT_SIGNAL_WORDS = {
-        # ── 原有 54 个 ──
-        "看到了", "找到了", "搜到了", "已经记", "记的是",
-        "结果是", "查到了", "拍到了", "截到了", "翻到了",
-        "账本上写", "账本记", "写着", "记录了",
-        "拍得很", "截得很", "摄像头也",
-        "搜了下", "搜一搜", "帮你查了",
-        "搜到", "查到", "搜索到", "查了下", "查一查", "搜搜",
-        "记了一", "记了笔", "笔了", "账本里有", "账上记",
-        "记着了", "我可记", "我给你记", "记你一笔", "罪成立",
-        "根据搜索", "搜索显示", "网上说",
-        "删掉了", "已经删", "已删了", "已消了", "消掉了",
-        "账消了", "账清了", "账删了", "划掉了", "把账消掉",
-        "放了首", "在播着", "正在播", "给你放了首", "切到",
-        # ── 新增 22 个 ──
-        # 删除类: "把查岗删了"之前漏了
-        "删了", "删一下", "去删",
-        # 创建类: "重新设一个"之前完全没覆盖
-        "重新设", "重设", "设了", "设了新的", "设成", "加一个",
-        # 修改类
-        "改了", "修改了", "更新了", "换成了",
-        # 时间触发: 从 TOOL_KEYWORD_MAP 补到信号词
-        # 2026-08-17 移除 "过会儿"/"等会儿"——K 口语高频词（"我过会儿再来看你"），
-        # 实测 signal 误触发 → Flash 误判 schedule_self_task → standardize 失败 → 双消息。
-        "分钟后", "小时后",
+        # ── 账本写入/消账信号 ──
+        "已经记", "记了一", "记了笔", "我给你记", "记你一笔",
+        "账本上写", "账本记", "账本里有", "账上记",
+        "账消了", "账清了", "账删了", "划掉了", "把账消掉", "已消了", "消掉了",
+        # ── 排期/提醒/日历写入或删除信号 ──
+        "重新设", "重设", "设了新的", "设了个", "设好了",
+        "定好了提醒", "定好了闹钟", "定了提醒", "定了闹钟",
+        "已经删", "已删了", "删掉了",
     }
 
     # 信号词 → 工具映射（告诉 Flash 每个信号对应什么工具）
     _SIGNAL_TOOL_MAP = {
-        "删了": "manage_scheduled_task(delete)/manage_ledger(delete)",
         "删掉了": "manage_scheduled_task(delete)/manage_ledger(delete)",
-        "删一下": "manage_scheduled_task(delete)/manage_ledger(delete)",
-        "去删": "manage_scheduled_task(delete)/manage_ledger(delete)",
         "已经删": "manage_scheduled_task(delete)/manage_ledger(delete)",
         "已删了": "manage_scheduled_task(delete)/manage_ledger(delete)",
+        "已消了": "manage_ledger(delete)", "消掉了": "manage_ledger(delete)",
+        "账消了": "manage_ledger(delete)", "账清了": "manage_ledger(delete)",
         "账删了": "manage_ledger(delete)", "划掉了": "manage_ledger(delete)",
+        "把账消掉": "manage_ledger(delete)",
         "重新设": "create_scheduled_task", "重设": "create_scheduled_task",
-        "设了": "create_scheduled_task", "设了新的": "create_scheduled_task",
-        "设成": "create_scheduled_task", "加一个": "create_scheduled_task",
-        "分钟后": "create_scheduled_task", "小时后": "create_scheduled_task",
-        "改了": "manage_scheduled_task(edit)", "修改了": "manage_scheduled_task(edit)",
-        "更新了": "manage_scheduled_task(edit)", "换成了": "manage_scheduled_task(edit)",
+        "设了新的": "create_scheduled_task", "设了个": "create_scheduled_task",
+        "设好了": "create_scheduled_task",
+        "定好了提醒": "create_scheduled_task", "定好了闹钟": "create_scheduled_task",
+        "定了提醒": "create_scheduled_task", "定了闹钟": "create_scheduled_task",
+        "已经记": "manage_ledger(add)/manage_calendar(add_memorial)",
         "记了一": "manage_ledger(add)", "记了笔": "manage_ledger(add)",
-        "我给你记": "manage_ledger(add)",
-        "放了首": "cloud_music(search_play)", "在播着": "cloud_music(now_playing)",
+        "我给你记": "manage_ledger(add)", "记你一笔": "manage_ledger(add)",
+        "账本上写": "manage_ledger", "账本记": "manage_ledger",
+        "账本里有": "manage_ledger", "账上记": "manage_ledger",
     }
+
+    _RECOVERABLE_WRITE_CUE_RE = re.compile(
+        r"(?:账本|记账|记一笔|欠账|记仇|销账|划账|删账|清账|划掉|旧账|"
+        r"提醒|闹钟|日程|排期|纪念日|日历|定时|延时查岗|过会儿?查岗|"
+        r"分钟后|小时后|明早|明晚|今晚)",
+        re.IGNORECASE,
+    )
+    _RECOVERY_CANDIDATE_REASONS = frozenset({
+        "explicit_delegation", "future_action", "assistant_commitment",
+    })
+
+    @classmethod
+    def _has_recoverable_write_cue(cls, *texts: str) -> bool:
+        return any(cls._RECOVERABLE_WRITE_CUE_RE.search(str(t or "")) for t in texts if t)
 
     # Thinking 动作词：检测 Pro 脑内计划中的工具意图
     # 2026-08-17 加工具名：Pro 思考直接提到工具名（如"用 schedule_self_task 设查岗"）
@@ -1383,32 +1399,22 @@ class BehaviorScheduler:
         from .execution_context import get_request_identity
         from .intent_evidence import intent_evidence
         recent_facts = await asyncio.to_thread(intent_evidence, get_request_identity()[0])
-        prompt = f"""你是 MIRROW 的工具意图补漏提取器。阅读下方上下文与 AI 的自然语言回复，判断是否存在“语义上已承诺或假定执行、但尚未实际提交 TOOL_CALL”的工具意图。
+        prompt = f"""你是 MIRROW 的工具意图补漏提取器。阅读下方上下文与 AI 的自然语言回复，判断是否存在“语义上已承诺或假定执行、但尚未实际提交 TOOL_CALL”的持久化写入意图。
 
 判断原则：
-1. 语义期待判断：若 AI 的回复表达了将要执行的动作，或描述了尚未真实发生的结果，人类伙伴会自然期待对应工具执行，此时按顺序补齐 tool_calls；无工具意图则返回 tool_calls: null。
+1. 语义期待判断：若 AI 的回复明确承诺了记账、定提醒/日程、安排定时查岗/自任务或记录纪念日，或描述了已写入但未调工具的结果，此时按顺序补齐 tool_calls；无工具意图则返回 tool_calls: null。
 2. 防重复边界（先核对 [状态] 本轮已执行 与 上一步结果）：
-   - 查询类工具（手环/摄像头/截图/搜索/查手机等）本轮已成功执行过则跳过；
    - 操作类工具同一 action 已成功完成则不重复，两步依赖操作允许按序推进（如先 list 取得 entry_id 再 delete/edit，先删旧再建新）。
-3. 逐项以本轮最终正文中的决定为准。AI 表示放弃、谢绝或以后再做时，该项留空；邀请、讨论、历史回执和思考中的备选都可以只是背景。人类伙伴明确要求且 AI 接受或漏答的动作可补；同时接受和谢绝了不同事项时，只列接受的事项。回顾过去的操作与此刻决定再做一次分别判断。
+3. 逐项以本轮最终正文中的决定为准。AI 表示放弃、谢绝或以后再做时，该项留空；邀请、讨论、历史回执和思考中的备选都可以只是背景。
 
-各工具语义与动作合同（按语义匹配，不依赖固定口语）：
-- 摄像头/拍照/自拍 → eyes；泛问人类伙伴在做什么时依目标与感官能力选择。
-- 截屏/手机状态 → 手机屏幕或设备状态用 check_phone，电脑屏幕用 take_screenshot。
-- 手环健康数据 → band（action=heart_rate/spo2/sleep/steps/all_health）。
-- 立即查岗 → checkup_now（reason 忠实保留 AI 要了解的情况与缘由；K 已指明具体感官时沿用对应工具）。
+各工具语义与动作合同（仅限以下可补漏的持久化写入工具，按语义匹配）：
 - 延时查岗 → schedule_checkup（delay_minutes + reason）；周期或指定时间自任务用 schedule_self_task（inconsistency 仅用于系统连续确认的矛盾复核）。
 - 提醒/日程管理 → 创建用 create_scheduled_task（task_type="reminder", title, reason, trigger_type="datetime"/"cron"）；彻底取消/删除用 manage_scheduled_task（action="delete", task_title）；只想这次不提醒、任务保留照常轮转时用 action="skip_once"（周期任务）——不要为了跳过一晚而删除长期提醒。
 - 补建提醒、延时查岗或自我任务前，核对当前排期的北京时间、目标和已有回执。按分钟核对时间，结合上下文判断是否同一件事。换句话重申已有安排时，该项留空，其他动作照常补齐。
 - 同一分钟确有另一件独立的自我任务时，为新事项单独建排期，并在该工具项的 parameters 外用 separate_from 列出已核对的同一时段自主任务编号。有效排期以任务库为准。
 - 记账本（manage_ledger）→ 查列表 action=list；新增 action=add（debt_type 优先从 {ledger_types} 选择，无法归类再拟 2-4 字）；统计汇总 action=query；查某笔前因后果或核对质疑 action=detail（keyword 或 entry_id）；销账/改账先 list 取精确 entry_id 再 delete/edit，删刚新增的一笔可直接 action=delete + delete_last=true。
 - 纪念日（manage_calendar）→ 新增 action=add_memorial（title/date_string/description/emotion）；查看 action=list。
-- 互联网搜索用 web_search。
-- 网易云音乐（cloud_music）→ 只分享卡片 action=share；明确点播 action=search_play（带 song_id 或“歌手 歌名”格式 query，单曲循环 mode=one 否则 mode=single）；歌单先 playlists 取 ID 再 playlist_tracks 分页读曲目，分享/建/改/删/增/移/播对应 playlist_share/create/rename/delete/add/remove/play（归属 subject=human/k/shared）；共听模式调整 action=session_mode（single/list/loop/one），持续跟听 action=session_follow（辨认否定与讨论引用）；安静陪听 action=quiet(quiet=true)、结束 action=end、恢复 action=resume、切歌 action=next、暂停 action=pause、查当前播放 action=now_playing。
-- 发语音 → send_voice（每轮最多一次）。
-- 深度回忆（deep_recall）→ 按大意回想 source=memory（query 保留完整问题）；核对原话 source=conversation（短句、分别加引号的两三条线索、日期分钟或 #消息编号）；梳理认识 source=cognition（subject_id/area，topic_id+detail=true 读完整认识）；按日浏览整段对话用 bookshelf(source=conversation)。
-- 旧记忆原文复核 → 上下文明确给出 bucket_id 或 scene_id 且需完整 scene 时用 fetch_source_details（原样使用标识）。
-- 共域/朋友圈（manage_social_feed）→ 本轮确实决定去逛时用 review；决定直接互动时选对应动作。action 填工具列出的动作名，想看哪家、想了解什么写进对应参数。
+只补上述持久化记录、排期、账本与日历写入工具；其余感官、设备、搜索、社交、音乐、语音等工具一律不补，直接返回 tool_calls: null。
 
 {tools_desc}
 
@@ -1658,17 +1664,25 @@ class BehaviorScheduler:
         _vision_active = bool(images or retained_images)
         _vision_image_parts: List[Dict] = []
         _vision_sources: List[Dict[str, str]] = []
+
+        def _tool_media_kind(tname: str, skey: str) -> str:
+            if tname in {"eyes", "capture_camera"} or skey in {"pc_camera", "mobile_front", "mobile_back"} or skey.startswith(("camera", "home_cam")):
+                return "camera"
+            if tname in {"take_screenshot", "check_phone"} or skey in {"pc_screen", "phone_screen"}:
+                return "screenshot"
+            return "tool_image"
+
         batch_size = len(images or []) + len(retained_images or [])
         for previous in retained_images or []:
             key, label = previous["source_key"], previous["label"]
-            _vision_sources.append({"key": key, "label": label})
+            _vision_sources.append({"key": key, "label": label, "media_kind": str(previous.get("media_kind") or "user_upload")})
             _vision_image_parts.extend(_vision_parts(previous["image_url"], key, label, batch_size=batch_size))
         if images:
             for _idx, _img in enumerate(images, 1):
                 _img_url = _img if (isinstance(_img, str) and _img.startswith("data:")) else f"data:image/jpeg;base64,{_img}"
                 _key = f"user_image_{_idx}"
                 _label = f"人类伙伴发送的图片{_idx}"
-                _vision_sources.append({"key": _key, "label": _label})
+                _vision_sources.append({"key": _key, "label": _label, "media_kind": "user_upload"})
                 _vision_image_parts.extend(_vision_parts(_img_url, _key, _label, batch_size=batch_size))
 
         # 工具产出图片的来源标签（注入上下文让 flash-vision 区分画面来源）
@@ -1790,7 +1804,9 @@ class BehaviorScheduler:
                                 continue
                             _key = reserve_vision_source_key(_im, [s["key"] for s in _vision_sources], f"{std.tool_name}_{len(_vision_sources) + 1}")
                             _label = str(_im.get("label") or _key)
-                            _vision_sources.append(source_binding(_key, _label, _im))
+                            _bound = source_binding(_key, _label, _im)
+                            _bound["media_kind"] = str(_im.get("media_kind") or _tool_media_kind(std.tool_name, _key))
+                            _vision_sources.append(_bound)
                             _vision_image_parts.extend(_vision_parts(
                                 _im["image_url"], _key, _label,
                                 batch_size=len(_pre_images),
@@ -1808,7 +1824,7 @@ class BehaviorScheduler:
                         _url = _pre_single if str(_pre_single).startswith("data:") else f"data:image/jpeg;base64,{_pre_single}"
                         _key = f"{std.tool_name}_{len(_vision_sources) + 1}"
                         _label = _TOOL_IMAGE_LABELS.get(std.tool_name, std.tool_name)
-                        _vision_sources.append({"key": _key, "label": _label})
+                        _vision_sources.append({"key": _key, "label": _label, "media_kind": _tool_media_kind(std.tool_name, _key)})
                         _vision_image_parts.extend(_vision_parts(_url, _key, _label))
                         _vision_active = True
                     # Eyes 还只有采集结果；等统一视觉信封完成后再落一次终态工具条。
@@ -2037,8 +2053,35 @@ class BehaviorScheduler:
                     not _turn_user_committed
                     or _vision_request
                 )
+                _tm_policy = get_trusted_media_policy()
+                _need_trusted_visual = bool(
+                    _vision_request and _tm_policy.visual_enabled and any(
+                        (s.get("media_kind") == "camera" and _tm_policy.protect_camera)
+                        or (s.get("media_kind") == "screenshot" and _tm_policy.protect_screenshots)
+                        for s in _vision_sources
+                    )
+                )
+                _need_trusted_audio = bool(
+                    _tm_policy.audio_enabled and (
+                        (not _turn_user_committed and audio_input and audio_input.get("parts"))
+                        or any(
+                            isinstance(m, dict) and m.get("role") == "user" and any(
+                                isinstance(p, dict) and p.get("type") in {"input_audio", "audio", "audio_url", "input_audio_url"}
+                                for p in (m.get("content") if isinstance(m.get("content"), list) else [])
+                            )
+                            for m in messages
+                        )
+                    )
+                )
+                _trusted_media_need = (
+                    "both" if (_need_trusted_visual and _need_trusted_audio)
+                    else "visual" if _need_trusted_visual
+                    else "audio" if _need_trusted_audio
+                    else None
+                )
                 begin_provider_attempt()
                 result = await execute_main(self, adapter, vision=_vision_request,
+                    trusted_media_kind=_trusted_media_need,
                     user_input=_user_input_for_llm,
                     conversation_history=_llm_history,
                     system_prompt=enhanced_system_prompt,
@@ -2054,6 +2097,17 @@ class BehaviorScheduler:
                 if result.get('audio_degraded'):
                     from voice_manager.native_input import transcript_fallback
                     _, messages = await transcript_fallback('', messages)
+                if result.get("trusted_visual_blocked"):
+                    if _vision_request:
+                        from visual_dialogue import fail_visual_receipts
+                        for _failed_visual in fail_visual_receipts(tool_calls):
+                            await self._notify_status("tool_complete", _failed_visual)
+                    blocked_msg = str(result.get("error") or "信任视觉渠道均不可用，已拦截实拍画面。")
+                    await self._push_llm_reply(blocked_msg)
+                    return SchedulerResult(final_response=blocked_msg, tool_calls=tool_calls,
+                        state=SchedulerState.COMPLETE, need_user_input=False,
+                        thinking_chain=thinking_chain, intermediate_messages=intermediate_messages,
+                        image_description=image_description, failure_reason="all_sources_unavailable")
                 if result.get("routing_failed"):
                     await self._notify_status("routing_failure", {"reason": "all_sources_unavailable"})
                     return SchedulerResult(final_response="", tool_calls=tool_calls,
@@ -2067,7 +2121,7 @@ class BehaviorScheduler:
                         thinking_chain=thinking_chain, intermediate_messages=intermediate_messages,
                         image_description=image_description, failure_reason="model_refusal")
                 # Flash 整批失败/结构无效时，才把同一批图片一次性交给 GLM。
-                if result.get("error") and _vision_request and (
+                if result.get("error") and _vision_request and (not _need_trusted_visual or _tm_policy.visual_fallback == "fallback_current") and (
                     not manual_selection_active() or not main_supports_vision(self)
                 ):
                     _log_context_scheduler(f"[VISION] 视觉模型 {model_tag} 失败: {result['error'][:100]} | 整批降级 GLM")
@@ -2245,7 +2299,16 @@ class BehaviorScheduler:
                 _explicit_families = {
                     self._tool_plan_family(name) for name in _explicit_categories
                 }
-                if not _result_finalization_only and isinstance(tool_call, dict) and len(_explicit_families) >= 2:
+                _pro_family = (
+                    self._tool_plan_family(str(tool_call.get("tool") or tool_call.get("name") or ""))
+                    if isinstance(tool_call, dict) else ""
+                )
+                _missing_recoverable_explicit = any(
+                    self._tool_plan_family(cat) != _pro_family
+                    for cat in (_explicit_categories & RECOVERABLE_TOOLS)
+                )
+                if (not _result_finalization_only and isinstance(tool_call, dict)
+                        and len(_explicit_families) >= 2 and _missing_recoverable_explicit):
                     try:
                         _completion_input = self._build_flash_context(
                             user_message=user_message,
@@ -2364,41 +2427,30 @@ class BehaviorScheduler:
             if not tool_call:
                 flash_tool_call = None
                 nl_for_flash = natural_language or assistant_content or ""
-                # ── 分层检测 ──
-                # 1. AI NL 编造信号（AI 假称已执行）
-                signal_hits = [w for w in self._RESULT_SIGNAL_WORDS if w in (nl_for_flash or "")]
-                signal_tools = {self._SIGNAL_TOOL_MAP.get(w, "") for w in signal_hits} - {""}
-                # 2. 用户消息关键词（用户真实意图）
-                has_user_kw = self._has_tool_keywords(user_message)
-                # 3. Thinking 动作词（仅首轮、仅 reasoning 尾段——工具决策在 CoT 尾段）
-                think_hits = [w for w in self._THINKING_ACTION_KEYWORDS if w in _reasoning_tail.lower()] if _reasoning_tail else []
-                # 决定是否触发 Flash
-                # AI NL 关键词始终参与（用户消息 + Pro NL）；reasoning 仅首轮尾段参与
-                has_nl_kw = self._has_tool_keywords(nl_for_flash)
-                has_reason_kw = self._has_tool_keywords(_reasoning_tail) if _is_first_round else False
-                # Candidate recovery is only for the first Pro decision.  Once
-                # a real tool result exists, re-reading the original user turn
-                # would create an unnecessary second Flash review and could
-                # reinterpret an already completed request.
+                signal_hits = []
+                signal_tools = set()
                 candidate = None
-                if _is_first_round and not tool_calls:
+                has_write_cue = False
+                candidate_match = False
+                should_flash = False
+                if _is_first_round and not tool_calls and not _result_finalization_only and not provider_tool_call:
+                    # ── 窄安全网（仅首轮未执行过工具时启用）：只兜持久化写入漏调 ──
+                    signal_hits = [w for w in self._RESULT_SIGNAL_WORDS if w in (nl_for_flash or "")]
+                    signal_tools = {self._SIGNAL_TOOL_MAP.get(w, "") for w in signal_hits} - {""}
                     candidate = detect_action_candidate(
                         user_text=user_message,
                         assistant_text=nl_for_flash,
                         reasoning_tail=_reasoning_tail,
                         conversation_history=conversation_history,
                     )
-                should_flash = (
-                    has_user_kw or bool(think_hits) or has_nl_kw or has_reason_kw
-                    or bool(candidate and candidate.should_review)
-                )
-                if _result_finalization_only or provider_tool_call:
-                    # An explicit rejection or a final answer ends intent discovery.
-                    should_flash = False
-                # 首轮(tool_calls为空): 信号词检测 Pro 编造有意义
-                # 后续轮(已执行工具): Pro 说"看到了"是真的，信号词纯误触发，关掉
-                if not tool_calls:
-                    should_flash = should_flash or bool(signal_hits)
+                    has_write_cue = self._has_recoverable_write_cue(user_message, nl_for_flash)
+                    candidate_match = bool(
+                        candidate
+                        and candidate.should_review
+                        and has_write_cue
+                        and (set(candidate.reasons) & self._RECOVERY_CANDIDATE_REASONS)
+                    )
+                    should_flash = bool(signal_hits) or candidate_match
                 if should_flash:
                     flash_input = self._build_flash_context(
                         user_message=user_message,
@@ -2408,33 +2460,28 @@ class BehaviorScheduler:
                         executed_tools=tool_calls if tool_calls else None,
                         signal_hits=signal_hits,
                         signal_tools=signal_tools,
-                        think_hits=think_hits,
+                        think_hits=None,
                         candidate_reasons=list(candidate.reasons) if candidate else None,
                     )
-                    trigger_reason = (
-                        "signal" if signal_hits else
-                        ("think" if think_hits else
-                         ("candidate" if candidate and candidate.should_review else "kw"))
-                    )
+                    trigger_reason = "signal" if signal_hits else "candidate"
                     print(f"[SCHEDULER] Flash 提取触发 | round={round_count} | trigger={trigger_reason} | NL: {nl_for_flash[:80]}")
                     extracted = await self._extract_intent_with_flash(flash_input, platform)
                     flash_tool_call = extracted.get("tool_calls") or extracted.get("tool_call")
                     if isinstance(flash_tool_call, dict):
                         flash_tool_call = [flash_tool_call]
                     if flash_tool_call and isinstance(flash_tool_call, list) and len(flash_tool_call) > 0:
-                        # 不覆盖 natural_language：Flash 的 natural_language 按 prompt 规定应为空字符串，
-                        # 任何非空值都是 Flash 的幻觉分析文本（如泄露内部检测逻辑），
-                        # 使用 Pro 原始 NL 保证对话连贯性。
                         tools_str = ",".join(tc.get("tool", "?") for tc in flash_tool_call)
                         _log_context_scheduler(f"Flash 提取工具意图 | tools: [{tools_str}]")
 
-                # ── 提前过滤：single_use / max_calls_per_round 工具超限则剔除 ──
+                # ── 提前过滤：白名单 / single_use / max_calls_per_round 工具超限则剔除 ──
                 if flash_tool_call and isinstance(flash_tool_call, list):
                     _filtered = []
                     for _tc in flash_tool_call:
+                        _tn = _tc.get("tool", "")
+                        if not can_recover(_tn, self.tools, _tc.get("parameters")):
+                            continue
                         if not self._call_in_turn_scope(_tc):
                             continue
-                        _tn = _tc.get("tool", "")
                         _ti = self.tools.get(_tn)
                         if _ti:
                             _max = getattr(_ti, 'max_calls_per_round', 0)
@@ -2454,10 +2501,11 @@ class BehaviorScheduler:
 
                 if not flash_tool_call or (isinstance(flash_tool_call, list) and len(flash_tool_call) == 0):
                     nl_check = natural_language or assistant_content or ""
-                    kw_nl = self._has_tool_keywords(nl_check)
-                    kw_reason = bool(reasoning and self._has_tool_keywords(reasoning))
-                    kw_user = self._has_tool_keywords(user_message)
-                    print(f"[SCHEDULER] Flash 未触发 | round={round_count} kw_nl={kw_nl} kw_reason={kw_reason} kw_user={kw_user} | NL: {nl_check[:80]}")
+                    print(
+                        f"[SCHEDULER] Flash 未触发 | round={round_count} "
+                        f"signal={bool(signal_hits)} candidate={candidate_match} "
+                        f"write_cue={has_write_cue} | NL: {nl_check[:80]}"
+                    )
                     self._state = SchedulerState.COMPLETE
                     final_response = assistant_content or natural_language
                     # 清理内部格式标记（防止 TOOL_CALL / [voice:...] 泄漏到前端）
@@ -2578,6 +2626,18 @@ class BehaviorScheduler:
                         continue
                     # single_use / max_calls_per_round 限流
                     tool_inst = self.tools.get(t_name)
+                    _retryable_fail = self._is_retryable_failed_signature(
+                        tool_inst, _multi_signature, tool_call_results, tool_call_attempts
+                    )
+                    if _multi_signature in tool_call_results and not _retryable_fail:
+                        prev_res = tool_call_results[_multi_signature]
+                        prev_status = "成功" if prev_res.get("success") else "失败"
+                        prev_content = prev_res.get("content") or prev_res.get("error", "")
+                        reason = f"工具 {t_name} 已用相同参数执行过（结果{prev_status}）：{prev_content}，重复调用已跳过"
+                        skipped = await _record_nonexecution(t_name, t_params, reason, status="skipped")
+                        round_model_records.append(skipped)
+                        executed_any = True
+                        continue
                     if tool_inst:
                         _max = getattr(tool_inst, 'max_calls_per_round', 0)
                         _single = getattr(tool_inst, 'single_use', False)
@@ -2624,7 +2684,9 @@ class BehaviorScheduler:
                                 continue
                             _key = reserve_vision_source_key(_im, [s["key"] for s in _vision_sources], f"{t_name}_{len(_vision_sources) + 1}")
                             _label = str(_im.get("label") or _key)
-                            _vision_sources.append(source_binding(_key, _label, _im))
+                            _bound = source_binding(_key, _label, _im)
+                            _bound["media_kind"] = str(_im.get("media_kind") or _tool_media_kind(t_name, _key))
+                            _vision_sources.append(_bound)
                             _vision_image_parts.extend(_vision_parts(
                                 _im["image_url"], _key, _label,
                                 batch_size=len(_multi_images),
@@ -2817,8 +2879,11 @@ class BehaviorScheduler:
             tool_signature = _tool_call_signature(tool_name, parameters)
 
             # 检查重复调用（签名匹配）
+            tool_instance = self.tools.get(tool_name)
             previous_result = tool_call_results.get(tool_signature)
-            if previous_result:
+            if previous_result and not self._is_retryable_failed_signature(
+                tool_instance, tool_signature, tool_call_results, tool_call_attempts
+            ):
                 duplicate_result = previous_result.get("content") or previous_result.get("error", "")
                 duplicate_status = "成功" if previous_result.get("success") else "失败"
                 duplicate_summary = f"工具 {tool_name} 已用相同参数执行过（结果{duplicate_status}）：{duplicate_result}。"
@@ -2837,7 +2902,6 @@ class BehaviorScheduler:
                 continue
 
             # 检查 single_use / max_calls_per_round 限流
-            tool_instance = self.tools.get(tool_name)
             if tool_instance:
                 _max = getattr(tool_instance, 'max_calls_per_round', 0)
                 _single = getattr(tool_instance, 'single_use', False)
@@ -2855,11 +2919,16 @@ class BehaviorScheduler:
                             or _existing_record.get("error")
                             or ""
                         ).strip()
+                    _limit_msg = (
+                        f"工具 {tool_name} 已达到本轮调用上限（{_count}/{_max}），不要再重复调用。"
+                        if (_max and _count >= _max)
+                        else f"工具 {tool_name} 本轮已执行过，不要再重复调用。"
+                    )
                     messages.append({
                         "role": "system",
                         "_material_kind": "runtime_contract",
                         "content": (
-                            f"工具 {tool_name} 本轮已执行过，不要再重复调用。"
+                            _limit_msg
                             + (f"现有真实结果：{_existing_result}。" if _existing_result else "")
                             + "下一轮进入最终答复阶段：直接根据现有结果回复人类伙伴，不得再调用任何工具。"
                         )
@@ -3003,7 +3072,9 @@ class BehaviorScheduler:
                     if _u:
                         _key = reserve_vision_source_key(_im, [s["key"] for s in _vision_sources], f"{tool_name}_{len(_vision_sources) + 1}")
                         _label = str(_im.get("label") or _key)
-                        _vision_sources.append(source_binding(_key, _label, _im))
+                        _bound = source_binding(_key, _label, _im)
+                        _bound["media_kind"] = str(_im.get("media_kind") or _tool_media_kind(tool_name, _key))
+                        _vision_sources.append(_bound)
                         _vision_image_parts.extend(_vision_parts(
                             _u, _key, _label,
                             batch_size=len(_tool_images_meta),
@@ -3023,7 +3094,7 @@ class BehaviorScheduler:
                     _tool_img_url = _tool_img_raw if _tool_img_raw.startswith("data:") else f"data:image/jpeg;base64,{_tool_img_raw}"
                     _src_label = _TOOL_IMAGE_LABELS.get(tool_name, tool_name)
                     _src_key = f"{tool_name}_{len(_vision_sources) + 1}"
-                    _vision_sources.append({"key": _src_key, "label": _src_label})
+                    _vision_sources.append({"key": _src_key, "label": _src_label, "media_kind": _tool_media_kind(tool_name, _src_key)})
                     _vision_image_parts.extend(_vision_parts(_tool_img_url, _src_key, _src_label))
                     _vision_active = True
                     _log_context_scheduler(
@@ -3432,7 +3503,6 @@ def init_global_scheduler(
     glm_api_url: str = "",
     glm_model: str = "glm-4v-flash",
     chrome_user_data: str = None,
-    target_qq: str = None,
     use_agent_tools: bool = True,
     llm_provider: str = "deepseek",
     llm_api_key: str = None,
@@ -3458,7 +3528,6 @@ def init_global_scheduler(
         glm_api_url: GLM API URL
         glm_model: GLM模型名
         chrome_user_data: Chrome用户数据目录
-        target_qq: 目标QQ号
         use_agent_tools: 是否使用 LLM 适配器（Pro 对话 + Flash 意图提取）
         llm_provider: LLM提供商（deepseek/glm/ollama/openai）
         llm_api_key: LLM API密钥（Flash 意图提取 + 后续轮次）
@@ -3484,7 +3553,6 @@ def init_global_scheduler(
         glm_api_url=glm_api_url,
         glm_model=glm_model,
         chrome_user_data=chrome_user_data,
-        target_qq=target_qq,
         use_agent_tools=use_agent_tools,
         llm_provider=llm_provider,
         llm_api_key=llm_api_key,

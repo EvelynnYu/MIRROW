@@ -1,5 +1,5 @@
 import { useCallback, useEffect, useRef, useState } from 'react';
-import { apiRequest, type CallsSnapshot } from '../api-sources/apiSourcesApi';
+import { apiRequest, type Attempt, type CallsSnapshot } from '../api-sources/apiSourcesApi';
 import { safeText, timeText } from './monitorModel';
 import ModuleUsageCards from './ModuleUsageCards';
 import '../api-sources/ApiSources.css';
@@ -7,6 +7,21 @@ import '../api-sources/ApiSources.css';
 const legacyCategories: Record<string, string> = { structured: '历史 · 结构化后台任务', cognition: '历史 · 漫想认知任务', main: '主大脑', expression: '表达生成', vision: '视觉／OCR', test: '连接测试' };
 const statuses: Record<string, string> = { ok: '成功', refusal: '明确拒答', timeout: '超时', cancelled: '已取消', http_error: '接口失败', connection_error: '连接失败', empty_content: '空结果', empty_choice: '空响应', json_parse_error: 'JSON 无效', validation_error: '校验失败', error: '失败', running: '调用中' };
 import { sourceErrorLabels as errors, finishReasonLabels } from '../api-sources/sourceDiagnostics';
+
+function formatAttemptCache(attempt: Attempt): string {
+  const hit = attempt.cached_input_tokens;
+  const write = attempt.cache_write_input_tokens;
+  const inp = attempt.input_tokens;
+  if (hit == null && !(write != null && write > 0)) return '未报告';
+  const hitRate =
+    hit != null && inp != null && inp > 0 && hit >= 0 && hit <= inp
+      ? `（${((hit / inp) * 100).toFixed(1)}%）`
+      : '';
+  const hitText = hit == null ? '命中 未报告' : `命中 ${hit.toLocaleString('zh-CN')}${hitRate}`;
+  return write != null && write > 0
+    ? `${hitText} / 写入 ${write.toLocaleString('zh-CN')}`
+    : hitText;
+}
 
 export default function ApiCallsMonitor({ intervalSeconds = 30 }: { intervalSeconds?: number }) {
   const [data, setData] = useState<CallsSnapshot | null>(null);
@@ -53,7 +68,7 @@ export default function ApiCallsMonitor({ intervalSeconds = 30 }: { intervalSeco
     <p className="api-footnote">每次实际请求单独计数；缺少密钥或停用的来源不会计为调用。筛选匹配尝试，展开时保留该任务的完整顺位经过。{data && ` 快照：${timeText(data.updated_at)}`}</p>
     {summaryCategories.map(id => <details className="api-call-category" key={id} open><summary>{categories[id] ?? safeText(id)}</summary>{data?.summary.filter(row => row.category === id).map(row => <div className="api-call-summary" key={`${row.node}:${row.station_id}:${row.station_name}:${row.source_id}:${row.model}`}><div><strong>{nodeLabel(row.node)} · {safeText(row.station_name)}</strong><small>{safeText(row.model)}</small><small>{row.input_tokens == null ? '输入用量未提供' : `输入 ${row.input_tokens} Token`} · {row.output_tokens == null ? '输出用量未提供' : `输出 ${row.output_tokens} Token`}</small><small>{row.cached_input_tokens==null||!row.cache_reported_input_tokens?'缓存率未知（供应商未报告）':`已报告样本缓存率 ${(row.cached_input_tokens/row.cache_reported_input_tokens*100).toFixed(1)}% · 命中 ${row.cached_input_tokens} Token`}</small></div><div>调用 {row.calls} · 成功 {row.success} · 失败 {row.failures} · 拒答 {row.refusals}{row.running ? ` · 调用中 ${row.running}` : ''}</div></div>)}</details>)}
     <h4>逐次调用记录</h4>
-    {data?.tasks.map(task => <details className="api-call-task" key={task.id}><summary><span>{nodeLabel(task.attempts[0]?.node)}<small>{timeText(task.attempts[0]?.started_at)} · {task.attempts.length} 次尝试</small></span><span className={`api-status ${task.status}`}>{statuses[task.status] ?? safeText(task.status)}</span></summary>{task.attempts.map(attempt => <article className="api-attempt" key={attempt.id}><div className="api-attempt-title"><strong>#{attempt.ordinal} {safeText(attempt.station_name)}</strong><span className={`api-status ${attempt.status}`}>{statuses[attempt.status] ?? safeText(attempt.status)}</span></div><dl><div><dt>模型</dt><dd>{safeText(attempt.model)}</dd></div><div><dt>开始时间</dt><dd>{timeText(attempt.started_at)}</dd></div><div><dt>结束时间</dt><dd>{attempt.ended_at ? timeText(attempt.ended_at) : '尚未记录结束'}</dd></div><div><dt>耗时</dt><dd>{attempt.duration_ms == null ? '—' : `${attempt.duration_ms} ms`}</dd></div>{attempt.error_code && <div><dt>失败原因</dt><dd>{errors[attempt.error_code] ?? safeText(attempt.error_code)}</dd></div>}{attempt.finish_reason && <div><dt>结束原因</dt><dd>{finishReasonLabels[attempt.finish_reason] ?? safeText(attempt.finish_reason)}</dd></div>}{attempt.http_status > 0 && <div><dt>HTTP 状态</dt><dd>{attempt.http_status}</dd></div>}{attempt.trace_id && <div><dt>站点追踪 ID</dt><dd>{safeText(attempt.trace_id)}</dd></div>}<div><dt>用量</dt><dd>输入 {attempt.input_tokens ?? '未提供'} / 输出 {attempt.output_tokens ?? '未提供'}</dd></div></dl></article>)}</details>)}
+    {data?.tasks.map(task => <details className="api-call-task" key={task.id}><summary><span>{nodeLabel(task.attempts[0]?.node)}<small>{timeText(task.attempts[0]?.started_at)} · {task.attempts.length} 次尝试</small></span><span className={`api-status ${task.status}`}>{statuses[task.status] ?? safeText(task.status)}</span></summary>{task.attempts.map(attempt => <article className="api-attempt" key={attempt.id}><div className="api-attempt-title"><strong>#{attempt.ordinal} {safeText(attempt.station_name)}</strong><span className={`api-status ${attempt.status}`}>{statuses[attempt.status] ?? safeText(attempt.status)}</span></div><dl><div><dt>模型</dt><dd>{safeText(attempt.model)}</dd></div><div><dt>开始时间</dt><dd>{timeText(attempt.started_at)}</dd></div><div><dt>结束时间</dt><dd>{attempt.ended_at ? timeText(attempt.ended_at) : '尚未记录结束'}</dd></div><div><dt>耗时</dt><dd>{attempt.duration_ms == null ? '—' : `${attempt.duration_ms} ms`}</dd></div>{attempt.error_code && <div><dt>失败原因</dt><dd>{errors[attempt.error_code] ?? safeText(attempt.error_code)}</dd></div>}{attempt.finish_reason && <div><dt>结束原因</dt><dd>{finishReasonLabels[attempt.finish_reason] ?? safeText(attempt.finish_reason)}</dd></div>}{attempt.http_status > 0 && <div><dt>HTTP 状态</dt><dd>{attempt.http_status}</dd></div>}{attempt.trace_id && <div><dt>站点追踪 ID</dt><dd>{safeText(attempt.trace_id)}</dd></div>}<div><dt>用量</dt><dd>输入 {attempt.input_tokens ?? '未提供'} / 输出 {attempt.output_tokens ?? '未提供'}</dd></div><div><dt>缓存</dt><dd>{formatAttemptCache(attempt)}</dd></div></dl></article>)}</details>)}
     {data && !data.tasks.length && <p className="api-calls-empty">这个范围内没有已记录的调用。新版本启用前的用量日志不会伪装成逐次历史。</p>}
     <div className="api-pagination"><button type="button" disabled={page === 0 || loading} onClick={() => setPage(value => value - 1)}>上一页</button><span>{data ? `第 ${page + 1} 页 · ${data.total_tasks} 个任务` : '正在读取…'}</span><button type="button" disabled={!data || (page + 1) * data.page_size >= data.total_tasks || loading} onClick={() => setPage(value => value + 1)}>下一页</button></div>
   </div>;

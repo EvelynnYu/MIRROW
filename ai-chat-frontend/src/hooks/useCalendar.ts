@@ -2,8 +2,10 @@ import { useState, useRef, useEffect } from 'react';
 import { getApiBase, getWsBase } from '../config';
 import { useChat } from '../context/chat';
 import { showToast } from '../components/Toast';
+import { mergeReplyMetadata } from '../lib/chatReceipts';
 import type { Message, TaskItem, TaskFormData, NotificationCard, MemorialSuggestion } from '../types';
 import type { CalendarEventData } from '../Calendar';
+import type { PeriodSummary } from '../components/PeriodManager';
 
 const API_BASE = getApiBase();
 
@@ -15,7 +17,7 @@ export function useCalendar() {
 
   // ── 定时任务状态 ─────────────────────────────────────────
   const [tasks, setTasks] = useState<TaskItem[]>([]);
-  const [taskTab, setTaskTab] = useState<'regular' | 'checkup'>('regular'); // 类别标签
+  const [taskTab, setTaskTab] = useState<'regular' | 'checkup' | 'memorials'>('regular'); // 类别标签
   const [taskPage, setTaskPage] = useState(0);      // 常规定时任务分页
   const [checkupPage, setCheckupPage] = useState(0); // 查岗分页
   const [expandedTasks, setExpandedTasks] = useState<Set<string>>(new Set()); // 折叠状态
@@ -36,7 +38,12 @@ export function useCalendar() {
 
   // ── 日历状态 ────────────────────────────────────────────
   const [calendarViewMonth, setCalendarViewMonth] = useState(() => new Date());
+  const calendarViewMonthRef = useRef(calendarViewMonth);
+  const monthRequest = useRef(0);
+  const periodRequest = useRef(0);
   const [eventsByDay, setEventsByDay] = useState<Record<number, CalendarEventData[]>>({});
+  const [memorials, setMemorials] = useState<CalendarEventData[]>([]);
+  const memorialsRequest = useRef(0);
   const [showEventForm, setShowEventForm] = useState(false);
   const [selectedDateStr, setSelectedDateStr] = useState('');
   const [newEventForm, setNewEventForm] = useState({
@@ -45,6 +52,10 @@ export function useCalendar() {
     event_type: 'memorial' as 'memorial' | 'period',
     creator: '人类伙伴' as 'AI' | '人类伙伴',
   });
+  const [periodSummary, setPeriodSummary] = useState<PeriodSummary | null>(null);
+  const [periodSummaryLoading, setPeriodSummaryLoading] = useState(true);
+  const [periodSummaryError, setPeriodSummaryError] = useState('');
+  const [periodSaving, setPeriodSaving] = useState(false);
 
   // 通知卡片
   const [notificationCards, setNotificationCards] = useState<NotificationCard[]>([]);
@@ -121,6 +132,21 @@ export function useCalendar() {
     }
   };
 
+  const skipTaskOnce = async (taskId: string) => {
+    try {
+      const res = await fetch(`${API_BASE}/api/tasks/${taskId}/skip-once`, { method: 'POST' });
+      if (res.ok) {
+        await fetchTasks();
+      } else {
+        const err = await res.json().catch(() => ({}));
+        alert(`跳过下一次失败: ${err.detail || '未知错误'}`);
+      }
+    } catch (e) {
+      console.error('跳过下一次失败:', e);
+      alert('跳过下一次失败');
+    }
+  };
+
   const toggleTaskActive = async (task: TaskItem) => {
     try {
       const res = await fetch(`${API_BASE}/api/tasks/${task.id}`, {
@@ -147,6 +173,7 @@ export function useCalendar() {
         content: taskData.message_content,
         timestamp: new Date(),
         isReminder: true,
+        modelSource: taskData.modelSource || taskData.model_source,
         thinkingChain: taskData.thinking ? [{
           content: taskData.thinking,
           timestamp: taskData.triggered_at || new Date().toISOString(),
@@ -160,9 +187,10 @@ export function useCalendar() {
             if (s.id !== sid) return s;
             const existing = s.messages?.find(m => m.id === reminderMsg.id);
             if (existing) {
-              if (existing.thinkingChain?.length || !reminderMsg.thinkingChain?.length) return s;
+              const merged = mergeReplyMetadata(existing, reminderMsg);
+              if (merged === existing) return s;
               return { ...s, messages: s.messages.map(m =>
-                m.id === reminderMsg.id ? { ...m, thinkingChain: reminderMsg.thinkingChain } : m
+                m.id === reminderMsg.id ? merged : m
               ) };
             }
             return { ...s, messages: [...(s.messages || []), reminderMsg], updatedAt: new Date() };
@@ -201,9 +229,11 @@ export function useCalendar() {
   // ── 日历 API ────────────────────────────────────────────
 
   const fetchCalendarMonth = async (year?: number, month?: number, signal?: AbortSignal) => {
+    const request = ++monthRequest.current;
+    const visibleMonth = calendarViewMonthRef.current;
     const d = year && month ? { year, month } : {
-      year: calendarViewMonth.getFullYear(),
-      month: calendarViewMonth.getMonth() + 1,
+      year: visibleMonth.getFullYear(),
+      month: visibleMonth.getMonth() + 1,
     };
     try {
       const timeoutSignal = AbortSignal.timeout(10000);
@@ -215,6 +245,8 @@ export function useCalendar() {
       });
       if (res.ok) {
         const data = await res.json();
+        const current = calendarViewMonthRef.current;
+        if (request !== monthRequest.current || d.year !== current.getFullYear() || d.month !== current.getMonth() + 1) return;
         const map: Record<number, CalendarEventData[]> = {};
         if (data.days_with_events) {
           for (const [day, events] of Object.entries(data.days_with_events)) {
@@ -228,6 +260,70 @@ export function useCalendar() {
       console.error('获取日历数据失败:', e);
     }
   };
+
+  const fetchPeriodSummary = async () => {
+    const request = ++periodRequest.current;
+    setPeriodSummaryLoading(true);
+    setPeriodSummaryError('');
+    try {
+      const res = await fetch(`${API_BASE}/api/calendar/period/summary`, { signal: AbortSignal.timeout(10000) });
+      if (!res.ok) throw new Error('读取失败');
+      const summary = await res.json() as PeriodSummary;
+      if (request === periodRequest.current) setPeriodSummary(summary);
+    } catch (e) {
+      console.error('读取生理期记录失败:', e);
+      if (request === periodRequest.current) setPeriodSummaryError('生理期记录暂时无法读取。');
+    } finally {
+      if (request === periodRequest.current) setPeriodSummaryLoading(false);
+    }
+  };
+
+  const fetchMemorials = async (signal?: AbortSignal) => {
+    const request = ++memorialsRequest.current;
+    try {
+      const timeoutSignal = AbortSignal.timeout(10000);
+      const combinedSignal = signal ? AbortSignal.any([signal, timeoutSignal]) : timeoutSignal;
+      const res = await fetch(`${API_BASE}/api/calendar/events`, { signal: combinedSignal });
+      if (res.ok) {
+        const list = (await res.json()) as CalendarEventData[];
+        if (request !== memorialsRequest.current) return;
+        const activeMemorials = list
+          .filter(ev => ev.event_type === 'memorial' && ev.is_active)
+          .sort((a, b) => a.date_string.slice(5).localeCompare(b.date_string.slice(5)));
+        setMemorials(activeMemorials);
+      }
+    } catch (e) {
+      if (e instanceof DOMException && e.name === 'AbortError') return;
+      console.error('获取纪念日总览失败:', e);
+    }
+  };
+
+  const refreshPeriodData = async () => {
+    await Promise.all([fetchCalendarMonth(), fetchPeriodSummary(), fetchMemorials()]);
+  };
+
+  const changePeriodRange = async (method: 'PUT' | 'DELETE', range: { start: string; end: string }): Promise<boolean> => {
+    setPeriodSaving(true);
+    try {
+      const res = await fetch(`${API_BASE}/api/calendar/period/range`, {
+        method,
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify(range),
+      });
+      if (!res.ok) throw new Error('保存失败');
+      await refreshPeriodData();
+      return true;
+    } catch (e) {
+      console.error('更新生理期记录失败:', e);
+      setPeriodSummaryError('生理期记录未保存，请稍后重试。');
+      return false;
+    } finally {
+      setPeriodSaving(false);
+    }
+  };
+
+  const savePeriodRange = (range: { start: string; end: string }) => changePeriodRange('PUT', range);
+  const removePeriodRange = (range: { start: string; end: string }) => changePeriodRange('DELETE', range);
 
   const createCalendarEvent = async () => {
     if (!newEventForm.title.trim() || !selectedDateStr) return;
@@ -245,7 +341,7 @@ export function useCalendar() {
         }),
       });
       if (res.ok) {
-        await fetchCalendarMonth();
+        await refreshPeriodData();
         setShowEventForm(false);
         setNewEventForm({ title: '', description: '', event_type: 'memorial', creator: '人类伙伴' });
       }
@@ -258,7 +354,7 @@ export function useCalendar() {
     try {
       const res = await fetch(`${API_BASE}/api/calendar/events/${eventId}`, { method: 'DELETE' });
       if (res.ok) {
-        await fetchCalendarMonth();
+        await refreshPeriodData();
       }
     } catch (e) {
       console.error('删除日历事件失败:', e);
@@ -275,56 +371,17 @@ export function useCalendar() {
   };
 
   const handlePeriodDrag = async (range: { start: string; end: string }) => {
-    const startDate = new Date(range.start + 'T00:00:00');
-    const endDate = new Date(range.end + 'T00:00:00');
-    const dates: string[] = [];
-    for (let d = new Date(startDate); d <= endDate; d.setDate(d.getDate() + 1)) {
-      dates.push(d.toISOString().slice(0, 10));
-    }
-    try {
-      // 跳过已存在生理期的日期（去重）
-      let created = 0;
-      for (const dateStr of dates) {
-        const day = parseInt(dateStr.slice(8, 10), 10);
-        const existing = eventsByDay[day] || [];
-        if (existing.some(e => e.event_type === 'period')) continue;
-        await fetch(`${API_BASE}/api/calendar/events`, {
-          method: 'POST',
-          headers: { 'Content-Type': 'application/json' },
-          body: JSON.stringify({
-            title: '生理期', description: '',
-            event_type: 'period', date_string: dateStr,
-            creator: '人类伙伴', is_active: true,
-          }),
-        });
-        created++;
-      }
-      if (created > 0) await fetchCalendarMonth();
-    } catch (e) {
-      console.error('创建生理期失败:', e);
-    }
+    await savePeriodRange(range);
   };
 
   // 右键菜单：单日标记生理期（已存在则删除）
   const handleCreatePeriodDay = async (dateStr: string) => {
-    try {
-      await fetch(`${API_BASE}/api/calendar/events`, {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({
-          title: '生理期', description: '',
-          event_type: 'period', date_string: dateStr,
-          creator: '人类伙伴', is_active: true,
-        }),
-      });
-      await fetchCalendarMonth();
-    } catch (e) {
-      console.error('标记生理期失败:', e);
-    }
+    await savePeriodRange({ start: dateStr, end: dateStr });
   };
 
   const handleCalendarMonthChange = (year: number, month: number) => {
     const d = new Date(year, month - 1, 1);
+    calendarViewMonthRef.current = d;
     setCalendarViewMonth(d);
     fetchCalendarMonth(year, month);
   };
@@ -469,11 +526,12 @@ export function useCalendar() {
     const connectCalendarWs = () => {
       if (calendarWsRef.current) { calendarWsRef.current.close(); calendarWsRef.current = null; }
       const ws = new WebSocket(`${getWsBase()}/api/calendar/ws`);
+      ws.onopen = () => { if (!disposed) void refreshPeriodData(); };
       ws.onmessage = (event) => {
         try {
           const data = JSON.parse(event.data);
           if (data.type === 'calendar_events_changed') {
-            fetchCalendarMonth();
+            refreshPeriodData();
           } else if (data.type === 'memorial_suggested') {
             setPendingMemorial({ id: data.event.id, title: data.event.title, description: data.event.description, date_string: data.event.date_string });
           } else if (data.type === 'calendar_scan_done') {
@@ -541,16 +599,26 @@ export function useCalendar() {
   useEffect(() => {
     fetchTasks();
     fetchCalendarMonth();
+    fetchMemorials();
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, []);
+
+  useEffect(() => {
+    if (!taskPanelOpen) return;
+    void fetchPeriodSummary();
+    void fetchMemorials();
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [taskPanelOpen]);
 
   return {
     taskPanelOpen, setTaskPanelOpen,
     tasks, taskTab, setTaskTab, taskPage, setTaskPage, checkupPage, setCheckupPage,
     expandedTasks, setExpandedTasks, newTaskForm, setNewTaskForm, showNewTaskForm, setShowNewTaskForm,
-    calendarViewMonth, eventsByDay, showEventForm, setShowEventForm, selectedDateStr, newEventForm, setNewEventForm,
+    calendarViewMonth, eventsByDay, memorials, fetchMemorials,
+    showEventForm, setShowEventForm, selectedDateStr, newEventForm, setNewEventForm,
+    periodSummary, periodSummaryLoading, periodSummaryError, periodSaving, savePeriodRange, removePeriodRange,
     notificationCards, pendingMemorial,
-    fetchTasks, createTask, deleteTask, toggleTaskActive,
+    fetchTasks, createTask, deleteTask, toggleTaskActive, skipTaskOnce,
     fetchCalendarMonth, createCalendarEvent, deleteCalendarEvent, handleCalendarDateClick,
     handlePeriodDrag, handleCreatePeriodDay, handleCalendarMonthChange,
     acceptMemorial, rejectMemorial, dismissNotificationCard,

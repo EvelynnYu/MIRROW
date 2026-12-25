@@ -40,20 +40,48 @@ def revision(entity):
     return hashlib.sha256(json.dumps(entity, sort_keys=True, ensure_ascii=False).encode()).hexdigest()
 
 
-def validate_aliases(name, aliases, known, owner=None):
+def validate_aliases(name, aliases, known, owner=None, *, allow_shared_external=False):
     if not isinstance(aliases, list) or len(aliases) > 16 or any(not isinstance(a, str) for a in aliases):
         raise books.BookError('别名最多 16 个，每个需为文字')
-    from production_data_mcp.redaction import PATTERNS
+    from .other_book import _detect_credential_category
+    human = known.get('human')
+    human_names = {normalize(n) for n in names(human)} if human else set()
     result, seen = [], {normalize(name)}
     for raw in aliases:
         alias = raw.strip()
-        if not alias or normalize(alias) in seen:
+        norm = normalize(alias)
+        if not alias or norm in seen:
             continue
-        if len(alias) > 64 or any(ord(c) < 32 for c in alias) or normalize(alias) in {'k', 'ai'} or any(pattern.search(alias) for pattern in PATTERNS):
+        if len(alias) > 64 or any(ord(c) < 32 for c in alias) or norm in {'k', 'ai', '镜影'} or _detect_credential_category(alias):
             raise books.BookError('别名无效：请填写不含凭据或控制字符的人物称呼（最多 64 字）')
-        if any(sid != owner and normalize(alias) in {normalize(n) for n in names(e)} for sid, e in known.items()):
+        if owner != 'human' and norm in human_names:
+            raise books.BookError('该称呼属于人类伙伴，不能设为其他人物的别名')
+        if (owner == 'human' or not allow_shared_external) and any(
+            sid != owner and norm in {normalize(n) for n in names(e)} for sid, e in known.items()
+        ):
             raise books.BookError('该别名已属于另一实体，未保存；请先核对身份')
-        seen.add(normalize(alias)); result.append(alias)
+        seen.add(norm); result.append(alias)
+    return result
+
+
+def shared_name_peers(identifier, known) -> list[tuple[str, list[str]]]:
+    """Return shared names/aliases with other registered entities for context disambiguation."""
+    entity = known.get(identifier)
+    if not entity:
+        return []
+    result, seen = [], set()
+    for term in names(entity):
+        norm = normalize(term)
+        if not norm or norm in seen:
+            continue
+        seen.add(norm)
+        peers = [
+            other['name']
+            for sid, other in known.items()
+            if sid != identifier and norm in {normalize(n) for n in names(other)}
+        ]
+        if peers:
+            result.append((term, peers))
     return result
 
 
@@ -63,19 +91,20 @@ def update(identifier, value):
         raise books.BookError('请提供别名、常用称呼和当前版本')
     with books.LOCK:
         known = entities()
-        if identifier not in known or identifier in {'k','human','peer'}:
-            raise books.BookError('请选择已登记的外部实体')
+        if identifier not in known or identifier in {'k', 'peer'}:
+            raise books.BookError('请选择可编辑称呼的人物')
         current = known[identifier]
         if value['revision'] != revision(current):
             raise books.RevisionConflict('人物称呼已变化，请刷新后重新编辑')
-        aliases = validate_aliases(current['name'], value['aliases'], known, identifier)
+        aliases = validate_aliases(current['name'], value['aliases'], known, identifier, allow_shared_external=(identifier != 'human'))
         preferred = value['preferred_name']
         if not isinstance(preferred, str) or preferred.strip() not in ['', current['name'], *aliases]:
             raise books.BookError('常用称呼需要是主名称或已填写的别名；也可留空')
-        saved = {**current, 'aliases':aliases, 'preferred_name':preferred.strip()}
+        labels = {'aliases': aliases, 'preferred_name': preferred.strip()}
+        saved = {**current, **labels}
         path = books.ROOT / 'data/other_book_entities.json'
-        data = json.loads(path.read_text(encoding='utf-8'))
-        data[identifier] = saved
+        data = json.loads(path.read_text(encoding='utf-8')) if path.exists() else {}
+        data[identifier] = labels if identifier == 'human' else saved
         books.atomic_text(path, json.dumps(data, ensure_ascii=False, indent=2))
         return {**saved, 'revision':revision(saved)}
 

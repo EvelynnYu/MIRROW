@@ -91,7 +91,8 @@ def build_activity_summary(
         lines.append(place_observation(location_place_name, location_environment,
                                        wifi_connected if wifi_fresh else None))
     elif gps_category and gps_fresh:
-        addr_short = _shorten_address(location_address)
+        from api_sources.outbound_privacy import privacy_flag
+        addr_short = "" if privacy_flag("mask_gps_address") else _shorten_address(location_address)
         if gps_category == "home":
             lines.append(f"在家({addr_short})" if addr_short else "在家")
         elif gps_category == "work":

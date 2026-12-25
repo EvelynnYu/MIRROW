@@ -30,7 +30,7 @@ EVENT_CATALOG: dict[EventType, EventStrategy] = {
     EventType.WORKSHOP_HISTORY: EventStrategy(EventType.WORKSHOP_HISTORY, "工作坊·欣赏历史作品", (GoalMode.SINGLE,), GoalMode.SINGLE, 1, 1, 1, "次欣赏", experience="打开、欣赏或体验已交付的作品，保留实际查看回执。"),
     EventType.WORKSHOP_CONTINUE: EventStrategy(EventType.WORKSHOP_CONTINUE, "工作坊·处理待办", (GoalMode.SINGLE,), GoalMode.SINGLE, 1, 1, 1, "次合作", experience="沿原单推进未完成合作，或为已验收但尚未决定的作品选择分享/收藏；wander_entries 给出当前等待方与待AI决定。"),
     EventType.LISTEN_MUSIC: EventStrategy(EventType.LISTEN_MUSIC, "听歌", (GoalMode.COUNT, GoalMode.DURATION), GoalMode.COUNT, 3, 1, 15, "首歌", experience="从现有曲库或真实搜索选歌，按歌曲真实时长听歌；一首结束后取得旋律与歌词材料，形成感受。"),
-    EventType.PLAY_GAME: EventStrategy(EventType.PLAY_GAME, "🎮 玩游戏", (GoalMode.OPEN_ENDED,), GoalMode.OPEN_ENDED, None, node_unit="步游戏", experience="进入已接入游戏、选择行动或接续存档；章节、选项、结局与多周目经历由实际游戏回执保存。"),
+    EventType.PLAY_GAME: EventStrategy(EventType.PLAY_GAME, "🎮 玩游戏", (GoalMode.OPEN_ENDED,), GoalMode.OPEN_ENDED, None, node_unit="步游戏", experience="可以下矿探路、经营午间汉堡铺、回花园种花看猫，也可以选叙事、卡牌、钓鱼和人格测试。每一步的选择和游戏结果按存档保留。"),
     EventType.SLEEP: EventStrategy(EventType.SLEEP, "休息", (GoalMode.DURATION,), GoalMode.DURATION, 60, 5, 480, "分钟", experience="进入自主选择时长的休息，由真实计时器等待；休息期间没有虚构执行节点。"),
     EventType.BROWSE_NEWS: EventStrategy(EventType.BROWSE_NEWS, "看新闻", (GoalMode.COUNT,), GoalMode.COUNT, 3, 1, 10, "篇新闻", experience="选择关注方向，通过真实网络搜索取得新闻内容并形成感想；来源与时效随取得材料保留。"),
     EventType.BROWSE_XIAOHONGSHU: EventStrategy(EventType.BROWSE_XIAOHONGSHU, "刷小红书", (GoalMode.COUNT, GoalMode.OPEN_ENDED), GoalMode.COUNT, 3, 1, 5, "篇帖子", experience="通过专用手机浏览推荐、搜索或接续主页任务，阅读真实帖子与图集；设备和平台障碍按实际回执记录。"),
@@ -40,12 +40,12 @@ EVENT_CATALOG: dict[EventType, EventStrategy] = {
     # The outer event/tool mount is a single visual affordance.  The bounded
     # visit decision remains in the feed evidence, not in this display label.
     EventType.BROWSE_SOCIAL_FEED: EventStrategy(EventType.BROWSE_SOCIAL_FEED, "💌 打开了共域", (GoalMode.OPEN_ENDED,), GoalMode.OPEN_ENDED, None, node_unit="个节点", experience="阅读共域动态与评论，决定自己的互动；真实内容、作者、时间与已执行互动分别留存。"),
-    EventType.BROWSE_BOOKMARKS: EventStrategy(EventType.BROWSE_BOOKMARKS, "逛书柜", (GoalMode.OPEN_ENDED,), GoalMode.OPEN_ENDED, None, node_unit="次翻阅", experience="按目录翻看收藏或自己写过的随笔，可选择翻阅深度。回执保留实际读到的作品、摘录与感想。"),
-    EventType.MEMORY_FETCH: EventStrategy(EventType.MEMORY_FETCH, "记忆抓取", (GoalMode.OPEN_ENDED,), GoalMode.OPEN_ENDED, None, node_unit="条记忆", experience="沿线索检索记忆或翻旧对话，本次已读记录在检索前排除；无新结果时可换线索、换活动或停下。记忆中的原话、人物与发生时间保留各自来源。"),
+    EventType.BROWSE_BOOKMARKS: EventStrategy(EventType.BROWSE_BOOKMARKS, "逛书柜", (GoalMode.OPEN_ENDED,), GoalMode.OPEN_ENDED, None, node_unit="次翻阅", experience="可翻日记和生活档案，也可按目录选择收藏、随笔或旧对话，数量和精读、粗读由自己决定。旧原话、创作作品和此刻感受各有来源。"),
+    EventType.MEMORY_FETCH: EventStrategy(EventType.MEMORY_FETCH, "记忆抓取", (GoalMode.OPEN_ENDED,), GoalMode.OPEN_ENDED, None, node_unit="条记忆", experience="沿线索检索记忆、翻旧对话或按日期读日记，本次已读记录在检索前排除；无新结果时可换线索、换活动或停下。记忆中的原话、人物与发生时间保留各自来源。"),
     EventType.KEYWORD_EXPANSION: EventStrategy(EventType.KEYWORD_EXPANSION, "随笔", (GoalMode.OPEN_ENDED,), GoalMode.OPEN_ENDED, None, node_unit="篇随笔", experience="自由写下心得、感想、短篇小说或幻想，写完也可以配图。作品按日期存入机生活媒体书册，书柜 essays 可重读；故事情节不是现实经历。"),
-    EventType.SELF_REFLECTION: EventStrategy(EventType.SELF_REFLECTION, "自省", (GoalMode.SINGLE,), GoalMode.SINGLE, 1, 1, 1, "次自省", experience="结合人格、认识与真实经历回看自身，可读身体说明并操作许愿板；自省本身不直接改写自我书。"),
+    EventType.SELF_REFLECTION: EventStrategy(EventType.SELF_REFLECTION, "自省", (GoalMode.SINGLE,), GoalMode.SINGLE, 1, 1, 1, "次自省", experience="结合人格、认识、能力与愿望回看自身；可按需翻阅自我书原文与只读书柜核对旧日记、对话、随笔或收藏，聚焦整理存量自我书（限量可逆的修订、合并、拆分或归档，当日新经历留给晚间日结），并在事件回执留下整理摘要。"),
     EventType.USER_TRACKING: EventStrategy(EventType.USER_TRACKING, "用户追踪", (GoalMode.SINGLE,), GoalMode.SINGLE, 1, 1, 1, "次感知", experience="按此刻想了解的问题选择已接入感官：摄像头环境、手机活动、电脑屏幕或手环；取得、分析与失败分别有回执。"),
-    EventType.POWER_SCHEDULE: EventStrategy(EventType.POWER_SCHEDULE, "电源托管计划", (GoalMode.SINGLE,), GoalMode.SINGLE, 1, 1, 1, "次规划", experience="在开启且处于托管时段内，结合当前时间、日程闹钟与近期作息，自主决定今晚电脑睡眠/休眠时间与可选自动起床时间。"),
+    EventType.POWER_SCHEDULE: EventStrategy(EventType.POWER_SCHEDULE, "电源托管计划", (GoalMode.SINGLE,), GoalMode.SINGLE, 1, 1, 1, "次规划", experience="在托管时间段内设置、修改或取消电脑睡眠时间与自动起床时间，允许不设起床时间，并结合未来闹钟排期检查唤醒提前量。"),
 }
 
 if set(EVENT_CATALOG) != set(EventType):  # import-time programmer error, never a DB side effect

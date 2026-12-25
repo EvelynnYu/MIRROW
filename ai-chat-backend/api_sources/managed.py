@@ -15,7 +15,7 @@ async def call_managed(route: str, messages: list, *, enable_thinking=False, tem
     from .persona_expression import is_covered
     from .scope import current_snapshot
     config, _, _ = current_snapshot() or await asyncio.to_thread(load_config)
-    if not is_covered(config, route) and category_for(route, config.assignments) not in config.policies and route not in config.overrides:
+    if not is_covered(config, route) and category_for(route, config.assignments, config.policies) not in config.policies and route not in config.overrides:
         return None
     sources, timeout = await asyncio.to_thread(resolve_chain, route)
     sources = copy.deepcopy(sources)

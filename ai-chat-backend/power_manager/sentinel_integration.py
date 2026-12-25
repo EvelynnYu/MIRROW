@@ -7,7 +7,6 @@ from typing import Any, Optional
 
 from windows_power_mcp.models import WakeEvent, WakeReason
 
-from . import USER_NAME
 from .alarms import format_upcoming_alarms_fact
 
 logger = logging.getLogger(__name__)
@@ -17,6 +16,8 @@ TRIGGER_MAP = {
     WakeReason.ALARM_EARLY_WAKE.value: "pc_power_woke_alarm",
     WakeReason.MANUAL_EARLY_WAKE.value: "pc_power_woke_early",
     WakeReason.MANUAL_NO_WAKE_TIME.value: "pc_power_woke_manual",
+    WakeReason.SPURIOUS_HARDWARE_WAKE.value: "pc_power_woke_spurious",
+    WakeReason.OVERDUE_IDLE_REBOOT.value: "pc_power_overdue_reboot",
     WakeReason.UNEXPECTED_RESUME.value: "pc_power_woke_manual",
 }
 
@@ -37,10 +38,15 @@ def build_power_wake_context(event: WakeEvent) -> tuple[str, str, str]:
         ),
         "pc_power_woke_early": (
             f"你原定起床时间是 {s.effective_wake_at or s.requested_wake_at}，"
-            f"{USER_NAME}在 {s.actual_woke_at} 提前开机/唤醒了电脑。"
+            f"人类伙伴在 {s.actual_woke_at} 提前开机/唤醒了电脑。"
         ),
         "pc_power_woke_manual": (
-            f"你睡下时未设置自动起床时间，{USER_NAME}于 {s.actual_woke_at} 手动开机/唤醒了电脑。"
+            f"你睡下时未设置自动起床时间，人类伙伴于 {s.actual_woke_at} 手动开机/唤醒了电脑。"
+        ),
+        "pc_power_woke_spurious": (
+            f"你原定起床时间是 {s.effective_wake_at or s.requested_wake_at}，"
+            f"电脑在 {s.actual_woke_at} 提前苏醒。Windows 系统日志显示本次唤醒源为 Unknown"
+            "（非定时唤醒，也非键盘鼠标 InputHid 触发），属于 USB/外设硬件杂波误唤醒，并非人类伙伴主动开机。"
         ),
     }
 
@@ -66,7 +72,7 @@ def build_power_wake_context(event: WakeEvent) -> tuple[str, str, str]:
     else:
         lines.append("当前时间已超出今日电源托管时段。")
 
-    lines.append(f"你可以自主决定这次醒来要不要向{USER_NAME}发消息（should_push=true 或 false 均可）。")
+    lines.append("你可以自主决定这次醒来要不要向人类伙伴发消息（should_push=true 或 false 均可）。")
 
     memory_parts = ["电脑唤醒 起床 睡眠 作息"]
     if s.alarm_title:
@@ -77,6 +83,8 @@ def build_power_wake_context(event: WakeEvent) -> tuple[str, str, str]:
         memory_parts.append("闹钟 提前醒来")
     elif trigger_id == "pc_power_woke_manual":
         memory_parts.append("手动开机 醒来")
+    elif trigger_id == "pc_power_woke_spurious":
+        memory_parts.append("硬件误唤醒 电源睡眠")
 
     return trigger_id, "\n".join(lines), " ".join(memory_parts)
 

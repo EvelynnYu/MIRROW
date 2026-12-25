@@ -207,6 +207,7 @@ class SQLiteSemanticCandidateIndex:
         self._vectors: dict[str, Any] = {}
         self._vectors_by_digest: dict[str, Any] = {}
         self._query_vectors: dict[str, Any] = {}
+        self._prepared_select_cache: dict[tuple[str, ...], Any] = {}
         try:
             if self.allow_rebuild:
                 self._ensure_schema()
@@ -218,6 +219,7 @@ class SQLiteSemanticCandidateIndex:
 
     def close(self) -> None:
         with self._lock:
+            self._prepared_select_cache.clear()
             self._connection.close()
 
     def _ensure_schema(self) -> None:
@@ -337,6 +339,7 @@ class SQLiteSemanticCandidateIndex:
             by_digest.setdefault(str(row["text_digest"]), vector)
         self._vectors = vectors
         self._vectors_by_digest = by_digest
+        self._prepared_select_cache.clear()
         self._load_text_cache_rows()
 
     def _load_text_cache_rows(self) -> None:
@@ -434,6 +437,11 @@ class SQLiteSemanticCandidateIndex:
                     )
                 )
             with self._connection:
+                if meta.get("model_id") and meta.get("model_id") != self.model_id:
+                    self._connection.execute(
+                        "DELETE FROM semantic_text_cache WHERE model_id != ?",
+                        (self.model_id,),
+                    )
                 self._connection.execute("DELETE FROM semantic_documents")
                 self._connection.executemany(
                     "INSERT INTO semantic_documents("
@@ -451,6 +459,7 @@ class SQLiteSemanticCandidateIndex:
                 )
             self._vectors = vectors
             self._vectors_by_digest = by_digest
+            self._prepared_select_cache.clear()
             self._load_text_cache_rows()
             self._query_vectors.clear()
             self._revision = revision
@@ -465,6 +474,7 @@ class SQLiteSemanticCandidateIndex:
             self._vectors.clear()
             self._vectors_by_digest.clear()
             self._query_vectors.clear()
+            self._prepared_select_cache.clear()
 
     def _embed_passages(self, texts, batch_size=32):
         embed = getattr(self.embedder, 'embed_passages', None)
@@ -472,7 +482,7 @@ class SQLiteSemanticCandidateIndex:
                 else self.embedder.embed_texts(texts, batch_size=batch_size))
 
     def _query_vector(self, text: str):
-        digest = _text_digest(text)
+        digest = _text_digest(f"{self.model_id}\0{text}")
         vector = self._query_vectors.get(digest)
         if vector is None:
             embed_query = getattr(self.embedder, "embed_query", None)
@@ -509,12 +519,22 @@ class SQLiteSemanticCandidateIndex:
             return tuple(eligible)
         with self._lock:
             query_vector = self._query_vector(query.text)
-            scored = []
-            for document in eligible:
-                vector = self._vectors.get(_document_key(document))
-                if vector is None:
-                    raise RuntimeError("semantic index is not synchronized")
-                scored.append((_similarity(vector, query_vector), document))
+            doc_keys = tuple(_document_key(document) for document in eligible)
+            prepared = self._prepared_select_cache.get(doc_keys)
+            if prepared is None:
+                vectors = []
+                for key in doc_keys:
+                    vector = self._vectors.get(key)
+                    if vector is None:
+                        raise RuntimeError("semantic index is not synchronized")
+                    vectors.append(vector)
+                prepared = _prepare_vectors_for_scoring(vectors)
+                if len(eligible) >= 64:
+                    if len(self._prepared_select_cache) >= 8:
+                        self._prepared_select_cache.clear()
+                    self._prepared_select_cache[doc_keys] = prepared
+            scores = _score_prepared(prepared, query_vector)
+        scored = list(zip(scores, eligible))
         scored.sort(
             key=lambda item: (
                 -item[0],
@@ -608,6 +628,75 @@ class SQLiteSemanticCandidateIndex:
     def score_documents(self, query: str, texts: Sequence[str]) -> list[float]:
         """Score persistent recall document texts, persisting missing vectors when rebuild is allowed."""
         return self._score_ready(query, texts, persist=True)
+
+    def prune_unreachable_text_cache(
+        self,
+        reachable_texts: Sequence[str],
+        *,
+        vacuum_incremental: bool = True,
+    ) -> dict[str, int]:
+        """Remove derived semantic_text_cache vectors that are unreachable or duplicate semantic_documents."""
+        if not self.allow_rebuild:
+            raise PermissionError("read-only semantic cache cannot prune vectors")
+        with self._lock:
+            reachable_digests = {
+                self._effective_text_digest(text)
+                for text in reachable_texts
+                if text
+            }
+            before_count = int(
+                self._connection.execute("SELECT COUNT(*) FROM semantic_text_cache").fetchone()[0]
+            )
+            doc_digests = {
+                str(row[0])
+                for row in self._connection.execute("SELECT text_digest FROM semantic_documents").fetchall()
+            }
+            self._connection.execute(
+                "CREATE TEMP TABLE IF NOT EXISTS _reachable_semantic_digests "
+                "(text_digest TEXT PRIMARY KEY)"
+            )
+            with self._connection:
+                self._connection.execute("DELETE FROM _reachable_semantic_digests")
+                if reachable_digests:
+                    self._connection.executemany(
+                        "INSERT OR IGNORE INTO _reachable_semantic_digests(text_digest) VALUES (?)",
+                        ((digest,) for digest in reachable_digests),
+                    )
+                removed_rows = self._connection.execute(
+                    "SELECT model_id, text_digest FROM semantic_text_cache "
+                    "WHERE model_id != ? "
+                    "   OR text_digest IN (SELECT text_digest FROM semantic_documents) "
+                    "   OR text_digest NOT IN (SELECT text_digest FROM _reachable_semantic_digests)",
+                    (self.model_id,),
+                ).fetchall()
+                deleted = 0
+                if removed_rows:
+                    cursor = self._connection.execute(
+                        "DELETE FROM semantic_text_cache "
+                        "WHERE model_id != ? "
+                        "   OR text_digest IN (SELECT text_digest FROM semantic_documents) "
+                        "   OR text_digest NOT IN (SELECT text_digest FROM _reachable_semantic_digests)",
+                        (self.model_id,),
+                    )
+                    deleted = max(0, int(cursor.rowcount or 0))
+                self._connection.execute("DELETE FROM _reachable_semantic_digests")
+            for row in removed_rows:
+                if str(row["model_id"]) == self.model_id:
+                    digest = str(row["text_digest"])
+                    if digest not in doc_digests:
+                        self._vectors_by_digest.pop(digest, None)
+            if deleted > 0 and vacuum_incremental:
+                mode_row = self._connection.execute("PRAGMA auto_vacuum").fetchone()
+                if mode_row and int(mode_row[0]) == 2:
+                    self._connection.execute("PRAGMA incremental_vacuum")
+            after_count = int(
+                self._connection.execute("SELECT COUNT(*) FROM semantic_text_cache").fetchone()[0]
+            )
+            return {
+                "before_count": before_count,
+                "deleted_count": deleted,
+                "after_count": after_count,
+            }
 
     def score_cached(
         self,
@@ -737,10 +826,59 @@ class HybridRecallCandidateSelector:
         return tuple(selected)
 
 
+def enable_incremental_auto_vacuum(
+    cache_path: str | Path,
+    *,
+    vacuum_even_if_enabled: bool = True,
+) -> dict[str, Any]:
+    """Offline helper: enable INCREMENTAL auto_vacuum on a semantic vector cache DB."""
+    path = Path(cache_path)
+    if not path.is_file():
+        raise FileNotFoundError(f"semantic cache DB not found: {path}")
+
+    def total_bytes() -> int:
+        return sum(
+            candidate.stat().st_size
+            for suffix in ("", "-wal", "-shm")
+            if (candidate := Path(f"{path}{suffix}")).is_file()
+        )
+
+    before_bytes = total_bytes()
+    conn = sqlite3.connect(path, timeout=30)
+    try:
+        conn.isolation_level = None
+        before_mode = int(conn.execute("PRAGMA auto_vacuum").fetchone()[0])
+        freelist = int(conn.execute("PRAGMA freelist_count").fetchone()[0])
+        if before_mode != 2:
+            conn.execute("PRAGMA auto_vacuum = INCREMENTAL")
+        conn.execute("PRAGMA wal_checkpoint(TRUNCATE)")
+        vacuumed = False
+        if before_mode != 2 or freelist > 0 or vacuum_even_if_enabled:
+            conn.execute("VACUUM")
+            vacuumed = True
+        conn.execute("PRAGMA wal_checkpoint(TRUNCATE)")
+        after_mode = int(conn.execute("PRAGMA auto_vacuum").fetchone()[0])
+        chk = conn.execute("PRAGMA integrity_check").fetchone()
+        integrity_ok = bool(chk and str(chk[0]).casefold() == "ok")
+    finally:
+        conn.close()
+
+    return {
+        "cache_path": str(path),
+        "before_auto_vacuum": before_mode,
+        "after_auto_vacuum": after_mode,
+        "vacuumed": vacuumed,
+        "integrity_ok": integrity_ok,
+        "before_file_bytes": before_bytes,
+        "after_file_bytes": total_bytes(),
+    }
+
+
 __all__ = [
     "HybridRecallCandidateSelector",
     "QueryInstructionEmbedder",
     "SemanticIndexNotReadyError",
     "SQLiteSemanticCandidateIndex",
     "TextEmbedder",
+    "enable_incremental_auto_vacuum",
 ]

@@ -9,6 +9,7 @@
 """
 import asyncio
 import logging
+import re
 import time
 from datetime import datetime
 from zoneinfo import ZoneInfo
@@ -18,6 +19,39 @@ logger = logging.getLogger(__name__)
 
 _notifications_source = None
 _FRESH_WINDOW_MS = 30 * 60_000
+_SENSITIVE_NOTIFICATION_PKG_TOKENS = (
+    "mms", "sms", "messaging", "dialer", "incallui", "telecom", "contacts",
+    "alipay", "wework", "rimet", "lark", "feishu", "bank", "cmb", "icbc",
+    "ccb", "boc", "abc", "unionpay", "wallet", "cainiao", "sf_express",
+    "sf-express", "kuaidi", "kd100", "ems", "chinapost", "jd.app",
+)
+_SENSITIVE_NOTIFICATION_CATEGORIES = frozenset({"call", "finance", "sys"})
+_VERIFICATION_CODE_RE = re.compile(
+    r"(?i)((?:验证码|校验码|动态码|取件码|提取码|安全码|口令|code)\s*[:：]?\s*)([A-Za-z0-9-]{4,10})"
+)
+_PICKUP_CODE_BODY_RE = re.compile(r"(?:取件码|快递柜|菜鸟|丰巢|驿站|凭码)")
+_CN_PHONE_NOTIF_RE = re.compile(r"(?<!\d)(?:\+?86[-\s]?)?(1[3-9]\d{9})(?!\d)")
+_AMOUNT_NOTIF_RE = re.compile(r"(?:¥|￥|RMB|人民币)\s*\d+(?:\.\d{1,2})?|\d+(?:\.\d{1,2})?\s*元")
+
+
+def _is_sensitive_notification(item: dict) -> bool:
+    pkg = str(item.get("package") or "").lower()
+    cat = str(item.get("category") or "").lower()
+    if cat in _SENSITIVE_NOTIFICATION_CATEGORIES:
+        return True
+    if any(token in pkg for token in _SENSITIVE_NOTIFICATION_PKG_TOKENS):
+        return True
+    text = f"{item.get('title') or ''} {item.get('text') or ''}"
+    if _PICKUP_CODE_BODY_RE.search(text):
+        return True
+    return False
+
+
+def _sanitize_notification_snippet(snippet: str) -> str:
+    masked = _VERIFICATION_CODE_RE.sub(r"\1[已隐藏]", snippet)
+    masked = _CN_PHONE_NOTIF_RE.sub("[手机号已隐藏]", masked)
+    masked = _AMOUNT_NOTIF_RE.sub("[金额已隐藏]", masked)
+    return masked[:50]
 
 
 def _integer(value, default=0):
@@ -69,13 +103,20 @@ def format_notification_snapshot(result: dict) -> str:
         return "\n**通知栏近期通知**：本次结果没有有效的近期通知；不据此判断通话状态。"
     queried = datetime.now(ZoneInfo("Asia/Shanghai"))
     lines = [f"\n**通知栏近期通知**（{len(items)}个来源包；本次查询 {queried:%m-%d %H:%M}，保留原通知发布时间）:"]
+    from api_sources.outbound_privacy import privacy_flag
+    mask_notifs = privacy_flag("mask_phone_notifications")
     for n in items[:5]:
         posted = datetime.fromtimestamp(int(n["time"]) / 1000, ZoneInfo("Asia/Shanghai"))
         title, text = n["title"], n["text"]
-        snippet = (title + (f": {text}" if text and text != title else "")).strip()[:50]
         scope = "本次查询仍存在" if n["active"] else "旧版缓存，是否仍存在未确认"
         kind = "；通话类别通知，不等于当前正在通话" if n["category"].lower() == "call" else ""
-        lines.append(f"- {posted:%m-%d %H:%M} · {_display_name(n['package'])} · {scope}{kind}: {snippet}")
+        if mask_notifs and _is_sensitive_notification(n):
+            lines.append(f"- {posted:%m-%d %H:%M} · {_display_name(n['package'])} · {scope}{kind}（内容已本地隐藏）")
+        else:
+            snippet = (title + (f": {text}" if text and text != title else "")).strip()[:50]
+            if mask_notifs:
+                snippet = _sanitize_notification_snippet(snippet)
+            lines.append(f"- {posted:%m-%d %H:%M} · {_display_name(n['package'])} · {scope}{kind}: {snippet}")
     return "\n".join(lines)
 
 

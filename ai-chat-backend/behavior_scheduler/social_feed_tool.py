@@ -96,7 +96,9 @@ class ManageSocialFeedTool(BaseTool):
         },
         "required": ["action"],
     }
-    single_use = True
+    single_use = False
+    single_use_success_only = True
+    max_calls_per_round = 5
     ui_only_result = True
 
     def __init__(

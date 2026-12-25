@@ -10,6 +10,7 @@ from __future__ import annotations
 
 from collections import Counter, defaultdict
 from dataclasses import replace
+from datetime import date
 import re
 from typing import Callable, Protocol, Sequence
 
@@ -80,6 +81,43 @@ _PERIOD_QUERY_RE = re.compile(
     r"|一整天|整天|上周|这周|上个月|这个月|上季度|这季度|今年|去年|上半年|下半年"
     r"|(?:\d{1,2}|十[一二]?)月(?:份)?|过去(?:一|几)(?:周|个月|季度|年)"
 )
+
+_ALL_AGE_SEMANTIC_RESCUE_MIN_AGE_DAYS = 365
+_ALL_AGE_SEMANTIC_RESCUE_LIMIT = 2
+
+
+def _document_age_days(document: RecallDocument, reference_date: date | str) -> int | None:
+    target = str(
+        document.date_to
+        or document.active_date_to
+        or document.date_from
+        or document.active_date_from
+        or ""
+    ).strip()
+    if not target:
+        return None
+    try:
+        ref = (
+            reference_date
+            if isinstance(reference_date, date)
+            else date.fromisoformat(str(reference_date)[:10])
+        )
+        doc_day = date.fromisoformat(target[:10])
+    except ValueError:
+        return None
+    return (ref - doc_day).days
+
+
+def derive_memory_age_tier(document: RecallDocument, reference_date: date | str) -> str:
+    """Derive a read-only age tier (hot/warm/cold/unknown); never filters or scales scores."""
+    age_days = _document_age_days(document, reference_date)
+    if age_days is None:
+        return "unknown"
+    if age_days <= 90:
+        return "hot"
+    if age_days <= 365:
+        return "warm"
+    return "cold"
 
 
 def _explicit_other_subject_ids(query: RecallQuery) -> set[str]:
@@ -207,7 +245,7 @@ class ConversationWindowRecallIndex(EventRecallIndex):
             grouped[(message.active_date, message.session_id)].append(message)
 
         documents: list[RecallDocument] = []
-        labels = {"user": "人类伙伴", "assistant": "K"}
+        labels = {"user": "人类伙伴", "assistant": "AI"}
         for (active_date, session_id), messages in grouped.items():
             for start in range(0, len(messages), self.stride):
                 window = messages[start : start + self.window_size]
@@ -677,6 +715,7 @@ class MultiSourceRecallIndex(EventRecallIndex):
             for hit in considered_hits
         )
         secondary_count = 0
+        all_age_rescue_count = 0
         for hit in summary_hits:
             layer = hit.document.source_layer
             source_ids = set(hit.document.source_message_ids)
@@ -700,10 +739,27 @@ class MultiSourceRecallIndex(EventRecallIndex):
                     pre_eliminated[identity] = reason
                     continue
                 if level == 'secondary':
-                    if secondary_count >= 4:
-                        pre_eliminated[identity] = 'secondary_candidate_limit'
-                        continue
-                    secondary_count += 1
+                    if secondary_count < 4:
+                        secondary_count += 1
+                    else:
+                        age_days = (
+                            _document_age_days(hit.document, query.proximity_date)
+                            if (
+                                layer == 'event'
+                                and all_age_rescue_count < _ALL_AGE_SEMANTIC_RESCUE_LIMIT
+                                and hit.semantic_score is not None
+                                and hit.semantic_score >= 0.54
+                                and getattr(hit, 'lexical_support_allowed', True)
+                                and query.proximity_date
+                            )
+                            else None
+                        )
+                        if age_days is not None and age_days > _ALL_AGE_SEMANTIC_RESCUE_MIN_AGE_DAYS:
+                            hit = replace(hit, contextual_reason='all_age_semantic_rescue')
+                            all_age_rescue_count += 1
+                        else:
+                            pre_eliminated[identity] = 'secondary_candidate_limit'
+                            continue
             if layer == "legacy" and has_current_history:
                 pre_eliminated[identity] = "current_source_preferred_over_legacy"
                 continue
@@ -915,4 +971,5 @@ __all__ = [
     "ConversationWindowRecallIndex",
     "MultiSourceRecallIndex",
     "RecallCandidateSelector",
+    "derive_memory_age_tier",
 ]

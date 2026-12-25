@@ -1,4 +1,5 @@
 import React from 'react';
+import AutoSleepDayEndSettings from './AutoSleepDayEndSettings';
 import ConversationCovenantSettings from './ConversationCovenantSettings';
 import type { ConversationCovenantSettings as CovenantSettings } from '../hooks/useConversationCovenant';
 
@@ -58,6 +59,7 @@ export const SettingsGeneralTab: React.FC<Props> = ({ autoStart, autoStartLoaded
         settings={covenantSettings}
         onSave={saveCovenantSettings}
       />
+      <AutoSleepDayEndSettings />
       <div className="settings-section"><h4>长文小卡片</h4><label className="toggle"><input type="checkbox" checked={longTextCardFullContext} onChange={e => onLongTextCardFullContextChange(e.target.checked)} /><span className="toggle-slider"></span>后续轮次继续注入长文卡片原文</label><p className="help-text">首次发送始终注入全文；关闭后，AI 在后续轮次只会看到你填写的标题。</p></div>
       <div className="settings-section">
         <h4>聊天图片</h4>

@@ -799,7 +799,7 @@ class ContextScheduler:
             lines.append(f'- {time_str} {text}')
         return '\n'.join(lines) + '\n\n'
 
-    async def build_context(self, user_message: str, memories: List[MemoryItem], persona: str='', user_profile: str='', yesterday_compact: Optional[str]=None, yesterday_conversation: Optional[str]=None, yesterday_diary_fallback: Optional[str]=None, day_before_diary: Optional[str]=None, gap_diaries_text: Optional[str]=None, yesterday_date: str='', day_before_date: str='', important_events_section: str='', referenced_diary: Optional[str]=None, referenced_diary_date: str='', away_duration_seconds: Optional[float]=None, away_reason: Optional[str]=None, phone_browse_mode: bool=False, music_cochlea: bool=False, world_book_entries: Optional[List]=None, self_book_entries: Optional[List]=None, time_awareness_hint: Optional[str]=None, is_wander_active: bool=False, conversation_memories: Optional[List[MemoryItem]]=None, session_id: str='') -> ContextResult:
+    async def build_context(self, user_message: str, memories: List[MemoryItem], persona: str='', user_profile: str='', yesterday_compact: Optional[str]=None, yesterday_conversation: Optional[str]=None, yesterday_diary_fallback: Optional[str]=None, day_before_diary: Optional[str]=None, gap_diaries_text: Optional[str]=None, yesterday_date: str='', day_before_date: str='', important_events_section: str='', referenced_diary: Optional[str]=None, referenced_diary_date: str='', away_duration_seconds: Optional[float]=None, away_reason: Optional[str]=None, phone_browse_mode: bool=False, music_cochlea: bool=False, world_book_entries: Optional[List]=None, self_book_entries: Optional[List]=None, time_awareness_hint: Optional[str]=None, is_wander_active: bool=False, conversation_memories: Optional[List[MemoryItem]]=None, period_brief: str='', calendar_brief: str='', session_id: str='') -> ContextResult:
         """
         上下文构建：组合人设、记忆、日记和用户输入
 
@@ -962,6 +962,10 @@ class ContextScheduler:
         period_section = self._build_period_section()
         if period_section:
             system_content += period_section + '\n\n'
+        if period_brief:
+            system_content += period_brief + '\n\n'
+        if calendar_brief:
+            system_content += calendar_brief + '\n\n'
         try:
             from context_builder.ingredients import build_recent_activity_section
             _recent = build_recent_activity_section()
@@ -1460,13 +1464,21 @@ class ContextScheduler:
                 _log_to_file(f'记忆去重 | {original_count}→{len(memories)} 条 (过滤 {original_count - len(memories)} 条昨日冗余)')
         elif not yesterday_conversation:
             _record_checkpoint('dedup_memories', 'skip', 0, '无昨日对话，跳过')
+        period_brief = ""
+        calendar_brief = ""
+        if private_chat_turn:
+            from context_builder.period_brief import period_chat_brief
+            from context_builder.calendar_brief import calendar_chat_brief
+            brief_history = conversation_memories if not is_new_topic else ()
+            period_brief = period_chat_brief(user_message, brief_history)
+            calendar_brief = calendar_chat_brief(user_message, brief_history)
         t0 = _time.time()
         try:
 
             async def _legacy_build():
                 if not _legacy_memory_loaded:
                     await _load_legacy_memories()
-                return await self.build_context(user_message=user_message, memories=memories, persona=persona, user_profile=user_profile, yesterday_compact=yesterday_compact, yesterday_conversation=yesterday_conversation, yesterday_diary_fallback=yesterday_diary_fallback, day_before_diary=day_before_diary, gap_diaries_text=gap_diaries_text, yesterday_date=yesterday if yesterday else '', day_before_date=day_before if day_before else '', referenced_diary=referenced_diary, referenced_diary_date=referenced_diary_date, important_events_section=important_events_section, away_duration_seconds=away_duration_seconds, away_reason=away_reason, phone_browse_mode=phone_browse_mode, music_cochlea=music_cochlea, world_book_entries=world_book_entries if world_book_entries else None, self_book_entries=self_book_entries if self_book_entries else None, time_awareness_hint=time_awareness_hint, is_wander_active=is_wander_active, conversation_memories=conversation_memories, session_id=session_id)
+                return await self.build_context(user_message=user_message, memories=memories, persona=persona, user_profile=user_profile, yesterday_compact=yesterday_compact, yesterday_conversation=yesterday_conversation, yesterday_diary_fallback=yesterday_diary_fallback, day_before_diary=day_before_diary, gap_diaries_text=gap_diaries_text, yesterday_date=yesterday if yesterday else '', day_before_date=day_before if day_before else '', referenced_diary=referenced_diary, referenced_diary_date=referenced_diary_date, important_events_section=important_events_section, away_duration_seconds=away_duration_seconds, away_reason=away_reason, phone_browse_mode=phone_browse_mode, music_cochlea=music_cochlea, world_book_entries=world_book_entries if world_book_entries else None, self_book_entries=self_book_entries if self_book_entries else None, time_awareness_hint=time_awareness_hint, is_wander_active=is_wander_active, conversation_memories=conversation_memories, period_brief=period_brief, calendar_brief=calendar_brief, session_id=session_id)
             _use_new = _use_new_context_builder
             logger.info(f"Snapshot: MIRROW_USE_CONTEXT_BUILDER={os.environ.get('MIRROW_USE_CONTEXT_BUILDER', 'unset')} use_new={_use_new}")
             if _use_new:
@@ -1528,7 +1540,7 @@ class ContextScheduler:
                             _fading_claimed = bool(get_open_loop_store().claim_fading_for_turn(str(current_message_id)))
                     except Exception:
                         logger.debug('open loop fading claim skipped', exc_info=True)
-                _bk = dict(user_message=user_message, private_chat_turn=private_chat_turn, persona=persona, user_profile=user_profile, memories=memories, world_book_entries=world_book_entries, self_book_entries=self_book_entries, legacy_memory_loader=_load_legacy_memories, yesterday_compact=yesterday_compact, yesterday_conversation=yesterday_conversation, yesterday_diary_fallback=yesterday_diary_fallback, day_before_diary=day_before_diary, gap_diaries=gap_diaries_text, yesterday_date=yesterday if yesterday else '', day_before_date=day_before if day_before else '', referenced_diary=referenced_diary, referenced_diary_date=referenced_diary_date, important_events=important_events_section, away_duration_seconds=away_duration_seconds, away_reason=away_reason, phone_browse=phone_browse_mode, music_cochlea=music_cochlea, time_awareness_hint=time_awareness_hint, is_wander_active=is_wander_active, is_new_topic=is_new_topic, inject_yesterday=inject_yesterday, session_id=session_id, phone_browse_text=_phone_text, wander_mode_text=_wander_text, mood='', away_info=_away_info, away=bool(_away_info), recent_activity_text=_recent_activity, date_referenced=bool(referenced_diary), conversation_messages=conversation_memories, current_message_id=current_message_id or '', status_changes='', raw_status_history=_raw_status, rift_game_context_text=_rift_context)
+                _bk = dict(user_message=user_message, private_chat_turn=private_chat_turn, persona=persona, user_profile=user_profile, memories=memories, world_book_entries=world_book_entries, self_book_entries=self_book_entries, legacy_memory_loader=_load_legacy_memories, yesterday_compact=yesterday_compact, yesterday_conversation=yesterday_conversation, yesterday_diary_fallback=yesterday_diary_fallback, day_before_diary=day_before_diary, gap_diaries=gap_diaries_text, yesterday_date=yesterday if yesterday else '', day_before_date=day_before if day_before else '', referenced_diary=referenced_diary, referenced_diary_date=referenced_diary_date, important_events=important_events_section, away_duration_seconds=away_duration_seconds, away_reason=away_reason, phone_browse=phone_browse_mode, music_cochlea=music_cochlea, time_awareness_hint=time_awareness_hint, is_wander_active=is_wander_active, is_new_topic=is_new_topic, inject_yesterday=inject_yesterday, session_id=session_id, phone_browse_text=_phone_text, wander_mode_text=_wander_text, mood='', away_info=_away_info, away=bool(_away_info), recent_activity_text=_recent_activity, date_referenced=bool(referenced_diary), conversation_messages=conversation_memories, period_brief=period_brief, calendar_brief=calendar_brief, current_message_id=current_message_id or '', status_changes='', raw_status_history=_raw_status, rift_game_context_text=_rift_context)
                 new_result = None
                 try:
                     new_result = await ContextBuilder.build(_rift_recipe, **_bk)

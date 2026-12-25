@@ -210,8 +210,13 @@ class SentinelSummarizer:
             from silicon_perception.location_places import snapshot_place_observation
             data_parts.append(f"位置:{snapshot_place_observation(snapshot)}")
         elif snapshot.location_category and not snapshot.is_stale("gps", 1800):
+            from api_sources.outbound_privacy import privacy_flag
             age = source_freshness.get("gps", "")
-            data_parts.append(f"外出位置:{'公司' if snapshot.location_category=='work' else snapshot.location_address or snapshot.location_category}{age}；室内外未知")
+            if privacy_flag("mask_gps_address"):
+                loc_label = "公司" if snapshot.location_category == "work" else "外出"
+            else:
+                loc_label = "公司" if snapshot.location_category == "work" else (snapshot.location_address or snapshot.location_category)
+            data_parts.append(f"外出位置:{loc_label}{age}；室内外未知")
         else:
             data_parts.append("外出位置:暂不可用")
         # WiFi 状态（网络标识不进入 LLM 上下文）
@@ -428,7 +433,14 @@ class SentinelSummarizer:
         _remote_idle = getattr(snapshot, "remote_input_idle_seconds", None)
         _remote_recent = _remote_idle is not None and _remote_idle < 120
         if foreground_app and (_physical_recent or _remote_recent):
-            context_parts.append(f"前台: {foreground_app}")
+            from api_sources.outbound_privacy import privacy_flag
+            if privacy_flag("mask_pc_window_title"):
+                from silicon_perception.analysis.behavior_state import _pc_display_name
+                fg_label = _pc_display_name(getattr(snapshot, "foreground_exe", None), None)
+            else:
+                fg_label = foreground_app
+            if fg_label:
+                context_parts.append(f"前台: {fg_label}")
         if schedule_text:
             context_parts.append(schedule_text)
         if power_wake_context:

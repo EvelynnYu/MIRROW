@@ -22,6 +22,15 @@ _TERMINAL_TASK_STATUSES = frozenset({
     "done",
 })
 
+_DAY_END_TASK_IDS = frozenset({
+    "daily_aggregation",
+    "diary_backfill",
+    "diary_generation",
+    "social_feed_summary",
+    "unified_analysis",
+    "memory_v2_online_ingest",
+})
+
 
 def current_input_idle_seconds() -> Optional[float]:
     """Read local physical, remote HID, and system-level idle seconds."""
@@ -38,21 +47,11 @@ def current_input_idle_seconds() -> Optional[float]:
     except Exception:
         pass
     try:
-        from silicon_perception.collection import input_idle as input_idle_mod
+        from silicon_perception.collection.input_idle import get_system_input_idle_seconds
 
-        fn = getattr(input_idle_mod, "get_system_input_idle_seconds", None)
-        if callable(fn):
-            sys_idle = fn()
-            if isinstance(sys_idle, (int, float)):
-                candidates.append(float(sys_idle))
-    except Exception:
-        pass
-    try:
-        from windows_power_mcp.win_backend import windows_idle_seconds
-
-        win_idle = windows_idle_seconds()
-        if isinstance(win_idle, (int, float)):
-            candidates.append(float(win_idle))
+        sys_idle = get_system_input_idle_seconds()
+        if isinstance(sys_idle, (int, float)):
+            candidates.append(float(sys_idle))
     except Exception:
         pass
     if candidates:
@@ -79,7 +78,7 @@ def current_input_idle_seconds() -> Optional[float]:
     return None
 
 
-def _has_active_chat_or_background_jobs() -> Optional[str]:
+def _active_chat_or_background_jobs_status() -> tuple[Optional[str], bool]:
     try:
         from shared_state import get_pending_tasks
 
@@ -97,7 +96,8 @@ def _has_active_chat_or_background_jobs() -> Optional[str]:
                 str(v.get("label") or k) if isinstance(v, dict) else str(k)
                 for k, v in active_items[:3]
             ]
-            return f"active_background_tasks:{','.join(labels)}"
+            exempt = any(str(k) in _DAY_END_TASK_IDS for k, _ in active_items)
+            return f"active_background_tasks:{','.join(labels)}", exempt
     except Exception:
         pass
 
@@ -109,7 +109,7 @@ def _has_active_chat_or_background_jobs() -> Optional[str]:
             local_last = last_chat.astimezone().replace(tzinfo=None) if last_chat.tzinfo else last_chat
             age = (datetime.now() - local_last).total_seconds()
             if 0 <= age < 120:
-                return f"recent_private_chat:{int(age)}s"
+                return f"recent_private_chat:{int(age)}s", False
     except Exception:
         pass
 
@@ -135,32 +135,92 @@ def _has_active_chat_or_background_jobs() -> Optional[str]:
                 ):
                     pass
                 else:
-                    return f"active_wander_run:{run_id}"
+                    return f"active_wander_run:{run_id}", False
     except Exception:
         pass
 
-    return None
+    return None, False
 
 
-def check_sleep_safety(policy: PowerPolicy) -> SafetyCheckResult:
-    """Deterministic pre-sleep safety check."""
+def _has_active_chat_or_background_jobs() -> Optional[str]:
+    reason, _ = _active_chat_or_background_jobs_status()
+    return reason
+
+
+def arm_resume_input_debounce(
+    suppress_seconds: float = 30.0,
+    rollback_seconds: float = 35.0,
+) -> None:
+    """Suppress wake-time USB/HID re-enumeration glitches while allowing genuine human input."""
+    try:
+        from silicon_perception.collection.raw_input_origin import get_input_origin_tracker
+
+        get_input_origin_tracker().mark_unattended_power_resume(
+            suppress_seconds=suppress_seconds,
+            rollback_seconds=rollback_seconds,
+        )
+    except Exception:
+        logger.debug("arm_resume_input_debounce skipped", exc_info=True)
+
+
+def check_sleep_safety(
+    policy: PowerPolicy,
+    *,
+    min_idle_seconds: Optional[int] = None,
+    require_known_idle: bool = False,
+) -> SafetyCheckResult:
+    """Deterministic pre-sleep / pre-reboot safety check."""
+    required_idle = (
+        policy.safety_idle_seconds
+        if min_idle_seconds is None
+        else max(int(min_idle_seconds), int(policy.safety_idle_seconds))
+    )
     idle_sec = current_input_idle_seconds()
-    if idle_sec is not None and idle_sec < policy.safety_idle_seconds:
+    if idle_sec is None:
+        if require_known_idle:
+            return SafetyCheckResult(
+                allowed=False,
+                reason="user_input_idle_unknown",
+                retry_after_seconds=60,
+            )
+    elif idle_sec < required_idle:
         return SafetyCheckResult(
             allowed=False,
-            reason=f"user_input_active(idle={int(idle_sec)}s<{policy.safety_idle_seconds}s)",
+            reason=f"user_input_active(idle={int(idle_sec)}s<{required_idle}s)",
             retry_after_seconds=60,
         )
 
-    busy_reason = _has_active_chat_or_background_jobs()
+    busy_reason, busy_exempt = _active_chat_or_background_jobs_status()
     if busy_reason:
         return SafetyCheckResult(
             allowed=False,
             reason=busy_reason,
             retry_after_seconds=60,
+            exempt_max_defer=busy_exempt,
         )
 
+    try:
+        from auto_sleep_day_end import sleep_guard_status
+
+        day_end_guard = sleep_guard_status()
+        if day_end_guard:
+            reason, exempt = day_end_guard
+            return SafetyCheckResult(
+                allowed=False,
+                reason=reason,
+                retry_after_seconds=60,
+                exempt_max_defer=bool(exempt),
+            )
+    except Exception:
+        pass
+
     return SafetyCheckResult(allowed=True)
+
+
+def check_idle_reboot_safety(policy: PowerPolicy) -> SafetyCheckResult:
+    """Conservative idle guard for overdue periodic reboot inside managed windows."""
+    required_idle = max(1200, int(getattr(policy, "overdue_reboot_idle_seconds", 1200)))
+    return check_sleep_safety(policy, min_idle_seconds=required_idle, require_known_idle=True)
 
 
 async def pre_sleep_flush() -> None:
@@ -187,8 +247,9 @@ async def pre_sleep_flush() -> None:
 
 async def wait_network_ready(timeout_seconds: float = 20.0) -> bool:
     """Wait briefly after resume for local networking / DNS to settle."""
+    arm_resume_input_debounce(suppress_seconds=30.0, rollback_seconds=35.0)
     deadline = asyncio.get_running_loop().time() + max(1.0, float(timeout_seconds))
-    # Always give OS NIC/VPN a short breathing pause after wake.
+    # Always give OS NIC/Tailscale a short breathing pause after wake.
     await asyncio.sleep(3.0)
     while asyncio.get_running_loop().time() < deadline:
         try:

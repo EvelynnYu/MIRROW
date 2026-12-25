@@ -3,13 +3,15 @@
 
 def current_room(service, job_id=None):
     from .delivery_policy import job_status
-    jobs = [service.store.job(job_id)] if job_id else [job for job in service.store.jobs() if job['state'] not in ('accepted', 'canceled')
+    from .collection_inventory import pending
+    undecided = {row['id'] for row in pending(service.store)}
+    jobs = [service.store.job(job_id)] if job_id else [job for job in service.store.jobs() if (job['state'] not in ('accepted', 'canceled') or job['id'] in undecided)
                                                     and (job['visibility']=='private' or not job_status(service.store,job)['lightweight_ready'])]
     if not jobs:
         return None
     def priority(job):
-        return (0 if job['plan'] and job['confirmed_version'] != job['plan_version'] else
-                1 if job['state'] == 'awaiting_review' else 2, job['queue_seq'])
+        return (0 if job['state']!='accepted' and job['plan'] and job['confirmed_version'] != job['plan_version'] else
+                1 if job['state'] == 'awaiting_review' else 2 if job['id'] in undecided else 3, job['queue_seq'])
     job = min(jobs, key=priority)
     room = service.store.room(job['id'])
     if room['total_messages'] > 50:
@@ -18,6 +20,7 @@ def current_room(service, job_id=None):
     from .decisions import answered
     from .presentation import facts as delivery_facts
     return {**room,
+            'disposition_pending':job['id'] in undecided,
             'actual_delivery':delivery_facts(service,job['id']),
             'answered_decisions':answered(service.store,job['id']),
             'source': '本次来访重新读取的真实工单房间；job 是当前状态，messages 和 receipts 保留历史原话与历史回执',

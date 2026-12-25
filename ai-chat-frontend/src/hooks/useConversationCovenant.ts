@@ -1,6 +1,8 @@
 import { useCallback, useEffect, useRef, useState } from 'react';
 import { getApiBase } from '../config';
 
+export type CovenantReservationKind = 'covenant' | 'manual' | 'auto_sleep' | '';
+
 export interface ConversationCovenantSettings {
   word: string;
   start_time: string;
@@ -71,6 +73,7 @@ export const useConversationCovenant = (
   ));
   const [activationNotice, setActivationNotice] = useState(false);
   const [cancelPromptOpen, setCancelPromptOpen] = useState(false);
+  const [reservationKind, setReservationKind] = useState<CovenantReservationKind>('');
   const onBackendEndedRef = useRef(onBackendEnded);
   const noticeTimerRef = useRef<number | null>(null);
   const expiringRef = useRef(false);
@@ -121,19 +124,30 @@ export const useConversationCovenant = (
           void onBackendEndedRef.current(lastEndSession);
         }
         if (data?.active && Number.isFinite(backendDeadline) && backendDeadline > Date.now() && backendSession) {
+          const kind: CovenantReservationKind = (
+            data.reservation_kind === 'auto_sleep'
+            || data.reservation_kind === 'manual'
+            || data.reservation_kind === 'covenant'
+          ) ? data.reservation_kind : '';
           const activation = backendSession + '/' + data.activated_at;
-          if (backendStateReadyRef.current && activation !== lastActivation && data.reservation_kind === 'covenant') {
+          if (
+            backendStateReadyRef.current
+            && activation !== lastActivation
+            && (kind === 'covenant' || kind === 'auto_sleep')
+          ) {
             setActivationNotice(true);
             if (noticeTimerRef.current !== null) window.clearTimeout(noticeTimerRef.current);
             noticeTimerRef.current = window.setTimeout(() => setActivationNotice(false), 3000);
           }
           lastActivation = activation;
+          setReservationKind(kind);
           setDeadline(backendDeadline);
           setActiveSessionId(backendSession);
           localStorage.setItem(DEADLINE_KEY, String(backendDeadline));
           localStorage.setItem(SESSION_KEY, backendSession);
         } else {
           lastActivation = '';
+          setReservationKind('');
           setDeadline(null);
           setActiveSessionId(null);
           setRemainingSeconds(null);
@@ -191,6 +205,7 @@ export const useConversationCovenant = (
     setSettings(normalized);
     localStorage.setItem(LOCAL_SETTINGS_KEY, JSON.stringify(normalized));
     if (!normalized.word.trim()) {
+      setReservationKind('');
       setDeadline(null);
       setActiveSessionId(null);
       setRemainingSeconds(null);
@@ -214,6 +229,7 @@ export const useConversationCovenant = (
   }, []);
 
   const cancelCountdown = useCallback(() => {
+    setReservationKind('');
     setDeadline(null);
     setActiveSessionId(null);
     setRemainingSeconds(null);
@@ -228,6 +244,7 @@ export const useConversationCovenant = (
   return {
     settings,
     saveSettings,
+    reservationKind,
     remainingSeconds,
     formattedCountdown: deadline === null || remainingSeconds === null
       ? null

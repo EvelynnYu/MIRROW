@@ -4,16 +4,15 @@ from __future__ import annotations
 
 import json
 import os
-from contextlib import asynccontextmanager
 from pathlib import Path
 from typing import Any, Optional
 
 from mcp.server.fastmcp import FastMCP
 
-from .models import PowerPolicy, SafetyCheckResult, SleepMode
+from .models import SleepMode
 from .service import PowerManagementService
 from .store import PowerStore
-from .win_backend import SystemPowerBackend, windows_idle_seconds
+from .win_backend import SystemPowerBackend
 
 
 def default_db_path() -> Path:
@@ -21,15 +20,6 @@ def default_db_path() -> Path:
     if env_path:
         return Path(env_path)
     return Path.cwd() / "data" / "power_management.db"
-
-
-def _check_windows_idle(policy: PowerPolicy) -> SafetyCheckResult:
-    if not policy.safety_idle_seconds:
-        return SafetyCheckResult(allowed=True)
-    idle = windows_idle_seconds()
-    if idle < policy.safety_idle_seconds:
-        return SafetyCheckResult(allowed=False, reason="recent_input", retry_after_seconds=30)
-    return SafetyCheckResult(allowed=True)
 
 
 def create_server(
@@ -42,23 +32,9 @@ def create_server(
     if service is None:
         store = PowerStore(db_path or default_db_path())
         store.initialize()
-        service = PowerManagementService(
-            store, backend=backend, enable_wake_monitor=False,
-            busy_guard_provider=_check_windows_idle if backend is None else None,
-        )
+        service = PowerManagementService(store, backend=backend, enable_wake_monitor=False)
 
-    @asynccontextmanager
-    async def lifespan(_server):
-        owned = not service.running
-        if owned:
-            await service.start()
-        try:
-            yield service
-        finally:
-            if owned:
-                await service.stop()
-
-    mcp = FastMCP("windows-power-mcp", lifespan=lifespan)
+    mcp = FastMCP("windows-power-mcp")
 
     @mcp.tool(description="Get current autonomous power policy, managed window state, active schedule, upcoming alarms, and latest wake record.")
     async def get_power_status() -> dict[str, Any]:
@@ -85,7 +61,7 @@ def create_server(
     async def get_sleep_history(limit: int = 30) -> list[dict[str, Any]]:
         return service.get_history(limit=limit)
 
-    @mcp.tool(description="Update the power policy. For daily defaults use local HH:MM, an empty string to clear, or omit to keep.")
+    @mcp.tool(description="Update autonomous power management policy settings.")
     async def update_power_policy(
         enabled: Optional[bool] = None,
         window_start: Optional[str] = None,
@@ -122,8 +98,8 @@ def create_server(
         if default_wake_time is not None:
             patch["default_wake_time"] = default_wake_time
         saved = service.update_policy(patch)
-        result = await service.ensure_default_schedule()
-        return {"ok": True, "policy": saved.to_dict(), "default_schedule": result}
+        await service.ensure_default_schedule()
+        return {"ok": True, "policy": saved.to_dict()}
 
     @mcp.tool(description="Run a read-only check of Windows S3/S4 support, RTC wake timer policy, hybrid sleep, and logon configuration.")
     async def inspect_windows_power_readiness() -> dict[str, Any]:

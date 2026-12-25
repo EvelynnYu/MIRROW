@@ -82,6 +82,7 @@ class InputOriginSnapshot:
     last_packet_age: Optional[float] = None
     listening_seconds: Optional[float] = None
     resume_suppressed: bool = False
+    confirmed_physical_input_idle: Optional[float] = None
 
 
 # Windows Raw Input constants.
@@ -94,6 +95,8 @@ _RIM_TYPEMOUSE = 0
 _RIM_TYPEKEYBOARD = 1
 _RIDEV_INPUTSINK = 0x00000100
 _HWND_MESSAGE = -3
+_RI_KEY_BREAK = 0x0001
+_MOUSE_ACTIVE_BUTTON_MASK = 0x0001 | 0x0004 | 0x0010 | 0x0040 | 0x0100 | 0x0400 | 0x0800
 
 
 class _RAWINPUTHEADER(ctypes.Structure):
@@ -115,6 +118,17 @@ class _RAWMOUSE(ctypes.Structure):
         ("lLastX", wintypes.LONG),
         ("lLastY", wintypes.LONG),
         ("ulExtraInformation", wintypes.ULONG),
+    ]
+
+
+class _RAWKEYBOARD(ctypes.Structure):
+    _fields_ = [
+        ("MakeCode", wintypes.USHORT),
+        ("Flags", wintypes.USHORT),
+        ("Reserved", wintypes.USHORT),
+        ("VKey", wintypes.USHORT),
+        ("Message", wintypes.UINT),
+        ("ExtraInformation", wintypes.ULONG),
     ]
 
 
@@ -181,18 +195,23 @@ class RawInputOriginTracker:
         self._class_name: Optional[str] = None
         self._last_physical_at: Optional[float] = None
         self._prev_physical_at: Optional[float] = None
+        self._last_confirmed_physical_at: Optional[float] = None
         self._last_remote_at: Optional[float] = None
         self._last_origin: Optional[InputOrigin] = None
         self._resume_suppress_until: float = 0.0
         self._resume_burst_count: int = 0
         self._resume_burst_motion: int = 0
         self._resume_burst_since: Optional[float] = None
+        self._normal_burst_count: int = 0
+        self._normal_burst_motion: int = 0
+        self._normal_burst_since: Optional[float] = None
         self._user32 = None
         self._kernel32 = None
         self._wnd_proc_ref: Optional[Any] = None
         self._wnd_class_ref: Optional[_WNDCLASSW] = None
         self._last_packet_at: Optional[float] = None
         self._last_pump_at: Optional[float] = None
+        self._last_wall_pump_at: Optional[float] = None
         self._listening_since: Optional[float] = None
         self._packet_count = 0
         self._unknown_count = 0
@@ -270,13 +289,13 @@ class RawInputOriginTracker:
         current = time.monotonic() if now is None else now
         with self._lock:
             physical = self._last_physical_at
+            confirmed_physical = self._last_confirmed_physical_at
             remote = self._last_remote_at
             last_origin = self._last_origin
             available = self._available
             startup_complete = self._startup_complete
             last_packet_at = self._last_packet_at
             listening_since = self._listening_since
-            resume_suppressed = current < self._resume_suppress_until
         return InputOriginSnapshot(
             physical_input_idle=(max(0.0, current - physical) if physical is not None else None),
             remote_input_idle=(max(0.0, current - remote) if remote is not None else None),
@@ -285,8 +304,36 @@ class RawInputOriginTracker:
             last_origin=last_origin,
             last_packet_age=(max(0.0, current - last_packet_at) if last_packet_at is not None else None),
             listening_seconds=(max(0.0, current - listening_since) if listening_since is not None else None),
-            resume_suppressed=resume_suppressed,
+            resume_suppressed=(current < self._resume_suppress_until),
+            confirmed_physical_input_idle=(
+                max(0.0, current - confirmed_physical) if confirmed_physical is not None else None
+            ),
         )
+
+    def _detect_sleep_resume_gap(
+        self,
+        now_wall: Optional[float] = None,
+        now_mono: Optional[float] = None,
+        *,
+        gap_seconds: float = 15.0,
+    ) -> bool:
+        """Detect an S3/S4 suspend gap from the 1s Raw Input pump timer and arm debounce immediately."""
+        wall = time.time() if now_wall is None else float(now_wall)
+        mono = time.monotonic() if now_mono is None else float(now_mono)
+        gap_detected = False
+        with self._lock:
+            prev_wall = self._last_wall_pump_at
+            self._last_wall_pump_at = wall
+            if prev_wall is not None and (wall - prev_wall) >= float(gap_seconds):
+                gap_detected = True
+        if gap_detected:
+            self.mark_unattended_power_resume(
+                suppress_seconds=30.0,
+                rollback_seconds=35.0,
+                now=mono,
+            )
+            return True
+        return False
 
     def mark_unattended_power_resume(
         self,
@@ -300,6 +347,11 @@ class RawInputOriginTracker:
         suppress_window = max(0.0, float(suppress_seconds))
         rollback_window = max(0.0, float(rollback_seconds))
         with self._lock:
+            if (
+                self._last_confirmed_physical_at is not None
+                and (current - self._last_confirmed_physical_at) <= rollback_window
+            ):
+                return
             self._resume_suppress_until = max(self._resume_suppress_until, current + suppress_window)
             self._resume_burst_count = 0
             self._resume_burst_motion = 0
@@ -320,6 +372,7 @@ class RawInputOriginTracker:
         when: Optional[float] = None,
         *,
         is_keyboard: bool = False,
+        is_key_down: bool = True,
         mouse_motion: Optional[int] = None,
         has_button: bool = False,
     ) -> bool:
@@ -330,7 +383,7 @@ class RawInputOriginTracker:
         event_at = time.monotonic() if when is None else when
         with self._lock:
             if origin is InputOrigin.PHYSICAL and event_at < self._resume_suppress_until:
-                confirmed_human = bool(is_keyboard or has_button)
+                confirmed_human = bool((is_keyboard and is_key_down) or has_button)
                 if not confirmed_human and mouse_motion and mouse_motion > 0:
                     if self._resume_burst_since is None or (event_at - self._resume_burst_since) > 2.0:
                         self._resume_burst_since = event_at
@@ -349,6 +402,26 @@ class RawInputOriginTracker:
                 self._resume_burst_count = 0
                 self._resume_burst_motion = 0
                 self._resume_burst_since = None
+                self._normal_burst_count = 0
+                self._normal_burst_motion = 0
+                self._normal_burst_since = None
+                self._last_confirmed_physical_at = event_at
+            elif origin is InputOrigin.PHYSICAL:
+                if (is_keyboard and is_key_down) or has_button:
+                    self._last_confirmed_physical_at = event_at
+                    self._normal_burst_count = 0
+                    self._normal_burst_motion = 0
+                    self._normal_burst_since = None
+                elif mouse_motion and mouse_motion > 0:
+                    if self._normal_burst_since is None or (event_at - self._normal_burst_since) > 2.0:
+                        self._normal_burst_since = event_at
+                        self._normal_burst_count = 1
+                        self._normal_burst_motion = int(mouse_motion)
+                    else:
+                        self._normal_burst_count += 1
+                        self._normal_burst_motion += int(mouse_motion)
+                    if self._normal_burst_count >= 3 and self._normal_burst_motion >= 24:
+                        self._last_confirmed_physical_at = event_at
 
             self._last_origin = origin
             self._last_packet_at = (
@@ -398,6 +471,7 @@ class RawInputOriginTracker:
             if not self._user32.SetTimer(self._hwnd, 1, 1000, None):
                 raise OSError("raw_input_timer_failed")
             self._last_pump_at = time.monotonic()
+            self._last_wall_pump_at = time.time()
             self._listening_since = self._last_pump_at
             self._available = True
             self._startup_complete = True
@@ -486,10 +560,12 @@ class RawInputOriginTracker:
         @_WNDPROC
         def _wnd_proc(hwnd, message, w_param, l_param):
             if message == _WM_TIMER:
+                self._detect_sleep_resume_gap()
                 with self._lock:
                     self._last_pump_at = time.monotonic()
                 return 0
             if message == _WM_INPUT:
+                self._detect_sleep_resume_gap()
                 with self._lock:
                     self._last_packet_at = time.monotonic()
                     self._last_pump_at = self._last_packet_at
@@ -563,6 +639,7 @@ class RawInputOriginTracker:
         if header.dwType not in (_RIM_TYPEMOUSE, _RIM_TYPEKEYBOARD):
             return
         is_keyboard = header.dwType == _RIM_TYPEKEYBOARD
+        is_key_down = True
         mouse_motion: Optional[int] = None
         has_button = False
         if header.dwType == _RIM_TYPEMOUSE and size.value >= header_size + ctypes.sizeof(_RAWMOUSE):
@@ -572,7 +649,14 @@ class RawInputOriginTracker:
             if mouse.lLastX == 0 and mouse.lLastY == 0 and mouse.usButtonFlags == 0:
                 return
             mouse_motion = abs(int(mouse.lLastX)) + abs(int(mouse.lLastY))
-            has_button = bool(mouse.usButtonFlags)
+            has_button = bool(mouse.usButtonFlags & _MOUSE_ACTIVE_BUTTON_MASK)
+        elif is_keyboard and size.value >= header_size + ctypes.sizeof(_RAWKEYBOARD):
+            kbd = _RAWKEYBOARD.from_buffer_copy(
+                payload.raw[header_size:header_size + ctypes.sizeof(_RAWKEYBOARD)]
+            )
+            if kbd.VKey in (0, 0xFF):
+                return
+            is_key_down = not bool(kbd.Flags & _RI_KEY_BREAK)
         device_path = self._get_device_path(header.hDevice)
         origin = classify_device_path(device_path)
         if origin is InputOrigin.UNKNOWN:
@@ -581,6 +665,7 @@ class RawInputOriginTracker:
         self.record_origin(
             origin,
             is_keyboard=is_keyboard,
+            is_key_down=is_key_down,
             mouse_motion=mouse_motion,
             has_button=has_button,
         )

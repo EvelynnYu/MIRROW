@@ -21,6 +21,7 @@ IMPORTANT = {'accepted', 'plan', 'confirmed', 'ready', 'accepted_work', 'paused'
 IMPORTANT.add('budget_policy')
 IMPORTANT.update(('decision_required','decision_answered'))
 IMPORTANT.add('cabinet_visited')
+IMPORTANT.add('work_opened')
 IMPORTANT.add('artifact_shared')
 
 
@@ -172,6 +173,13 @@ class Workshop:
                 result = self.store.create(args['title'], args['text'], args['request_id'], args.get('visibility', 'public'))
                 self.wake.set()
                 return {'accepted': result, **self.snapshot()}
+            if action == 'craft':
+                from .crafting import craft
+                result = craft(self, args)
+                if command_key:
+                    with self.store.db() as db:
+                        db.execute('INSERT OR REPLACE INTO commands VALUES(?,?)', (command_key, json.dumps(result, ensure_ascii=False)))
+                return result
             job = self.store.job(args['job_id'])
             job_id = job['id']
             expected = args.get('revision')
@@ -415,6 +423,9 @@ class Workshop:
                         {'tool':'workshop', 'arguments':{}, 'result':'已记录', 'extra_data':{'workshop':card}}]})
                 if not result or (result.get('mutated') is False and result.get('reason') != 'already_persisted'):
                     continue
+            elif receipt['kind'] == 'work_opened':
+                self.store.acknowledge([receipt['id']], projection=True)
+                continue
             elif receipt['kind'] == 'artifact_shared':
                 job = self.store.job(receipt['job_id'], include_deleted=True)
                 if not job['deleted'] and job.get('visibility') == 'public':

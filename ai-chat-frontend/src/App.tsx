@@ -25,7 +25,7 @@ import {forgetMobileResend, rememberMobileResend, watchMobileResend} from './lib
 import type {MessageEditDraft} from './components/MessageEditArea';
 import { getCachedHistoryPage, getFullHistoryProgress, invalidateFullHistoryCache,
   prefetchFullHistory, type FullHistoryProgress } from './lib/fullHistoryCache';
-import { settleBandReceipts, hiddenReceiptRow, projectToolEventRows } from './lib/chatReceipts';
+import { hiddenReceiptRow, projectToolEventRows, replyTimestamp } from './lib/chatReceipts';
 
 
 import { ToastContainer, showToast } from './components/Toast';
@@ -105,6 +105,7 @@ function App() {
   const covenant = useConversationCovenant((sessionId) => covenantBackendSyncRef.current(sessionId));
   useEffect(() => { sessionsRef.current = sessions; }, [sessions]);
   const [isLoadingSessions, setIsLoadingSessions] = useState(true);
+  const [sessionListUnavailable, setSessionListUnavailable] = useState(false);
   const [sessionsReload, setSessionsReload] = useState(0);
 
   
@@ -250,7 +251,6 @@ function App() {
     setShowWanderLog(false);
     setShowSentinel(false);
     setShowBrainArch(false);
-    setShowSleepPrompt(false);
     setSettingsOpen(false);
     calendar.setTaskPanelOpen(false);
   }, [view]);
@@ -378,54 +378,6 @@ function App() {
   // 导入功能状态
   const [showImport, setShowImport] = useState(false);
   
-  // 睡眠提示 + 上传
-  const [showSleepPrompt, setShowSleepPrompt] = useState(false);
-  const [sleepUploading, setSleepUploading] = useState(false);
-  // 睡眠数据上传
-  const handleSleepUpload = async (file: File) => {
-    setSleepUploading(true);
-    try {
-      const reader = new FileReader();
-      const base64 = await new Promise<string>((resolve, reject) => {
-        reader.onload = () => resolve((reader.result as string).split(',')[1]);
-        reader.onerror = reject;
-        reader.readAsDataURL(file);
-      });
-      const res = await fetch(`${getApiBase()}/api/health/upload-sleep-image`, {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ image: base64, date: new Date().toISOString().slice(0, 10) }),
-      });
-      const data = await res.json();
-      if (data.success) {
-        setShowSleepPrompt(false);
-        alert(`睡眠数据已记录：${data.data.total_sleep_min}分钟`);
-      } else {
-        alert(data.error || '上传失败');
-      }
-    } catch (e: any) {
-      alert('上传失败: ' + e.message);
-    } finally {
-      setSleepUploading(false);
-    }
-  };
-  const handleSleepSkip = async () => {
-    setShowSleepPrompt(false);
-    try {
-      await fetch(`${getApiBase()}/api/health/sleep-data-status`, {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ status: 'skipped' }),
-      });
-    } catch {}
-  };
-  const handleOpenHuaweiHealth = async () => {
-    try {
-      await (window as any).Capacitor?.Plugins?.MobileTool?.execute({tool: 'mobile_open_health_app'});
-    } catch {
-      window.open('intent://#Intent;package=com.huawei.health;end', '_blank');
-    }
-  };
 
   const fetchSettings = async () => {
     const personaSequenceAtRead=personaSaveSequenceRef.current;
@@ -508,7 +460,6 @@ function App() {
   const fullHistoryAbortRef = useRef<AbortController | null>(null);
   const silentHistoryAbortRef = useRef<AbortController | null>(null);
   const lastHistoryProgressPaintRef = useRef(0);
-  const recoveryInProgressRef = useRef(false);  // 防止重复启动恢复轮询
   const reloadSessionRef = useRef<() => void>(() => {});
   const [showScrollToBottom, setShowScrollToBottom] = useState(false);
   const hideScrollToBottomTimerRef = useRef<number | null>(null);
@@ -643,15 +594,20 @@ function App() {
     }
   }, [sessionMessages]);
 
+  const tailStartId = getCurrentSession()?.tailStartId;
   const dedupedMessages = useMemo(() => {
-    const all = getCurrentMessages();
+    const all = sessionMessages || [];
     // 按 ID 去重：同一 ID 的消息只保留最后一次出现
     // 解决 WebSocket 实时 llm_reply 和 session 持久化 im_ 消息共用同一 ID 时的重复渲染
     const seen = new Map<string, number>();
     all.forEach((m, i) => { if (m.id) seen.set(m.id, i); });
     return all.filter((m, i) => (!m.id || seen.get(m.id) === i)
       && (m.id === editingMessageId || !hiddenReceiptRow(m)));
-  }, [currentSessionId, sessions, editingMessageId]);
+  }, [sessionMessages, editingMessageId]);
+
+  const tailStartIndex = useMemo(() => tailStartId
+    ? Math.max(0, dedupedMessages.findIndex(message => message.id === tailStartId))
+    : 0, [dedupedMessages, tailStartId]);
 
   const visibleMessages = useMemo(() => {
     if (historyView) {
@@ -659,11 +615,8 @@ function App() {
       const end = dedupedMessages.findIndex(m => m.id === historyView.endId);
       return start >= 0 && end >= start ? dedupedMessages.slice(start, end + 1) : [];
     }
-    const tailStartId = getCurrentSession()?.tailStartId;
-    const start = tailStartId ? dedupedMessages.findIndex(m => m.id === tailStartId) : -1;
-    const contiguousTail = start >= 0 ? dedupedMessages.slice(start) : dedupedMessages;
-    return contiguousTail.slice(-displayCount);
-  }, [dedupedMessages, displayCount, historyView, currentSessionId, sessions]);
+    return dedupedMessages.slice(Math.max(tailStartIndex, dedupedMessages.length - displayCount));
+  }, [dedupedMessages, displayCount, historyView, tailStartIndex]);
   const timelineMessages = useMemo(() => projectToolEventRows(visibleMessages), [visibleMessages]);
 
   useEffect(() => {
@@ -703,12 +656,7 @@ function App() {
     hideScrollToBottomTimerRef.current = window.setTimeout(() => setShowScrollToBottom(false), 250);
   };
 
-  const hiddenCount = useMemo(() => {
-    if (historyView) return 0;
-    const startId = getCurrentSession()?.tailStartId;
-    const start = startId ? dedupedMessages.findIndex(m => m.id === startId) : -1;
-    return Math.max(0, (start >= 0 ? dedupedMessages.length - start : dedupedMessages.length) - displayCount);
-  }, [currentSessionId, displayCount, sessions, dedupedMessages, historyView]);
+  const hiddenCount = historyView ? 0 : Math.max(0, dedupedMessages.length - tailStartIndex - displayCount);
 
   // 向上翻页：按游标向服务端要更早的一页，而不是一次拉全量。
   // 游标 = 当前已加载消息里最早的一条；本地生成的通知类消息服务端没有，跳过。
@@ -902,6 +850,7 @@ function App() {
     const abortController = new AbortController();
 
     async function loadSessions() {
+      const selectionAtStart = currentSessionIdRef.current;
       const MAX_RETRIES = 5;
       const RETRY_DELAY_MS = 2000;
 
@@ -911,11 +860,13 @@ function App() {
       console.log(`[loadSessions] ═══ START platform=${platform} apiBase=${apiBase} ═══`);
 
       for (let attempt = 0; attempt < MAX_RETRIES; attempt++) {
+        if (abortController.signal.aborted) return;
         try {
           setIsLoadingSessions(true);
           const isMobile = platform === 'mobile';
           console.log(`[loadSessions] attempt=${attempt + 1}/${MAX_RETRIES} mobile=${isMobile} api=${apiBase}/api/sessions`);
           const response = await sessionApi.getAllSessions(abortController.signal, 200);  // 初始加载最近200条，翻旧消息时按需加载
+          if (abortController.signal.aborted) return;
 
           // 转换API会话到前端会话格式
           const frontendSessions: Session[] = response.sessions.map(apiSession => ({
@@ -950,8 +901,8 @@ function App() {
           const validCurrentId = response.current_session_id && frontendSessions.some(s => s.id === response.current_session_id)
             ? response.current_session_id
             : (frontendSessions.length > 0 ? frontendSessions[0].id : '');
-          if (validCurrentId) {
-            setCurrentSessionId(validCurrentId);
+          if (validCurrentId && currentSessionIdRef.current === selectionAtStart) {
+            setCurrentSessionId(current => current === selectionAtStart ? validCurrentId : current);
             // 同步修正后端的 current_session_id，防止指向已删除的会话
             if (validCurrentId !== response.current_session_id) {
               sessionApi.setCurrentSession(validCurrentId).catch(() => {});
@@ -964,6 +915,7 @@ function App() {
             let recovered = false;
             if (lastId) {
               const existing = await sessionApi.getSession(lastId, { limit: MESSAGE_WINDOW });
+              if (abortController.signal.aborted) return;
               if (existing) {
                 const recoveredSession: Session = {
                   id: existing.id,
@@ -992,6 +944,7 @@ function App() {
             }
           }
           // 成功加载，跳出重试循环
+          setSessionListUnavailable(false);
           setIsLoadingSessions(false);
 
           // 这里曾经在首屏之后「后台静默拉全量」补历史。主会话涨到两万多条后，
@@ -1002,7 +955,6 @@ function App() {
           return;
         } catch (error) {
           if (abortController.signal.aborted) {
-            setIsLoadingSessions(false);
             return;
           }
           if (platform === 'mobile' && await refreshMobileBackendEndpoint()) {
@@ -1019,6 +971,7 @@ function App() {
             if (lastId) {
               try {
                 const existing = await sessionApi.getSession(lastId, { limit: MESSAGE_WINDOW });
+                if (abortController.signal.aborted) return;
                 if (existing) {
                   const recoveredSession: Session = {
                     id: existing.id,
@@ -1045,8 +998,10 @@ function App() {
                 }
               } catch { /* localStorage 恢复失败，走新建逻辑 */ }
             }
+            if (abortController.signal.aborted) return;
+            setSessionListUnavailable(!recovered);
             if (!recovered) {
-              // 所有恢复均失败，保留门户会话，设置后台重试
+              // 所有恢复均失败，等待下次重连，不捏造本地假会话
               setSessions([]);
               setCurrentSessionId('');
               // 后台每30秒重试一次（Tailscale重连后自动恢复）
@@ -1095,70 +1050,6 @@ function App() {
 
   reloadSessionRef.current = reloadCurrentSession;
 
-  // ── 未回复消息恢复轮询 ──
-  const startRecoveryPolling = async () => {
-    const sid = currentSessionIdRef.current;
-    if (!sid) { console.log('[RECOVERY] No session id, skip'); return; }
-    if (recoveryInProgressRef.current) { console.log('[RECOVERY] Already in progress, skip'); return; }
-    if (isLoadingRef.current) { console.log('[RECOVERY] Already loading (normal chat), skip'); return; }
-
-    // 先从服务端获取最新会话，确认是否真的需要恢复
-    let session: any;
-    try {
-      // 只看最后一条消息，取最近一小段即可
-      session = await sessionApi.getSession(sid, { limit: 20 });
-    } catch {
-      console.log('[RECOVERY] Backend unreachable, skip');
-      return;
-    }
-    if (!session?.messages?.length) { console.log('[RECOVERY] No messages in session, skip'); return; }
-
-    const lastMsg = session.messages[session.messages.length - 1];
-    if (lastMsg.role !== 'user') { console.log('[RECOVERY] Last message is assistant/divider, no recovery needed'); return; }
-    // 超过 5 分钟的旧消息不恢复（避免打开旧会话时误触发）
-    const msgAge = Date.now() - new Date(lastMsg.timestamp).getTime();
-    if (msgAge > 5 * 60 * 1000) { console.log(`[RECOVERY] Message too old (${(msgAge/60000).toFixed(1)}min), skip`); return; }
-
-    // 确实需要恢复
-    console.log('[RECOVERY] Unanswered message detected, starting polling...');
-    recoveryInProgressRef.current = true;
-    setIsLoading(true);
-
-    const maxAttempts = 15;  // 30 秒
-    for (let i = 0; i < maxAttempts; i++) {
-      await new Promise(r => setTimeout(r, 2000));
-      try {
-        const updated = await sessionApi.getSession(sid, { limit: 20 });
-        if (!updated?.messages?.length) continue;
-        const updatedLast = updated.messages[updated.messages.length - 1];
-        if (updatedLast.role === 'assistant' || updatedLast.role === 'divider') {
-          // 回复已到达，更新会话
-          console.log('[RECOVERY] Reply found on server, updating session');
-          setSessions(prev => prev.map(s => {
-            if (s.id !== sid) return s;
-            const backendMsgs = updated.messages.map((apiMsg: any) => mapApiMessageToUi(apiMsg));
-            return {
-              ...s,
-              messages: reconcileServerMessages(sid, s.messages || [], backendMsgs, false,
-                updated.hasMore ?? false),
-              hasMoreHistory: updated.hasMore ?? s.hasMoreHistory ?? false,
-              updatedAt: new Date(),
-            };
-          }));
-          setIsLoading(false);
-          recoveryInProgressRef.current = false;
-          return;
-        }
-      } catch {
-        // 网络抖动，继续轮询
-      }
-    }
-
-    // 超时：静默放弃，不追加错误消息（用户看到自己的消息还在，自然会重发）
-    console.log('[RECOVERY] Polling timeout, giving up silently');
-    setIsLoading(false);
-    recoveryInProgressRef.current = false;
-  };
 
   const handleMusicUpdate = (data: any) => {
     if (data.event === 'playback_interrupted') {
@@ -1461,7 +1352,7 @@ function App() {
   useEffect(() => {
     if (currentSessionId) {
       fetchSummarizedStatus(currentSessionId).then(status => {
-        if (status) {
+        if (status && currentSessionIdRef.current === currentSessionId) {
           setSummarizedStatus(status);
         }
       });
@@ -1524,7 +1415,6 @@ function App() {
         // 不在 visibility/focus 事件里擅自释放聊天占用态。请求、工具二轮和
         // 语音识别各自拥有生命周期；跨页面回来只做服务端补拉。
         void activeChatRecoveryRef.current?.check();
-        if (!isLoadingRef.current) startRecoveryPolling();
         // 从后台恢复后重载会话（WS可能已断，数据可能已旧）
         // This effect is mounted before loadSessions resolves. The captured
         // currentSessionId can remain empty forever, so use the live ref when
@@ -1553,15 +1443,6 @@ function App() {
     localSending: mainSendInFlightRef, beginInputActivity, endInputActivity, reloadSessionRef,
   });
 
-  // ── 页面加载/刷新后检测未回复消息 ──
-  useEffect(() => {
-    // 仍在加载会话列表时跳过；已有活跃聊天时跳过
-    if (isLoadingSessions) return;
-    if (isLoading) return;
-    // 延迟一小段时间，确保 sessions 状态已从 loadSessions 的 setState 完成渲染
-    const timer = setTimeout(() => startRecoveryPolling(), 500);
-    return () => clearTimeout(timer);
-  }, [isLoadingSessions, isLoading]);
 
   // 漫想WebSocket持久连接（接收主动消息推送）
   useEffect(() => {
@@ -1800,9 +1681,6 @@ function App() {
             if (!currentSessionIdRef.current && sessions.length > 0) {
               setPendingSessionSwitch(sessions[0].id);
             }
-          } else if (data.type === 'sleep_prompt') {
-            console.log('[SLEEP_PROMPT] 收到睡眠弹窗推送');
-            setShowSleepPrompt(true);
           } else if (data.type === 'wander_status') {
             setWanderStatus(data.status);
             if (data.status?.user_status) {
@@ -2184,7 +2062,7 @@ function App() {
 
     // 预生成助手消息ID，发送给后端用于V2存储，保证ID与前端一致
     const pendingAssistantId = (Date.now() + 2000).toString();
-    
+    let rejectedDuringEdit = false;
     let refreshStarted = false;
     const refreshTurnMessages = () => {
       if (refreshStarted) return;
@@ -2240,6 +2118,10 @@ function App() {
 
         if (!fallbackResponse.ok) {
           const fallbackText = await fallbackResponse.text();
+          if (fallbackResponse.status === 409 && fallbackText.includes('消息正在修改，请稍后再发送')) {
+            rejectedDuringEdit = true;
+            return;
+          }
           throw new Error(`Fallback chat failed: ${fallbackResponse.status} ${fallbackText || fallbackResponse.statusText}`);
         }
 
@@ -2262,27 +2144,29 @@ function App() {
           }));
         }
 
-        // HTTP returns after durable completion; the bounded display refresh
-        // is independent of the next send and cannot overwrite a newer turn.
-        
+        if (fallbackData.failure_reason) showToast('error', '这次回复失败，可以重新发送。');
         refreshTurnMessages();
       };
 
-      const recoverAfterTransportFailure = async () => {
+      const recoverAfterTransportFailure = async (recovery: ChatTurnRecovery) => {
         feedback.phase('recovering');
         try {
-          // A lost socket may follow a persisted failed turn. Resume its
-          // receipt instead of generating (and executing tools) a second time.
-          const status = await sessionApi.getChatTurnStatus(currentSessionId, regenerationId || userMessage.id);
+          const status = await sessionApi.getChatTurnStatus(currentSession.id, regenerationId || userMessage.id);
+          if (recovery.stopped) return;
+          if (status === 'failed') {
+            await recovery.check('failed');
+            return;
+          }
           if (status !== 'unknown') {
             await waitForTurnCompletion?.();
             return;
           }
           await callFallbackChat();
         } catch (error) {
+          if (recovery.stopped) return;
           console.error('Fallback chat failed:', error);
           showToast('error', '发送结果暂未确认，已保留聊天记录，请先刷新确认再重试');
-          try { await reloadCurrentSession(); } catch { /* Keep the optimistic row. */ }
+          refreshTurnMessages();
         }
       };
 
@@ -2356,11 +2240,15 @@ function App() {
               (data.user_message_id && data.user_message_id !== userMessage.id))) return;
 
           if (data.error) {
+            if (data.code === 'message_mutating' || data.error === '消息正在修改，请稍后再发送') {
+              rejectedDuringEdit = true;
+              finish();
+              return;
+            }
             console.error('WebSocket错误:', data.error);
-            resolved = true;
-            ws.close();
-            await recoverAfterTransportFailure();
-            resolve();
+            showToast('error', String(data.error));
+            refreshTurnMessages();
+            finish();
             return;
           }
 
@@ -2383,10 +2271,12 @@ function App() {
               return;
             }
             if (status === 'routing_refusal') {
+              feedback.phase('saving');
               showToast('模型明确拒绝了本次请求，详情见线路记录');
               return;
             }
             if (status === 'routing_failure') {
+              feedback.phase('saving');
               showToast('当前线路均未能完成回复，请稍后重试；已完成的操作已保留。');
               return;
             }
@@ -2408,17 +2298,17 @@ function App() {
                 if (lastIntermediateMessageId === null) {
                   // 创建新的中间消息，使用服务端预生成的 message_id 与 session 持久化的 im_ ID 一致，前端按 ID 去重
                   const newMessageId = statusData.message_id || Date.now().toString();
+                  const occurredAt = replyTimestamp(statusData.timestamp);
                   lastIntermediateMessageId = newMessageId;
                   const roundThinking: sessionApi.ThinkingStep[] | undefined =
                     statusData.reasoning
-                      ? [{ content: statusData.reasoning, timestamp: new Date().toISOString() }]
+                      ? [{ content: statusData.reasoning, timestamp: occurredAt.toISOString() }]
                       : undefined;
-              const cleanContent = content.replace(/\n?TOOL_CALL:?\s*[\s\S]*$/, '').trim();
-              const newMessage: Message = {
+                  const newMessage: Message = {
                     id: newMessageId,
                     role: 'assistant',
-                    content: cleanContent,
-                    timestamp: new Date(),
+                    content,
+                    timestamp: occurredAt,
                     thinkingChain: roundThinking,
                     modelSource: statusData.modelSource,
                     toolCalls: pendingToolCallsForCurrentMessage.length > 0
@@ -2443,7 +2333,7 @@ function App() {
                   const lastMsg = intermediateMessages.find(m => m.id === lastIntermediateMessageId);
                   if (lastMsg) {
                     lastMsg.content = content;
-                    lastMsg.modelSource = statusData.modelSource;
+                    if (statusData.modelSource) lastMsg.modelSource = statusData.modelSource;
                     setStreamingTick(t => t + 1);
                   }
                 }
@@ -2466,6 +2356,21 @@ function App() {
                 description: toolDesc
               }]);
             }
+            else if (status === 'tool_progress') {
+              const stepDesc = typeof statusData.description === 'string' ? statusData.description.trim() : '';
+              if (stepDesc) {
+                setToolCallStatus(prev => {
+                  const next = [...prev];
+                  for (let i = next.length - 1; i >= 0; i -= 1) {
+                    if (next[i].tool === statusData.tool && next[i].status === 'executing') {
+                      next[i] = { ...next[i], description: stepDesc };
+                      return next;
+                    }
+                  }
+                  return prev;
+                });
+              }
+            }
             else if (status === 'tool_complete') {
               // 工具执行完成 — 立即挂载到当前中间消息
               const toolDesc = getToolDescription(statusData.tool, statusData.description);
@@ -2474,24 +2379,34 @@ function App() {
                 description: toolDesc,
                 result: statusData.result,
                 success: statusData.success,
-                ...(statusData.tool === 'band_touch' ? { parameters: {
-                  action: statusData.parameters?.action,
-                  note: statusData.parameters?.note,
-                  pattern: statusData.parameters?.pattern,
-                }} : {}),
+                ...(typeof statusData.event_id === 'string' ? { event_id: statusData.event_id } : {}),
+                ...(typeof statusData.completed_at === 'string' ? { completed_at: statusData.completed_at } : {}),
+                ...(statusData.parameters && typeof statusData.parameters === 'object'
+                  ? { parameters: statusData.parameters } : {}),
                 status: statusData.status || (statusData.success === false ? 'failure' : 'success'),
                 error: statusData.error,
                 extra_data: statusData.tool === 'band_touch'
                   ? { ...statusData.extra_data, ui_receipt_pending: true }
                   : statusData.extra_data
               };
-              // 挂到当前的中间消息上
-              pendingToolCallsForCurrentMessage.push(toolRecord);
-              // 用 tool_executing 时记下的目标ID，因为 lastIntermediateMessageId 已被重置
+              const mergeReceiptByIdentity = (records: ToolCallRecord[], receipt: ToolCallRecord) => {
+                if (!receipt.event_id) return [...records, receipt];
+                const index = records.findIndex(record => record.event_id === receipt.event_id);
+                if (index < 0) return [...records, receipt];
+                const next = [...records];
+                next[index] = receipt;
+                return next;
+              };
+              pendingToolCallsForCurrentMessage = mergeReceiptByIdentity(
+                pendingToolCallsForCurrentMessage, toolRecord);
               const targetId = lastToolCallTargetId || lastIntermediateMessageId;
               const currentMsg = intermediateMessages.find(m => m.id === targetId);
               if (currentMsg) {
-                currentMsg.toolCalls = [...(currentMsg.toolCalls || []), ...pendingToolCallsForCurrentMessage];
+                let mergedCalls = currentMsg.toolCalls || [];
+                for (const receipt of pendingToolCallsForCurrentMessage) {
+                  mergedCalls = mergeReceiptByIdentity(mergedCalls, receipt);
+                }
+                currentMsg.toolCalls = mergedCalls;
                 // 已挂载，清空待处理列表，防止下一轮消息继承同一批工具调用
                 pendingToolCallsForCurrentMessage = [];
                 // 实时更新UI让工具调用记录可见
@@ -2564,7 +2479,7 @@ function App() {
             
 
             // 构建最终消息列表：内容已通过 llm_reply 实时推送，result 仅携带元数据
-            let finalMessages = [...updatedMessages, ...settleBandReceipts(intermediateMessages, data.tool_calls)];
+            let finalMessages = [...updatedMessages, ...intermediateMessages];
             if (data.checkup_receipt_only === true) {
               const sensoryTools = new Set(['eyes', 'check_phone', 'band', 'capture_camera', 'take_screenshot']);
               finalMessages = finalMessages.map(message => {
@@ -2631,7 +2546,7 @@ function App() {
           console.error('WebSocket错误:', error);
           resolved = true;
           ws.close();
-          await recoverAfterTransportFailure();
+          await recoverAfterTransportFailure(recovery);
           resolve();
         };
 
@@ -2639,11 +2554,17 @@ function App() {
           if (!resolved) {
             console.warn('WebSocket closed without response, falling back to HTTP');
             resolved = true;
-            void recoverAfterTransportFailure().finally(resolve);
+            void recoverAfterTransportFailure(recovery).finally(resolve);
           }
         };
       });
+      if (rejectedDuringEdit) {
+        if (!preparedUserMessage) setSessions(previous => previous.map(session => session.id === currentSession.id
+          ? {...session, messages: session.messages.filter(message => message.id !== userMessage.id)} : session));
+        throw new OutgoingPreparationError('message_mutating', '上一条修改仍在收尾，这条消息尚未发送');
+      }
     } catch (error) {
+      if (error instanceof OutgoingPreparationError) throw error;
       console.error('Error:', error);
       const errorMessage: Message = {
         id: (Date.now() + 1).toString(),
@@ -2971,8 +2892,7 @@ function App() {
       messageMutationInFlightRef.current.add(mutationKey);
       setMutatingMessageIds(current => new Set(current).add(messageId));
       const snapshot = [...session.messages];
-      const removedIds = snapshot.filter(message => message.id === messageId || message.eventParentId === messageId)
-        .map(message => message.id);
+      const removedIds = [messageId];
       const removedSet = new Set(removedIds);
       recordRemovedMessages(currentSessionId, removedIds);
       // 这里只做 UI 投影，后端仍是唯一持久化权威；失败时精确补回。
@@ -3830,6 +3750,7 @@ function App() {
               
 
               <div data-conversation-surface ref={messagesRef} className={`messages${chatBackgroundSrc ? ' has-chat-background' : ''}`} style={{ position: 'relative', display: (chatView !== 'normal') ? 'none' : undefined }}>
+                {sessionListUnavailable && <p role="status">暂时无法读取会话，正在等待重新连接。</p>}
                 {chatBackgroundSrc && (
                   <div className="chat-background-layer" aria-hidden="true">
                     <img src={chatBackgroundSrc} alt="" style={{ opacity: persona.chatBackgroundOpacity ?? 0.42 }} />
@@ -3839,6 +3760,7 @@ function App() {
                   countdown={covenant.formattedCountdown}
                   activationNotice={covenant.activationNotice}
                   cancelPromptOpen={covenant.cancelPromptOpen}
+                  reservationKind={covenant.reservationKind}
                   onOpenCancelPrompt={covenant.openCancelPrompt}
                   onCloseCancelPrompt={covenant.closeCancelPrompt}
                   onConfirmCancel={covenant.cancelCountdown}
@@ -3931,7 +3853,7 @@ function App() {
                     );
                     if (message.role !== 'event') return chatRow;
                     return (
-                      <EventRowShell key={message.id} className="activity-event-shell" canDelete={!message.eventParentId} onDelete={() => deleteMessage(message.id)}>
+                      <EventRowShell key={message.id} className="activity-event-shell" canDelete onDelete={() => deleteMessage(message.id)}>
                         {chatRow}
                       </EventRowShell>
                     );
@@ -4050,34 +3972,6 @@ function App() {
           </div>
         )}
 
-      {/* 睡眠数据上传弹窗 */}
-      {showSleepPrompt && (
-        <div className="ledger-overlay" onClick={() => {}}>
-          <div className="ledger-modal" onClick={e => e.stopPropagation()} style={{maxWidth:'380px'}}>
-            <div className="ledger-title">
-              <span>🌙 昨晚睡得怎么样？</span>
-              <button className="ledger-close-btn" onClick={handleSleepSkip}>✕</button>
-            </div>
-            <div style={{padding:'16px',display:'flex',flexDirection:'column',gap:'12px'}}>
-              <label style={{display:'block',width:'100%',padding:'12px',textAlign:'center',
-                border:'2px dashed #888',borderRadius:'8px',cursor:'pointer',background:'#1a1a2e'}}>
-                {sleepUploading ? '⏳ 分析中...' : '📤 上传睡眠截图'}
-                <input type="file" accept="image/*" style={{display:'none'}}
-                  onChange={e => { const f = e.target.files?.[0]; if (f) handleSleepUpload(f); }}
-                  disabled={sleepUploading} />
-              </label>
-              <button onClick={handleOpenHuaweiHealth}
-                style={{padding:'12px',border:'1px solid #888',borderRadius:'8px',cursor:'pointer',
-                  background:'transparent',color:'inherit',fontSize:'0.9em'}}>
-                📱 打开华为健康
-              </button>
-              <div style={{fontSize:'0.75em',color:'#888',textAlign:'center'}}>
-                在华为健康中：睡眠详情 → 右上角 ⋮ → 分享 → 保存到本地 → 回到 MIRROW 上传
-              </div>
-            </div>
-          </div>
-        </div>
-      )}
 
       {/* 记忆库可视化 - 独立全屏页面 */}
       {view === 'memory' && <MemoryView onBack={() => setView('chat')} />}
@@ -4129,20 +4023,18 @@ function App() {
       {/* 卡住检测弹窗（任务连续 5min 无进展） */}
       {stallModal && (
         <div className="ledger-overlay" onClick={() => keepWaitingStalled(stallModal.taskId)}>
-          <div className="ledger-modal" style={{ maxWidth: 440 }} onClick={e => e.stopPropagation()}>
-            <div style={{ padding: '16px 18px 8px', fontWeight: 600, fontSize: '1.05rem' }}>整理可能卡住了</div>
-            <div style={{ padding: '4px 18px 12px', lineHeight: 1.7 }}>
+          <div className="ledger-modal stall-modal" onClick={e => e.stopPropagation()}>
+            <div className="stall-modal-title">整理可能卡住了</div>
+            <div className="stall-modal-body">
               整理「{stallModal.label}」时较长时间未报告新进展，任务仍在运行。是否继续等待？
               <br />
-              <span style={{ fontSize: '0.85em', opacity: 0.7 }}>选「打印日志并终止」会把本次日志存到 logs/debug/ 方便排查。</span>
+              <span className="stall-modal-hint">选「打印日志并终止」会把本次日志存到 logs/debug/ 方便排查。</span>
             </div>
-            <div style={{ display: 'flex', gap: 10, padding: '4px 18px 18px', justifyContent: 'flex-end' }}>
-              <button onClick={() => cancelStalledTask(stallModal.taskId)}
-                style={{ padding: '8px 14px', borderRadius: 8, border: '1px solid #e57373', background: '#fff', color: '#d32f2f', cursor: 'pointer' }}>
+            <div className="stall-modal-actions">
+              <button type="button" className="stall-btn-danger" onClick={() => cancelStalledTask(stallModal.taskId)}>
                 打印日志并终止
               </button>
-              <button onClick={() => keepWaitingStalled(stallModal.taskId)}
-                style={{ padding: '8px 14px', borderRadius: 8, border: 'none', background: '#7c4dff', color: '#fff', cursor: 'pointer' }}>
+              <button type="button" className="stall-btn-primary" onClick={() => keepWaitingStalled(stallModal.taskId)}>
                 继续等待
               </button>
             </div>

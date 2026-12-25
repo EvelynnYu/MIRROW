@@ -9,10 +9,11 @@ chat roles, never the internal event role or raw event payload.
 from __future__ import annotations
 
 import json
+import re
 from typing import Any, Mapping
 
 from .notification_projection import build_notification_context_fact, project_notification_message
-from .provider_event_humanizer import humanize_provider_events
+from .provider_event_humanizer import _compact_ui_workshop_invite, compact_workshop_event_text, humanize_provider_events
 from .tool_event_projection import merge_tool_receipt_events, project_tool_event
 
 
@@ -40,6 +41,9 @@ def event_context_fact(row: Mapping[str, Any], *, wander_level: str = "experienc
             str(row.get("content") or ""), row.get("tool_calls") or row.get("toolCalls"),
             str(row.get("message_id") or row.get("id") or ""), level=wander_level,
             timestamp=str(row.get("timestamp") or ""), live_reading=True)
+    known = build_notification_context_fact(row)
+    if known:
+        return known
     if event_type in {"wish_board_update", "social_feed_update", "ambient_listening_observation",
                       "band_action", "checkup_observation"}:
         return ""
@@ -102,70 +106,211 @@ def _is_chat_turn(item: Mapping[str, Any]) -> bool:
     )
 
 
-def _merge_provider_events(projected: list[dict[str, Any]], originals: Mapping[str, dict[str, Any]]) -> list[dict[str, Any]]:
-    """Collapse same-activity duplicate cards and consecutive workshop milestones for chat providers."""
-    if len(projected) < 2:
-        return projected
+_WORKSHOP_MILESTONE_PRIORITY: dict[str, int] = {
+    "published": 80, "accepted_work": 70, "artifact_shared": 65, "ready": 60,
+    "failed": 50, "recovery_required": 50, "quality_blocked": 50, "budget_paused": 50,
+    "decision_required": 50, "visit_failed": 50, "visit_interrupted": 50,
+    "decision_answered": 40, "modified": 40, "inspiration_added": 40,
+    "confirmed": 40, "plan": 40, "accepted": 40,
+    "cabinet_visited": 30, "resource_approval": 30, "visit_finished": 20, "visit_started": 10,
+}
 
-    kind_labels = {
-        "visit_started": "来访", "visit_finished": "结束", "visit_failed": "中断",
-        "visit_interrupted": "中断", "plan": "方案", "confirmed": "确认",
-        "failed": "失败", "artifact_shared": "成品", "budget_paused": "暂停",
-    }
-    domain_hints = {}
 
-    # 1. Collapse consecutive/same-job workshop_event sequences when no user/assistant turn sits in between.
-    stage1: list[dict[str, Any]] = []
+def _is_workshop_share_assistant(item: Mapping[str, Any]) -> bool:
+    return item.get("role") == "assistant" and str(item.get("message_id") or "").startswith("wander_workshop_share_")
+
+
+_WS_JOB_ID_RE = re.compile(r"\b[0-9a-f]{32}\b")
+
+
+def _workshop_activity_job_id(text: str) -> str:
+    raw = str(text or "")
+    if "工作坊" not in raw:
+        return ""
+    match = _WS_JOB_ID_RE.search(raw)
+    return match.group(0) if match else ""
+
+
+def _compact_earlier_workshop_retry(text: str) -> str:
+    lines = [ln.strip() for ln in str(text or "").splitlines() if ln.strip()]
+    if not lines:
+        return text
+    header_end = next(
+        (idx for idx, ln in enumerate(lines)
+         if "你当时的漫想：" in ln or "AI 的漫想事件：" in ln or "工作坊·" in ln),
+        0,
+    )
+    kept = list(lines[:header_end + 1])
+    kept[-1] = kept[-1] + "（同工单较早尝试，最新进展见下方）"
+    return "\n".join(kept)
+
+
+def _is_redundant_visit_finish_after_share(content: str) -> bool:
+    """True when a post-milestone visit_finished carries no new catalog/error beyond the share."""
+    lines = [ln.strip() for ln in str(content or "").splitlines() if ln.strip()]
+    if not lines or lines[0] != "[工作坊记录] 工作坊来访结束":
+        return False
+    tail = " ".join(lines[1:])
+    if not tail:
+        return True
+    if any(token in tail for token in ("看过作品目录：", "未完成：", "失败", "暂停", "中断", "错误", "revision_required")):
+        return False
+    return all(
+        seg.strip() == "" or seg.strip().startswith(("当时工作坊还有", "AI提交的原话：", "AI本次真实成品处置："))
+        for seg in re.split(r"(?=当时工作坊还有|AI提交的原话：|AI本次真实成品处置：)", tail)
+    )
+
+
+def _select_workshop_group_content(
+    group: list[dict[str, Any]], originals: Mapping[str, dict[str, Any]],
+) -> tuple[dict[str, Any], str]:
+    """Select the richest milestone in a workshop group and merge any unique secondary facts."""
+    best_idx = 0
+    best_score = (-1, -1)
+    best_title = ""
+    for idx, item in enumerate(group):
+        mid = str(item.get("message_id") or "")
+        _, kind, title = _workshop_card_info(originals.get(mid, item))
+        score = (_WORKSHOP_MILESTONE_PRIORITY.get(kind, 25), idx)
+        if score > best_score:
+            best_score = score
+            best_idx = idx
+            best_title = title
+    best = group[best_idx]
+    content = compact_workshop_event_text(str(best.get("content") or ""))
+    lines = content.splitlines()
+    head = lines[0] if lines else ""
+    tail_lines = list(lines[1:])
+    if "成品：" not in content:
+        for item in group:
+            item_text = compact_workshop_event_text(str(item.get("content") or ""))
+            m_art = re.search(r"成品：[^）\n]+", item_text)
+            if m_art and head:
+                head = f"{head}（{m_art.group(0)}）"
+                break
+    if best_title in ("AI 的保密工单", "你的保密工单") and "：" not in head.split("·", 1)[-1]:
+        for item in group:
+            mid = str(item.get("message_id") or "")
+            _, kind, _ = _workshop_card_info(originals.get(mid, item))
+            if kind in ("visit_finished", "visit_failed", "visit_interrupted"):
+                item_head = compact_workshop_event_text(str(item.get("content") or "")).splitlines()[0]
+                if "：" in item_head:
+                    pause_detail = item_head.split("：", 1)[1].strip()
+                    pause_detail = re.sub(r"^这次工作坊", "", pause_detail).rstrip("。")
+                    if pause_detail and pause_detail not in ("合作已完成", "来访已结束"):
+                        head = f"{head}（{pause_detail}）"
+                        break
+    for idx, item in enumerate(group):
+        if idx == best_idx:
+            continue
+        mid = str(item.get("message_id") or "")
+        _, kind, _ = _workshop_card_info(originals.get(mid, item))
+        if kind == "visit_finished":
+            item_text = compact_workshop_event_text(str(item.get("content") or ""))
+            for ln in item_text.splitlines()[1:]:
+                stripped = ln.strip()
+                if stripped.startswith(("当时工作坊还有", "看过作品目录：")) and stripped not in tail_lines:
+                    tail_lines.append(stripped)
+    merged_text = "\n".join(part for part in (head, *tail_lines) if part) or content
+    return best, merged_text
+
+
+def _collapse_workshop_events(
+    items: list[dict[str, Any]], originals: Mapping[str, dict[str, Any]],
+) -> list[dict[str, Any]]:
+    """Collapse consecutive or same-job workshop_event runs into one milestone line."""
+    if len(items) < 2:
+        return items
+    collapsed: list[dict[str, Any]] = []
     idx = 0
-    while idx < len(projected):
-        cur = projected[idx]
+    while idx < len(items):
+        cur = items[idx]
         if cur.get("event_type") != "workshop_event":
-            stage1.append(cur)
+            collapsed.append(cur)
             idx += 1
             continue
         cur_mid = str(cur.get("message_id") or "")
-        cur_job, cur_kind, cur_title = _workshop_card_info(originals.get(cur_mid, cur))
+        cur_job, _, _ = _workshop_card_info(originals.get(cur_mid, cur))
         group = [cur]
-        kinds = [kind_labels.get(cur_kind, cur_kind or "更新")]
         j = idx + 1
-        while j < len(projected):
-            nxt = projected[j]
-            if _is_chat_turn(nxt):
-                break
-            if nxt.get("event_type") != "workshop_event":
+        while j < len(items):
+            nxt = items[j]
+            if _is_chat_turn(nxt) or nxt.get("event_type") != "workshop_event":
                 break
             nxt_mid = str(nxt.get("message_id") or "")
-            nxt_job, nxt_kind, _ = _workshop_card_info(originals.get(nxt_mid, nxt))
+            nxt_job, _, _ = _workshop_card_info(originals.get(nxt_mid, nxt))
             dt = _seconds_between(group[-1].get("timestamp"), nxt.get("timestamp"))
             same_job = bool(cur_job and nxt_job == cur_job)
             close_in_time = dt is not None and dt <= 1800
             if same_job or close_in_time:
                 group.append(nxt)
-                label = kind_labels.get(nxt_kind, nxt_kind or "更新")
-                if not kinds or kinds[-1] != label:
-                    kinds.append(label)
                 j += 1
             else:
                 break
         if len(group) == 1:
-            stage1.append(cur)
+            collapsed.append(cur)
         else:
-            last = dict(group[-1])
-            summary_tail = str(last.get("content") or "").replace("[工作坊记录] ", "", 1)
-            prefix = f"[工作坊记录] 「{cur_title or '工作坊工单'}」（{'→'.join(kinds)}）："
-            last["content"] = prefix + summary_tail
-            stage1.append(last)
+            best, content = _select_workshop_group_content(group, originals)
+            merged_item = dict(best)
+            if group[-1].get("timestamp"):
+                merged_item["timestamp"] = group[-1]["timestamp"]
+            merged_item["content"] = content
+            collapsed.append(merged_item)
         idx = j
+    return collapsed
 
-    # 2. Deduplicate adjacent twin cards (workshop/social_feed + wander_activity; wander_activity + shared assistant reply).
+
+def _merge_provider_events(projected: list[dict[str, Any]], originals: Mapping[str, dict[str, Any]]) -> list[dict[str, Any]]:
+    """Collapse same-activity duplicate cards and consecutive workshop milestones for chat providers."""
+    if len(projected) < 2:
+        return projected
+
+    domain_hints: dict[str, tuple[str, ...]] = {}
+    stage1 = _collapse_workshop_events(projected, originals)
+
     drop_indices: set[int] = set()
+    for i, item in enumerate(stage1):
+        if item.get("event_type") != "wander_activity":
+            continue
+        mid = str(item.get("message_id") or "")
+        aid = mid.removeprefix("activity_event_") if mid.startswith("activity_event_") else ""
+        for k in range(i + 1, min(len(stage1), i + 3)):
+            other = stage1[k]
+            if other.get("role") == "user":
+                break
+            if other.get("role") == "assistant" and other.get("name") != "mirrow_inner_record":
+                other_mid = str(other.get("message_id") or "")
+                same_aid = bool(aid and aid in other_mid)
+                is_share = bool(other.get("is_wander") or other.get("event_type") == "play_game")
+                dt = _seconds_between(item.get("timestamp"), other.get("timestamp"))
+                if same_aid or (is_share and dt is not None and dt <= 180):
+                    text = str(item.get("content") or "")
+                    has_nearby_workshop = False
+                    if "工作坊" in text:
+                        for m in range(max(0, i - 3), min(len(stage1), i + 3)):
+                            if m == i:
+                                continue
+                            rel = stage1[m]
+                            if rel.get("event_type") == "workshop_event" or _is_workshop_share_assistant(rel):
+                                rel_dt = _seconds_between(rel.get("timestamp"), item.get("timestamp"))
+                                if rel_dt is None or rel_dt <= 300:
+                                    has_nearby_workshop = True
+                                    break
+                    if has_nearby_workshop:
+                        drop_indices.add(i)
+                    else:
+                        lines = [ln.strip() for ln in text.splitlines() if ln.strip()]
+                        if lines:
+                            item["content"] = f"{lines[0]}（已分享给人类伙伴）"
+                    break
+
     for i, item in enumerate(stage1):
         if i in drop_indices:
             continue
         etype = item.get("event_type") or ""
         if etype == "social_feed_update":
             for k in range(max(0, i - 2), min(len(stage1), i + 3)):
-                if k == i:
+                if k == i or k in drop_indices:
                     continue
                 other = stage1[k]
                 if other.get("event_type") == "wander_activity":
@@ -175,54 +320,72 @@ def _merge_provider_events(projected: list[dict[str, Any]], originals: Mapping[s
                         drop_indices.add(i)
                         break
         elif etype in {"workshop_event"}:
+            if etype == "workshop_event" and _is_redundant_visit_finish_after_share(str(item.get("content") or "")):
+                has_prior = False
+                for m in range(max(0, i - 3), i):
+                    if m in drop_indices:
+                        continue
+                    rel = stage1[m]
+                    if rel.get("event_type") == "workshop_event" or _is_workshop_share_assistant(rel):
+                        rel_dt = _seconds_between(rel.get("timestamp"), item.get("timestamp"))
+                        if rel_dt is not None and rel_dt <= 180:
+                            has_prior = True
+                            break
+                if has_prior:
+                    drop_indices.add(i)
+                    continue
             hints = domain_hints.get(etype, ("工作坊", "工单"))
             for k in range(i + 1, min(len(stage1), i + 4)):
+                if k in drop_indices:
+                    continue
                 other = stage1[k]
-                if _is_chat_turn(other):
+                if _is_chat_turn(other) and not (etype == "workshop_event" and _is_workshop_share_assistant(other)):
                     break
                 if other.get("event_type") == "wander_activity":
                     dt = _seconds_between(item.get("timestamp"), other.get("timestamp"))
                     other_text = str(other.get("content") or "")
-                    if (dt is not None and dt <= 300) and any(h in other_text for h in hints):
+                    if (dt is not None and dt <= 300) and any(h in other_text for h in hints) and ("（已分享给人类伙伴）" not in other_text):
                         cur_text = str(item.get("content") or "")
                         if etype == "workshop_event":
-                            # Keep unique artifact note if any, otherwise drop redundant status card.
                             if "成品：" in cur_text and "成品：" not in other_text:
                                 other["content"] = other_text + "\n" + cur_text
                             drop_indices.add(i)
                         else:
-                            # Merge the domain card header/fact with wander reflection without keeping two separate messages.
                             if len(cur_text) > len(other_text):
                                 stage1[i] = {**item, "content": cur_text}
                                 drop_indices.add(k)
                             else:
                                 drop_indices.add(i)
                         break
-        elif etype == "wander_activity":
-            mid = str(item.get("message_id") or "")
-            aid = mid.removeprefix("activity_event_") if mid.startswith("activity_event_") else ""
-            for k in range(i + 1, min(len(stage1), i + 3)):
-                other = stage1[k]
-                if other.get("role") == "user":
-                    break
-                if other.get("role") == "assistant" and other.get("name") != "mirrow_inner_record":
-                    other_mid = str(other.get("message_id") or "")
-                    same_aid = bool(aid and aid in other_mid)
-                    is_share = bool(other.get("is_wander") or other.get("event_type") == "play_game")
-                    dt = _seconds_between(item.get("timestamp"), other.get("timestamp"))
-                    if same_aid or (is_share and dt is not None and dt <= 180):
-                        lines = [ln.strip() for ln in str(item.get("content") or "").splitlines() if ln.strip()]
-                        if lines:
-                            first_line = lines[0]
-                            item["content"] = f"{first_line}（详情与感想已随下方分享发出）"
-                        break
 
-    return [item for i, item in enumerate(stage1) if i not in drop_indices]
+    merged = [item for i, item in enumerate(stage1) if i not in drop_indices]
+    idx = 0
+    while idx < len(merged):
+        cur = merged[idx]
+        cur_job = _workshop_activity_job_id(str(cur.get("content") or "")) if cur.get("event_type") == "wander_activity" else ""
+        if not cur_job:
+            idx += 1
+            continue
+        j = idx + 1
+        while j < len(merged):
+            nxt = merged[j]
+            if nxt.get("event_type") != "wander_activity":
+                break
+            if _workshop_activity_job_id(str(nxt.get("content") or "")) != cur_job:
+                break
+            j += 1
+        if j - idx > 1:
+            for k in range(idx, j - 1):
+                merged[k] = {**merged[k], "content": _compact_earlier_workshop_retry(str(merged[k].get("content") or ""))}
+        idx = j
+    return merged
 
 
 def adapt_history_for_context(rows: list[dict[str, Any]], *, wander_level: str = "experience",
-                              for_provider: bool = False, compact_linked_shopping: bool = True) -> list[dict[str, Any]]:
+                              for_provider: bool = False, compact_linked_shopping: bool = True,
+                              compact_workshop: bool | None = None) -> list[dict[str, Any]]:
     """One read adapter for old and new rows; never mutate the stored rows."""
+    use_compact_workshop = for_provider if compact_workshop is None else compact_workshop
     normalized: list[dict[str, Any]] = []
     for row in rows:
         item = dict(row)
@@ -248,7 +411,7 @@ def adapt_history_for_context(rows: list[dict[str, Any]], *, wander_level: str =
         if False:
             pass
         if role == "event":
-            item = project_event_for_context(row, wander_level=wander_level, compact_workshop=for_provider)
+            item = project_event_for_context(row, wander_level=wander_level, compact_workshop=use_compact_workshop)
         elif role == "notification":
             item = project_notification_message(row)
         elif role == 'user' and row.get('event_type') == 'ui_action:visit_workshop':
@@ -305,6 +468,15 @@ def adapt_history_for_context(rows: list[dict[str, Any]], *, wander_level: str =
         from context_builder.context_settings import get_chat_event_config
         if get_chat_event_config()[0]:
             projected = _merge_provider_events(projected, originals)
+    elif use_compact_workshop:
+        originals = {str(row.get('message_id') or ''): row for row in merged if row.get('message_id')}
+        for item in projected:
+            etype = item.get('event_type')
+            if etype == 'workshop_event':
+                item['content'] = compact_workshop_event_text(str(item.get('content') or ''))
+            elif etype == 'ui_action:visit_workshop':
+                item['content'] = _compact_ui_workshop_invite(str(item.get('content') or ''))
+        projected = _collapse_workshop_events(projected, originals)
     return projected
 
 

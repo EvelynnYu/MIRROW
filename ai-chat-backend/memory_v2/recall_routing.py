@@ -10,8 +10,11 @@ from __future__ import annotations
 import re
 from dataclasses import dataclass, replace
 from datetime import date, timedelta
+from typing import Literal
 
 from .recall import RecallQuery, RecallSortMode
+
+TimePrecision = Literal["none", "fuzzy", "relative_calendar", "explicit"]
 
 
 _EXPLICIT_DATE_RE = re.compile(
@@ -30,8 +33,14 @@ _EARLIEST_RE = re.compile(r"第一次|最早(?:的)?一次|最开始(?:那次)?"
 _HISTORY_RE = re.compile(
     r"之前|以前|过去|当时|那次|哪次|上次|曾经|还记得|想起来|"
     r"昨天|昨日|昨晚|昨夜|昨早|前天|前晚|前夜|大前天|"
+    r"前两天|前几天|前阵子|前一阵子|前一阵|前段时间|"
     r"上周|本周|这周|上个月|本月|这个月|上个季度|上季度|本季度|这季度|去年|上半年|下半年|"
     r"第一次|最早|最近一次|最后一次"
+)
+_APPROX_TIME_RE = re.compile(r"大概|大约|好像|兴许|可能是|应该是|前后|左右")
+_STRICT_TIME_COUNT_OR_VERBATIM_RE = re.compile(
+    r"(?:一共|总共|累计|共有).{0,6}几[次遍回天场]|发生了几[次遍回]|聊了几[次遍回]|"
+    r"第几[次遍回天]|几点钟?|几点几分|原话|原文"
 )
 _EXPLICIT_QUARTER_RE = re.compile(
     r"(?:(?P<year>20\d{2})年|(?P<rel>去年|今年))?"
@@ -70,6 +79,7 @@ class RecallRoutingHints:
     date_from: str = ""
     date_to: str = ""
     time_expressions: tuple[str, ...] = ()
+    time_precision: TimePrecision = "none"
 
     def safe_observation(self) -> dict[str, object]:
         return {
@@ -79,6 +89,7 @@ class RecallRoutingHints:
             "date_from": self.date_from,
             "date_to": self.date_to,
             "time_expression_count": len(self.time_expressions),
+            "time_precision": self.time_precision,
         }
 
 
@@ -140,11 +151,11 @@ def _resolve_period_year(
     return reference_date.year if is_past_in_current_year else reference_date.year - 1
 
 
-def _extract_window(
+def _extract_window_with_precision(
     text: str,
     reference_date: date,
-) -> tuple[str, str, tuple[str, ...]]:
-    dated: list[tuple[int, int, date, str]] = []
+) -> tuple[str, str, tuple[str, ...], TimePrecision]:
+    dated: list[tuple[int, int, date, str, bool]] = []
     relative_offsets = {
         "今天": 0,
         "今日": 0,
@@ -159,6 +170,7 @@ def _extract_window(
         "前夜": -2,
         "大前天": -3,
     }
+    approx = bool(_APPROX_TIME_RE.search(text))
     for match in _RELATIVE_DAY_RE.finditer(text):
         expression = match.group(0)
         dated.append(
@@ -167,6 +179,7 @@ def _extract_window(
                 match.end(),
                 reference_date + timedelta(days=relative_offsets[expression]),
                 expression,
+                True,
             )
         )
     for match in _EXPLICIT_DATE_RE.finditer(text):
@@ -191,26 +204,30 @@ def _extract_window(
             parsed = date(year, int(match.group("month")), int(match.group("day")))
         except ValueError:
             continue
-        dated.append((match.start(), match.end(), parsed, match.group(0)))
+        dated.append((match.start(), match.end(), parsed, match.group(0), False))
 
     for match in re.finditer(r"(上|本|这)(?:个)?(?:周|星期|礼拜)([一二三四五六日天])", text):
         start, _ = _week_window(reference_date, previous=match[1] == "上")
         offset = "一二三四五六日".index(match[2].replace("天", "日"))
-        dated.append((match.start(), match.end(), start + timedelta(days=offset), match[0]))
+        dated.append((match.start(), match.end(), start + timedelta(days=offset), match[0], True))
     dated.sort(key=lambda item: (item[0], item[1]))
     if dated:
         if len(dated) >= 2:
             between = text[dated[0][1] : dated[1][0]]
             if _DATE_RANGE_SEPARATOR_RE.search(between):
                 start, end = sorted((dated[0][2], dated[1][2]))
+                is_rel = dated[0][4] or dated[1][4]
+                precision: TimePrecision = "fuzzy" if approx else ("relative_calendar" if is_rel else "explicit")
                 return (
                     start.isoformat(),
                     end.isoformat(),
                     (dated[0][3], dated[1][3]),
+                    precision,
                 )
         selected = dated[0]
         value = selected[2].isoformat()
-        return value, value, (selected[3],)
+        precision = "fuzzy" if approx else ("relative_calendar" if selected[4] else "explicit")
+        return value, value, (selected[3],), precision
 
     calendar_windows = (
         ("上周", lambda: _week_window(reference_date, previous=True)),
@@ -248,7 +265,7 @@ def _extract_window(
     for expression, resolver in calendar_windows:
         if expression in text:
             start, end = resolver()
-            return start.isoformat(), end.isoformat(), (expression,)
+            return start.isoformat(), end.isoformat(), (expression,), ("fuzzy" if approx else "relative_calendar")
 
     quarter_match = _EXPLICIT_QUARTER_RE.search(text)
     if quarter_match:
@@ -262,7 +279,7 @@ def _extract_window(
             is_past_in_current_year=quarter <= cur_quarter,
         )
         start, end = _quarter_window(year, quarter)
-        return start.isoformat(), end.isoformat(), (quarter_match.group(0),)
+        return start.isoformat(), end.isoformat(), (quarter_match.group(0),), ("fuzzy" if approx else "explicit")
 
     month_match = _EXPLICIT_NUM_MONTH_RE.search(text) or _EXPLICIT_CN_MONTH_RE.search(text)
     if month_match:
@@ -279,17 +296,48 @@ def _extract_window(
             is_past_in_current_year=month <= reference_date.month,
         )
         start, end = _month_bounds(year, month)
-        return start.isoformat(), end.isoformat(), (month_match.group(0),)
+        return start.isoformat(), end.isoformat(), (month_match.group(0),), ("fuzzy" if approx else "explicit")
 
     year_match = _EXPLICIT_YEAR_RE.search(text)
     if year_match:
         year = int(year_match.group("year"))
-        return date(year, 1, 1).isoformat(), date(year, 12, 31).isoformat(), (year_match.group(0),)
+        return date(year, 1, 1).isoformat(), date(year, 12, 31).isoformat(), (year_match.group(0),), ("fuzzy" if approx else "explicit")
 
     for expression, year in (("去年", reference_date.year - 1), ("今年", reference_date.year)):
         if expression in text:
-            return date(year, 1, 1).isoformat(), date(year, 12, 31).isoformat(), (expression,)
-    return "", "", ()
+            return date(year, 1, 1).isoformat(), date(year, 12, 31).isoformat(), (expression,), ("fuzzy" if approx else "relative_calendar")
+
+    fuzzy_windows = (
+        ("前两天", lambda: (reference_date - timedelta(days=3), reference_date - timedelta(days=1))),
+        ("这两天", lambda: (reference_date - timedelta(days=2), reference_date)),
+        ("前几天", lambda: (reference_date - timedelta(days=7), reference_date - timedelta(days=1))),
+        ("最近几天", lambda: (reference_date - timedelta(days=7), reference_date)),
+        ("这几天", lambda: (reference_date - timedelta(days=7), reference_date)),
+        ("前一阵子", lambda: (reference_date - timedelta(days=30), reference_date - timedelta(days=1))),
+        ("前阵子", lambda: (reference_date - timedelta(days=30), reference_date - timedelta(days=1))),
+        ("前一阵", lambda: (reference_date - timedelta(days=30), reference_date - timedelta(days=1))),
+        ("前段时间", lambda: (reference_date - timedelta(days=30), reference_date - timedelta(days=1))),
+    )
+    for expression, resolver in fuzzy_windows:
+        if expression in text:
+            start, end = resolver()
+            return start.isoformat(), end.isoformat(), (expression,), "fuzzy"
+    return "", "", (), "none"
+
+
+def _extract_window(
+    text: str,
+    reference_date: date,
+) -> tuple[str, str, tuple[str, ...]]:
+    date_from, date_to, expressions, _ = _extract_window_with_precision(text, reference_date)
+    return date_from, date_to, expressions
+
+
+def is_strict_time_query(query_text: str, routing: RecallRoutingHints | None) -> bool:
+    """Return True when the query demands an exact calendar date, clock, count, or verbatim quote."""
+    if routing is not None and routing.time_precision == "explicit":
+        return True
+    return bool(_STRICT_TIME_COUNT_OR_VERBATIM_RE.search(str(query_text or "")))
 
 
 def route_recall_query(text: str, *, reference_date: date) -> RecallRoutingHints:
@@ -298,7 +346,7 @@ def route_recall_query(text: str, *, reference_date: date) -> RecallRoutingHints
     clean = str(text or "").strip()
     if not clean:
         raise ValueError("recall routing text must not be empty")
-    date_from, date_to, expressions = _extract_window(clean, reference_date)
+    date_from, date_to, expressions, precision = _extract_window_with_precision(clean, reference_date)
     latest = bool(_LATEST_RE.search(clean))
     earliest = bool(_EARLIEST_RE.search(clean))
     sort_mode: RecallSortMode = "relevance"
@@ -315,6 +363,7 @@ def route_recall_query(text: str, *, reference_date: date) -> RecallRoutingHints
         date_from=date_from,
         date_to=date_to,
         time_expressions=expressions,
+        time_precision=precision,
     )
 
 
@@ -343,6 +392,8 @@ def apply_recall_routing_hints(
 
 __all__ = [
     "RecallRoutingHints",
+    "TimePrecision",
     "apply_recall_routing_hints",
+    "is_strict_time_query",
     "route_recall_query",
 ]

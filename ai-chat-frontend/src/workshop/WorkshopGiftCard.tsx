@@ -94,6 +94,16 @@ function GiftHtmlPreview({ item, title, apiBase }: { item: GiftArtifact; title: 
   );
 }
 
+function reportChatOpen(apiBase: string, artifactId: string) {
+  if (!artifactId) return;
+  const requestId = globalThis.crypto?.randomUUID?.() || `chat-${Date.now()}-${Math.random().toString(36).slice(2)}`;
+  void fetch(`${apiBase}/api/workshop/artifacts/${artifactId}/open`, {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json', 'X-Workshop-UI': 'settings' },
+    body: JSON.stringify({ request_id: requestId, source: 'chat' }),
+  }).catch(() => {});
+}
+
 export default function WorkshopGiftCard({card,onOpen,attachment=false,onOpenImage}:{card:GiftCard;onOpen:(id:string)=>void;attachment?:boolean;onOpenImage?:(src:string,filename?:string,alt?:string)=>void}) {
   const apiBase=getApiBase();
   const [opened,setOpened]=useState<GiftArtifact|null>(null);
@@ -101,7 +111,7 @@ export default function WorkshopGiftCard({card,onOpen,attachment=false,onOpenIma
     {!attachment && <header><small>工作坊交付记录</small><h3>{card.title}</h3></header>}
     {!attachment && card.text && <p className="workshop-gift-note">{card.text}</p>}
     <div className="workshop-gift-items">{card.artifacts.map(item=><div className="workshop-gift-item" key={item.id}>
-      <a {...browserLinkProps()} className="workshop-gift-preview" href={`${apiBase}/api/workshop/artifacts/${item.id}/view`} aria-label={`打开 ${item.name}`} onClick={event=>{if(item.kind==='image' && onOpenImage){event.preventDefault();event.stopPropagation();onOpenImage(`${apiBase}/api/workshop/artifacts/${item.id}/preview`,item.name,card.title);}else if(item.kind==='html'||item.kind==='text'){event.preventDefault();event.stopPropagation();setOpened(item);}}}>
+      <a {...browserLinkProps()} className="workshop-gift-preview" href={`${apiBase}/api/workshop/artifacts/${item.id}/view`} aria-label={`打开 ${item.name}`} onClick={event=>{if(item.kind==='image' && onOpenImage){event.preventDefault();event.stopPropagation();reportChatOpen(apiBase, item.id);onOpenImage(`${apiBase}/api/workshop/artifacts/${item.id}/preview`,item.name,card.title);}else if(item.kind==='html'||item.kind==='text'){event.preventDefault();event.stopPropagation();reportChatOpen(apiBase, item.id);setOpened(item);}}}>
         {item.kind==='image'
           ? <GiftImage id={item.id} title={card.title} apiBase={apiBase}/>
           : item.kind==='html'

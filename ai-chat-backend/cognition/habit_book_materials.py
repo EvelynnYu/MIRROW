@@ -1,7 +1,26 @@
-"""Due cross-day material joins the responsible book's one ordinary digestion."""
+"""Due cross-day material digests incrementally in decoupled, capacity-bounded batches."""
+from datetime import date, timedelta
 from . import books, habit_book_progress as progress
+from .habit_context_sources import DEFAULT_NEIGHBOR_RADIUS
 from .maintenance_sources import merge_evidence
-from .habit_review import checkpoint
+
+CHECKPOINT_DAYS = (7, 28)
+LATER_INTERVAL_DAYS = 30
+HABIT_BATCH_CHAR_BUDGET = 150_000
+
+
+def checkpoint(first_date, source_date):
+    first, current = date.fromisoformat(first_date), date.fromisoformat(source_date)
+    elapsed = (current - first).days
+    if elapsed < CHECKPOINT_DAYS[0]:
+        return None
+    if elapsed < CHECKPOINT_DAYS[1]:
+        offset = CHECKPOINT_DAYS[0]
+    elif elapsed < CHECKPOINT_DAYS[1] + LATER_INTERVAL_DAYS:
+        offset = CHECKPOINT_DAYS[1]
+    else:
+        offset = CHECKPOINT_DAYS[1] + ((elapsed - CHECKPOINT_DAYS[1]) // LATER_INTERVAL_DAYS) * LATER_INTERVAL_DAYS
+    return {'checkpoint_day': offset, 'due_date': (first + timedelta(days=offset)).isoformat()}
 
 
 def collect_leads(source_date, session_id):
@@ -22,7 +41,7 @@ def prepare(source_date, session_id, *, leads=None, history=None, snapshot=None,
     if context_reader is None:
         def context_reader(ids):
             source = ConversationSource(books.ROOT / 'events/event_chronicle.db', canonical_sessions_only=True)
-            return collect(source, ids, session_id, source_date)
+            return collect(source, ids, session_id, source_date, neighbor_radius=DEFAULT_NEIGHBOR_RADIUS)
     packets, waiting, retained = [], 0, 0
     for lead in leads:
         subject = lead['subject_id']
@@ -83,20 +102,89 @@ def prepare(source_date, session_id, *, leads=None, history=None, snapshot=None,
             'retained_failed_groups': retained}
 
 
+def partition_packet(packet, *, max_chars=None):
+    """Split a due habit packet into whole-day chronological batches within max_chars."""
+    budget = HABIT_BATCH_CHAR_BUDGET if max_chars is None else max_chars
+    if budget <= 0:
+        raise ValueError('max_chars must be positive')
+    evidence = list(packet.get('evidence', []))
+    removed_ids = list(packet.get('removed_source_ids', []))
+    withdrawn = list(packet.get('withdrawn_observations', []))
+    if not evidence:
+        return [{'batch_index': 1, 'batch_count': 1, 'batch_dates': [], 'date_range': '',
+                 'evidence': [], 'changed_source_ids': [], 'frequency_evidence': [],
+                 'removed_source_ids': removed_ids, 'withdrawn_observations': withdrawn,
+                 'status': 'pending'}]
+    by_day = {}
+    for row in evidence:
+        by_day.setdefault(row.get('active_date') or '', []).append(row)
+    day_groups = sorted(by_day.items(), key=lambda pair: pair[0])
+    chunks, current_days, current_chars = [], [], 0
+    for day, day_rows in day_groups:
+        day_chars = sum(len(str(r.get('text', ''))) + 80 for r in day_rows)
+        if current_days and current_chars + day_chars > budget:
+            chunks.append(current_days)
+            current_days, current_chars = [], 0
+        current_days.append((day, day_rows))
+        current_chars += day_chars
+    if current_days:
+        chunks.append(current_days)
+    total = len(chunks)
+    changed_order = list(packet.get('changed_source_ids', []))
+    freq_rows = list(packet.get('frequency_evidence', []))
+    batches = []
+    for index, chunk in enumerate(chunks, 1):
+        dates = [day for day, _ in chunk if day]
+        batch_ev = sorted((r for _, day_rows in chunk for r in day_rows),
+                          key=lambda r: (r.get('timestamp', ''), r['id']))
+        ev_ids = {r['id'] for r in batch_ev}
+        date_range = '' if not dates else (dates[0] if len(dates) == 1 else f'{dates[0]}~{dates[-1]}')
+        batches.append({
+            'batch_index': index,
+            'batch_count': total,
+            'batch_dates': dates,
+            'date_range': date_range,
+            'evidence': batch_ev,
+            'changed_source_ids': [mid for mid in changed_order if mid in ev_ids],
+            'frequency_evidence': [row for row in freq_rows if row.get('source_message_id') in ev_ids],
+            'removed_source_ids': removed_ids if index == 1 else [],
+            'withdrawn_observations': withdrawn if index == 1 else [],
+            'status': 'pending',
+        })
+    return batches
+
+
 def attach(material, packets):
     """Use the book's single source namespace; no per-request citation numbering."""
     from .habit_frequency_evidence import model_rows
     n_of = {row['id']: n for n, row in enumerate(material['source_map'], 1)}
-    material['payload']['cross_day_observations'] = [{
-        **{k: p[k] for k in ('subject_id', 'dimension', 'first_material_date', 'due_date',
-                             'checkpoint_day', 'previous_checkpoint_day')},
-        'sources': [n_of[r['id']] for r in p['evidence']],
-        'new_or_changed_sources': [n_of[mid] for mid in p['changed_source_ids']],
-        'withdrawn_observation_count': len(p['removed_source_ids']),
-        'withdrawn_observations': p.get('withdrawn_observations', []),
-        'frequency_evidence': model_rows(p['frequency_evidence'], n_of),
-        'material_scope': '本次节点新增或修订的观察及完整对话语境；既有认识在 entries，旧来源仍保存在历史中。',
-    } for p in packets]
+    views = []
+    for p in packets:
+        batch_count = p.get('batch_count', 1)
+        scope = (
+            f'本次跨日观察按日期顺序分批送入（当前为第 {p["batch_index"]}/{batch_count} 批）；'
+            '结合 entries 既有认识增量理解，旧来源仍保存在历史中。'
+            if batch_count > 1 else
+            '本次节点新增或修订的观察及完整对话语境；既有认识在 entries，旧来源仍保存在历史中。'
+        )
+        view = {
+            **{k: p[k] for k in ('subject_id', 'dimension', 'first_material_date', 'due_date',
+                                 'checkpoint_day', 'previous_checkpoint_day')},
+            'sources': [n_of[r['id']] for r in p['evidence']],
+            'new_or_changed_sources': [n_of[mid] for mid in p['changed_source_ids']],
+            'withdrawn_observation_count': len(p.get('removed_source_ids', [])),
+            'withdrawn_observations': p.get('withdrawn_observations', []),
+            'frequency_evidence': model_rows(p.get('frequency_evidence', []), n_of),
+            'material_scope': scope,
+        }
+        if 'batch_index' in p:
+            view['batch'] = {
+                'index': p['batch_index'],
+                'count': batch_count,
+                'date_range': p.get('date_range', ''),
+            }
+        views.append(view)
+    material['payload']['cross_day_observations'] = views
 
 
 def counts(state):

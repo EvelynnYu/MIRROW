@@ -18,7 +18,7 @@ async def health_overview():
 
     # ── 哨兵状态 ──
     sentinel_info = {"running": False, "enabled": False, "tick_interval": 0}
-    hr_info = {"connected": False, "last_reading": None, "last_time": None, "enabled": False, "error": None}
+    hr_info = {"connected": False, "last_reading": None, "last_time": None}
     try:
         from silicon_perception.sentinel import SENTINEL_AVAILABLE as _SA, get_sentinel
         if _SA:
@@ -34,8 +34,6 @@ async def health_overview():
                     "connected": st.get("hr_connection") == "connected",
                     "last_reading": st.get("hr_last_reading"),
                     "last_time": st.get("hr_last_reading_time"),
-                    "enabled": st.get("hr_enabled", False),
-                    "error": st.get("hr_error"),
                 }
     except Exception as e:
         _log.warning(f"[health_overview] 哨兵状态获取失败: {e}")
@@ -77,8 +75,6 @@ async def health_overview():
 
     # ── 综合状态判定 ──
     degraded = []
-    if not hr_info["connected"] and hr_info["enabled"]:
-        degraded.append("心率未连接")
     if steps_info["expired"]:
         degraded.append("步数数据过期")
     overall = "degraded" if degraded else "healthy"

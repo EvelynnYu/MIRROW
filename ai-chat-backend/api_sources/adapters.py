@@ -51,6 +51,8 @@ def _messages(messages: list, system_role: str, *, single_system=False) -> list[
 def build_request(source: dict, messages: list, *, temperature: float, max_tokens: int,
                   json_mode: bool, enable_thinking: bool | None, response_format: dict | None = None) -> tuple[str, dict, dict]:
     station, model = source["station"], source["model"]
+    from .outbound_privacy import redact_outbound_messages
+    messages = redact_outbound_messages(messages)
     from .structured_output import prompt_schema_messages, uses_prompt_schema
     messages = prompt_schema_messages(source, messages, json_mode=json_mode,
                                      response_format=response_format)

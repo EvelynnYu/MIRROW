@@ -266,6 +266,9 @@ def _pc_display_name(exe: Optional[str], app: Optional[str]) -> Optional[str]:
                 break
         return name
     if app and len(app) > 1:
+        from api_sources.outbound_privacy import privacy_flag
+        if privacy_flag("mask_pc_window_title"):
+            return None
         # 截断过长标题
         return app[:50] + "..." if len(app) > 50 else app
     return None

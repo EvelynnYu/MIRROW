@@ -1,8 +1,11 @@
 """One source attempt; official OpenAI/Google endpoints use the configured local proxy."""
 import asyncio
 import httpx
+from .google_official import VertexBearerAuth
 from .official_openai import configured_proxy
 from urllib.parse import urlsplit
+
+_VERTEX_AUTH = VertexBearerAuth()
 
 
 def billing_provider(station):
@@ -31,8 +34,7 @@ async def post(client, source, url, payload, headers, timeout):
 async def _post(client, source, url, payload, headers, timeout):
     station = source['station']
     if station.get('protocol') == 'google-vertex':
-        from .google_official import access_token
-        headers = {**headers, 'Authorization': 'Bearer ' + await asyncio.to_thread(access_token)}
+        headers = {**headers, 'Authorization': 'Bearer ' + await _VERTEX_AUTH._get_token()}
     proxy = configured_proxy(url)
     if proxy:
         async with httpx.AsyncClient(timeout=timeout, proxy=proxy, trust_env=False, follow_redirects=False) as proxied:

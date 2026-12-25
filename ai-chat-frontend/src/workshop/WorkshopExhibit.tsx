@@ -25,7 +25,7 @@ export default function WorkshopExhibit({ artifact, apiBase, thumbnail = false }
     if (root.current) observer.observe(root.current);
     return () => observer.disconnect();
   }, []);
-  const image = /\.(png|jpe?g|webp|gif)$/i.test(artifact.name);
+  const image = /\.(png|jpe?g|webp|gif|svg)$/i.test(artifact.name);
   const html = /\.html?$/i.test(artifact.name);
   const text = /\.(txt|md)$/i.test(artifact.name);
   return <div className={`workshop-exhibit-stage${thumbnail ? ' workshop-exhibit-thumbnail' : ''}`} ref={root}>

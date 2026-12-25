@@ -271,10 +271,14 @@ def get_main_model_profile(profile_id: str, env: Mapping[str, str] | None = None
         raise ValueError(f"未知主聊天模型配置: {profile_id}") from exc
 
 
-def resolve_startup_profile(env: Mapping[str, str] | None = None) -> MainModelProfile | None:
+def resolve_startup_profile(
+    env: Mapping[str, str] | None = None,
+    *,
+    profiles: Mapping[str, MainModelProfile] | None = None,
+) -> MainModelProfile | None:
     """Honor a saved choice. Only an unconfigured installation uses catalog order."""
     source = os.environ if env is None else env
-    profiles = get_main_model_profiles(source)
+    profiles = get_main_model_profiles(source) if profiles is None else profiles
     requested = str(source.get(ACTIVE_PROFILE_ENV) or "").strip()
     if requested:
         return profiles.get(requested) or profiles.get(DEFAULT_PROFILE_ID)

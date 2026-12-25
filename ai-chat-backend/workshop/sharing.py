@@ -87,6 +87,8 @@ def auto_share(service, job):
     if not group_status(reports)['review_ready']:
         return
     for report in reports if job['state'] != 'accepted' else []:
+        if report['body'].get('review_mode') in ('disabled', 'on_demand'):
+            return  # Interactive work awaits AI even when Luna is off.
         if report['status'] == 'skipped':
             continue
         body = report['body']

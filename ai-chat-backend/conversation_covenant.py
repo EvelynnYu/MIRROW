@@ -107,7 +107,8 @@ class ConversationCovenantService:
             "deadline_epoch": None,
             "activated_at": None,
             "duration_minutes": None,
-            "reservation_kind": "",  # "covenant"（约定词）| "manual"（手动"聊到这里"）| ""（无预约）
+            "reservation_kind": "",  # "covenant"（约定词）| "manual"（手动"聊到这里"）| "auto_sleep"（自动入睡识别）| ""（无预约）
+            "source_reason": "",
             "deferred_to_midnight": False,  # 深夜预约到次日 00:00（前端据此显示"次日 00:00 自动结束"而非倒计时）
             "last_end_at": None,
             "last_end_session_id": "",
@@ -165,9 +166,15 @@ class ConversationCovenantService:
         *,
         countdown_seconds: Optional[float] = None,
         duration_minutes: Optional[int] = None,
+        reservation_kind: str = "covenant",
+        source_reason: str = "",
     ) -> bool:
         if not session_id:
             return False
+        kind = str(reservation_kind or "covenant").strip()
+        if kind not in {"covenant", "auto_sleep"}:
+            kind = "covenant"
+        reason_text = str(source_reason or "")[:120]
         async with self._lock:
             if self._state.get("active"):
                 return False
@@ -205,7 +212,8 @@ class ConversationCovenantService:
                 "deadline_epoch": deadline_epoch,
                 "activated_at": datetime.now().isoformat(),
                 "duration_minutes": configured_minutes,
-                "reservation_kind": "covenant",
+                "reservation_kind": kind,
+                "source_reason": reason_text,
                 "deferred_to_midnight": deferred,
                 "last_error": "",
             })
@@ -229,6 +237,7 @@ class ConversationCovenantService:
                 "activated_at": None,
                 "duration_minutes": None,
                 "reservation_kind": "",
+                "source_reason": "",
                 "deferred_to_midnight": False,
                 "last_error": "",
             })
@@ -245,7 +254,7 @@ class ConversationCovenantService:
         """手动"聊到这里"深夜预约：写入预约，deadline=次日 00:00，不立即结束。
 
         22:00 后点"聊到这里"时由 topic_router.end_topic 调用。
-        00:00 前话题保持活跃（K 推送归当天话题），00:00 后执行 end_topic，
+        00:00 前话题保持活跃（AI 推送归当天话题），00:00 后执行 end_topic，
         保证"一天一话题"（不产生当天第二个话题）。
         """
         if not session_id:
@@ -266,6 +275,7 @@ class ConversationCovenantService:
                 "activated_at": now_local.isoformat(),
                 "duration_minutes": None,
                 "reservation_kind": "manual",
+                "source_reason": "",
                 "deferred_to_midnight": True,
                 "last_error": "",
             })
@@ -296,6 +306,7 @@ class ConversationCovenantService:
                 "activated_at": None,
                 "duration_minutes": None,
                 "reservation_kind": "",
+                "source_reason": "",
                 "deferred_to_midnight": False,
                 "last_error": "",
             })
@@ -307,6 +318,10 @@ class ConversationCovenantService:
             set_covenant_status("idle", "covenant_cancel")
             logger.info("用户发消息，取消话题结束预约 (kind=%s, session=%s)", kind, session_id[:20])
             return True
+
+    def snapshot_sync(self) -> dict:
+        """Return a shallow synchronous copy of runtime covenant state."""
+        return dict(self._state)
 
     async def status(self) -> dict:
         import time
@@ -407,6 +422,7 @@ class ConversationCovenantService:
                 "activated_at": None,
                 "duration_minutes": None,
                 "reservation_kind": "",
+                "source_reason": "",
                 "deferred_to_midnight": False,
                 "last_end_at": datetime.now().isoformat(),
                 "last_end_session_id": session_id,

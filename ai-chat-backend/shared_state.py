@@ -487,3 +487,38 @@ def get_wifi_state() -> dict:
     """获取当前 WiFi 状态快照。"""
     with _wifi_state_lock:
         return dict(_wifi_state)
+# ── 日历提醒与哨兵推送错峰时间戳 ──
+import time as _time
+_calendar_reminder_lock = _threading.Lock()
+_last_calendar_reminder_mono: Optional[float] = None
+_last_sentinel_push_mono: Optional[float] = None
+
+
+def set_last_calendar_reminder_at(ts: Optional[float] = None):
+    """记录最近一次日历纪念日/节日提醒发送时间（monotonic）。"""
+    global _last_calendar_reminder_mono
+    with _calendar_reminder_lock:
+        _last_calendar_reminder_mono = _time.monotonic() if ts is None else float(ts)
+
+
+def get_last_calendar_reminder_age() -> Optional[float]:
+    """距离最近一次日历提醒经过的秒数；未记录时返回 None。"""
+    with _calendar_reminder_lock:
+        if _last_calendar_reminder_mono is None:
+            return None
+        return max(0.0, _time.monotonic() - _last_calendar_reminder_mono)
+
+
+def set_last_sentinel_push_at(ts: Optional[float] = None):
+    """记录最近一次哨兵主动推送成功时间（monotonic）。"""
+    global _last_sentinel_push_mono
+    with _calendar_reminder_lock:
+        _last_sentinel_push_mono = _time.monotonic() if ts is None else float(ts)
+
+
+def get_last_sentinel_push_age() -> Optional[float]:
+    """距离最近一次哨兵主动推送经过的秒数；未记录时返回 None。"""
+    with _calendar_reminder_lock:
+        if _last_sentinel_push_mono is None:
+            return None
+        return max(0.0, _time.monotonic() - _last_sentinel_push_mono)

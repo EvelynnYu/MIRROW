@@ -87,6 +87,10 @@ def project(store, job_id, *, include_archive=False):
             status = 'skipped'
         if light and step=='shelf':
             status = 'done'
+        if step == 'quality' and quality_complete and all(r['status'] == 'skipped' for r in reports):
+            status = 'skipped'
+        if job.get('model') == 'k_self' and not job.get('plan') and step in ('discuss','confirm') and not records:
+            status = 'skipped'
         nodes.append({'id':step, 'status':status, 'count':len(records), 'records':records[-20:]})
     from .journey import visits
     archive_basis=(groups.get('archive') or [None])[-1]

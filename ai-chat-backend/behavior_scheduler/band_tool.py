@@ -48,7 +48,9 @@ def _read_hr_stats_from_sentinel(seconds: int = 15) -> dict | None:
 
 class BandTool(BaseTool):
     name = "band"
-    single_use = True  # 每轮对话只允许一次调用，防止 Pro 循环
+    single_use = False
+    single_use_success_only = True
+    max_calls_per_round = 4
     description = (
         "查询哨兵已持续监测的健康数据。操作：heart_rate（心率）| heart_rate_continuous（连续心率）| "
         "steps（步数）| sleep（睡眠）| spo2（血氧）| all_health（全部）| daily（今日健康概览）"
@@ -185,7 +187,7 @@ class BandTool(BaseTool):
             if observation:
                 return ToolResult(status=ToolStatus.SUCCESS, content=observation)
 
-        # ── 心率操作：读哨兵 SQLite（PC BLE 实时数据）──
+        # ── 心率操作：回退读哨兵 SQLite ──
         if action == "heart_rate":
             result = _read_latest_hr_from_sentinel()
             if result:

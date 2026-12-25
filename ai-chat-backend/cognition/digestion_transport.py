@@ -12,16 +12,12 @@ def complete_object(content):
 
 
 async def call(prompt):
-    from api_sources.config import BOOK_WRITING_SOURCE, resolve_chain
+    from api_sources.config import resolve_chain
     from api_sources.runner import run_structured_once
     from llm_usage_scope import usage_metadata_scope
     from .diagnostics import identifiers
-    from .digestion_prompt import DigestionPrompt
     route = 'cognition_brief_review' if prompt.stage == 'brief_review' else 'cognition_maintenance'
-    if isinstance(prompt, DigestionPrompt):
-        sources, _ = await asyncio.to_thread(resolve_chain, route, preferred_source=BOOK_WRITING_SOURCE)
-    else:
-        sources, _ = await asyncio.to_thread(resolve_chain, route)
+    sources, _ = await asyncio.to_thread(resolve_chain, route)
     if not sources:
         raise BookError('认知消化来源未就绪')
     with usage_metadata_scope(**identifiers(prompt.source_date, prompt.run_id), **prompt.transport_metadata()):

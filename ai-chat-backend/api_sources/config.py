@@ -19,7 +19,16 @@ from pydantic import BaseModel, ConfigDict, Field, field_validator, model_valida
 
 from .catalog import GROUPS, GROUP_IDS, NODE_LABELS, RETIRED_WANDER_NODES, PROFILES, group_for, legacy_group_for, public_groups
 from .persona_expression import PersonaExpressionPolicy, is_covered, public_catalog, resolve_persona_chain, validate_persona_policy
-from .policies import CategoryPolicy, select_ids, supported_roles, route_role, validate_policies, public_categories
+from .policies import CategoryPolicy, _select_policy_chain, select_ids, supported_roles, route_role, validate_policies, public_categories
+from .trusted_media import (
+    PrivacyProtectionPolicy,
+    TrustedMediaPolicy,
+    default_station_trusted,
+    invalidate_policy_cache,
+    is_station_trusted,
+    public_trusted_media_catalog,
+    validate_trusted_media_policy,
+)
 
 ENV_PATH = Path(__file__).resolve().parents[1] / ".env"
 CONFIG_ENV = "MIRROW_API_ROUTING"
@@ -80,6 +89,7 @@ class Station(BaseModel):
     key_env: str = Field(pattern=r"^(?:[A-Z][A-Z0-9_]{1,70}_API_KEY|MIRROW_RELAY_KEY_[A-Z0-9_]{1,60})$")
     api_key: str | None = Field(default=None, max_length=1024, exclude=True, repr=False)
     enabled: bool = True
+    trusted: bool | None = None
     models: list[ModelSource] = Field(default_factory=list, max_length=100)
 
     @field_validator("base_url")
@@ -121,6 +131,8 @@ class RoutingConfig(BaseModel):
     policies: dict[str, CategoryPolicy] = Field(default_factory=dict)
     assignments: dict[str, str] = Field(default_factory=dict)
     persona_expression: PersonaExpressionPolicy = Field(default_factory=PersonaExpressionPolicy)
+    privacy_protection: PrivacyProtectionPolicy = Field(default_factory=PrivacyProtectionPolicy)
+    trusted_media: TrustedMediaPolicy = Field(default_factory=TrustedMediaPolicy)
 
 
     @model_validator(mode="before")
@@ -202,6 +214,7 @@ def validate_config(config: RoutingConfig) -> None:
     except ValueError as exc:
         raise ConfigError(str(exc)) from None
     validate_persona_policy(config, known)
+    validate_trusted_media_policy(config, known)
 
 
 def normalize_legacy_groups(config: RoutingConfig) -> RoutingConfig:
@@ -256,11 +269,16 @@ def load_config(path: Path = ENV_PATH) -> tuple[RoutingConfig, dict[str, str], s
 
 
 def public_config(path: Path = ENV_PATH) -> dict:
+    from main_model_profiles import get_main_model_profiles
+    from .persona_expression import _effective_env
     config, env, revision = load_config(path)
+    profiles = get_main_model_profiles(_effective_env(config, env))
     result = config.model_dump()
     for station in result["stations"]:
         from .credentials import credential_state
         station.update(credential_state(station, env))
+        station["default_trusted"] = default_station_trusted(station["id"])
+        station["trusted"] = is_station_trusted(station["id"], config)
     from .policies import EXPRESSION_ROUTES
     from .catalog import NODE_DETAILS
     expressions = []
@@ -276,7 +294,8 @@ def public_config(path: Path = ENV_PATH) -> dict:
             "source_name": first['station']['name'] if first else None})
     return {**result, "revision": revision, "expression_nodes": expressions, "groups": public_groups(), "categories": public_categories(config), "profiles": PROFILES,
             "stable_sources": {"expression": "direct_flash", "internal": "direct_flash"},
-            "persona_expression_catalog": public_catalog(config, env, revision)}
+            "persona_expression_catalog": public_catalog(config, env, revision),
+            "trusted_media_catalog": public_trusted_media_catalog(config, env, profiles=profiles)}
 
 
 def save_config(config: RoutingConfig, revision: str, path: Path = ENV_PATH) -> dict:
@@ -288,7 +307,7 @@ def save_config(config: RoutingConfig, revision: str, path: Path = ENV_PATH) -> 
         _, env, current_revision = load_config(path)
         if revision != current_revision:
             raise ConfigConflict("配置已变化，请重新载入后再保存")
-        updates = {CONFIG_ENV: json.dumps(config.model_dump(), ensure_ascii=False, separators=(",", ":"))}
+        updates = {CONFIG_ENV: json.dumps(config.model_dump(exclude_defaults=True), ensure_ascii=False, separators=(",", ":"))}
         for station in config.stations:
             if station.api_key is not None and station.api_key.strip():
                 if "\n" in station.api_key or "\r" in station.api_key:
@@ -320,6 +339,7 @@ def save_config(config: RoutingConfig, revision: str, path: Path = ENV_PATH) -> 
                 os.unlink(temp)
         # Existing imported consumers keep their credential values up to date.
         os.environ.update(updates)
+        invalidate_policy_cache()
     return public_config(path)
 
 
@@ -336,19 +356,134 @@ def resolve_chain(route: str, path: Path = ENV_PATH, *, now=None, preferred_sour
                                  preferred_source=preferred_source)
 
 
-def _resolve_loaded_chain(route, config, env, revision, *, now, preferred_source=None):
+def _resolve_main_profile_source(config, env, *, profiles=None, now=None):
+    from main_model_profiles import get_main_model_profiles, resolve_startup_profile
+    from .persona_expression import _effective_env, profile_to_source
+    effective_env = _effective_env(config, env)
+    if profiles is None:
+        profiles = get_main_model_profiles(effective_env)
+    active = resolve_startup_profile(effective_env, profiles=profiles)
+    if active is None:
+        return None
+    return profile_to_source(active, config, env, ordinal=1, now=now)
+
+
+def _stable_ready(indexed, env, now):
+    from .credentials import credential_state
+    pair = indexed.get("direct_flash")
+    if not pair:
+        return False
+    station, model = pair
+    return (station.enabled and model.enabled
+            and credential_state(station.model_dump(), env)["credential_ready"])
+
+
+def resolve_tier_sources(category: str, route: str, config, env: dict[str, str], revision: str, *,
+                         now=None, require_internal: bool = True, profiles=None) -> list[dict]:
+    chain, selection = _select_policy_chain(config, category, now)
+    indexed = {model.id: (station, model) for station in config.stations for model in station.models}
+    if selection.get("inherit_from") == "main":
+        result = []
+        main_src = _resolve_main_profile_source(config, env, profiles=profiles, now=now)
+        if main_src is not None:
+            model_dump = main_src["model"]
+            if not model_dump.get("allowed_nodes") or route in model_dump["allowed_nodes"]:
+                main_src["selection"] = {**main_src.get("selection", {}), **selection, "revision": revision}
+                main_src["availability_managed"] = True
+                result.append(main_src)
+        if _stable_ready(indexed, env, now) and not any(s["model"]["id"] == "direct_flash" for s in result):
+            station, model = indexed["direct_flash"]
+            result.append({
+                "station": copy.deepcopy(station.model_dump()), "model": copy.deepcopy(model.model_dump()),
+                "api_key": env.get(station.key_env, ""), "ordinal": len(result) + 1,
+                "selection": {**selection, "revision": revision}, "availability_managed": True, "stable": True,
+            })
+        return result
+
+    result = []
+    for ordinal, source_id in enumerate(chain, 1):
+        station, model = indexed[source_id]
+        if not station.enabled or not model.enabled:
+            continue
+        if model.allowed_nodes and route not in model.allowed_nodes:
+            continue
+        if require_internal and "internal" not in supported_roles(model.model_dump()):
+            continue
+        result.append({
+            "station": copy.deepcopy(station.model_dump()), "model": copy.deepcopy(model.model_dump()),
+            "api_key": env.get(station.key_env, ""), "ordinal": ordinal,
+            "selection": {**selection, "revision": revision}, "availability_managed": True,
+            "stable": source_id == "direct_flash",
+        })
+    return result
+
+
+def _resolve_loaded_chain(route, config, env, revision, *, now, preferred_source=None, profiles=None):
     if is_covered(config, route):
         return resolve_persona_chain(route, config, env, revision, now=now, preferred_source=preferred_source)
     chain, selection = select_ids(config, route, now)
     managed = selection["inherited"] or (selection["period"] == "override" and
         (selection["category"] in config.policies or route_role(route) == "expression"))
     selection["managed"] = managed
-    if managed:
+    indexed = {model.id: (station, model) for station in config.stations for model in station.models}
+    stable_is_ready = _stable_ready(indexed, env, now)
+    if selection.get("inherit_from") == "main":
+        result = []
+        seen_sigs: set[tuple[str, str, str]] = set()
+        if preferred_source:
+            pref_ids = [preferred_source] if isinstance(preferred_source, str) else list(dict.fromkeys(preferred_source))
+            for sid in pref_ids:
+                if sid not in indexed:
+                    continue
+                station, model = indexed[sid]
+                if not station.enabled or not model.enabled:
+                    continue
+                if model.allowed_nodes and route not in model.allowed_nodes:
+                    continue
+                if route_role(route) not in supported_roles(model.model_dump()):
+                    continue
+                sig = (station.id, station.protocol, model.model)
+                if sig not in seen_sigs:
+                    seen_sigs.add(sig)
+                    result.append({
+                        "station": copy.deepcopy(station.model_dump()), "model": copy.deepcopy(model.model_dump()),
+                        "api_key": env.get(station.key_env, ""), "ordinal": len(result) + 1,
+                        "selection": {**selection, "revision": revision}, "availability_managed": True,
+                        "stable": sid == "direct_flash",
+                    })
+        main_src = _resolve_main_profile_source(config, env, profiles=profiles, now=now)
+        if main_src is not None:
+            sig = (main_src["station"]["id"], main_src["station"]["protocol"], main_src["model"]["model"])
+            allowed = main_src["model"].get("allowed_nodes") or []
+            if sig not in seen_sigs and (not allowed or route in allowed):
+                seen_sigs.add(sig)
+                main_src["ordinal"] = len(result) + 1
+                main_src["selection"] = {**main_src.get("selection", {}), **selection, "revision": revision}
+                main_src["availability_managed"] = True
+                result.append(main_src)
+        if stable_is_ready:
+            station, model = indexed["direct_flash"]
+            sig = (station.id, station.protocol, model.model)
+            if sig not in seen_sigs:
+                result.append({
+                    "station": copy.deepcopy(station.model_dump()), "model": copy.deepcopy(model.model_dump()),
+                    "api_key": env.get(station.key_env, ""), "ordinal": len(result) + 1,
+                    "selection": {**selection, "revision": revision}, "availability_managed": True, "stable": True,
+                })
+        return result, config.timeout_seconds
+
+    if managed and stable_is_ready:
         stable = "direct_flash"
         chain = [key for key in chain if key != stable] + [stable]
-    indexed = {model.id: (station, model) for station in config.stations for model in station.models}
-    if preferred_source in indexed:
-        chain = [preferred_source, *[key for key in chain if key != preferred_source]]
+    if isinstance(preferred_source, str):
+        preferred_ids = [preferred_source] if preferred_source in indexed else []
+    elif preferred_source:
+        preferred_ids = list(dict.fromkeys(sid for sid in preferred_source if sid in indexed))
+    else:
+        preferred_ids = []
+    if preferred_ids:
+        preferred_set = set(preferred_ids)
+        chain = [*preferred_ids, *[key for key in chain if key not in preferred_set]]
     result = []
     for ordinal, source_id in enumerate(chain, 1):
         station, model = indexed[source_id]

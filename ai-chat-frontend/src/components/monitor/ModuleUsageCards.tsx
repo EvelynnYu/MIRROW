@@ -8,7 +8,8 @@ const labels = { main: '主大脑', wander: '漫想', sentinel: '哨兵' } as co
 type Module = keyof typeof labels;
 type Card = { calls: number; input_reports: number; output_reports: number; input_tokens: number | null; output_tokens: number | null };
 type Attempt = { id: string; started_at: string; node_label: string; station_name: string; model: string; ordinal: number;
-  status: string; error_code: string; input_tokens: number | null; output_tokens: number | null };
+  status: string; error_code: string; input_tokens: number | null; output_tokens: number | null;
+  cached_input_tokens?: number | null; cache_write_input_tokens?: number | null };
 type Snapshot = { date: string; cards: Record<Module, Card>; attempts: Attempt[]; next_cursor: string | null };
 const format = (value: number | null | undefined) => value == null ? '—' : Math.round(value).toLocaleString('zh-CN');
 const clock = new Intl.DateTimeFormat('zh-CN', { timeZone: 'Asia/Shanghai', hour12: false, hour: '2-digit', minute: '2-digit', second: '2-digit' });
@@ -74,7 +75,7 @@ export default function ModuleUsageCards({ date, intervalSeconds, statuses }: { 
           {detail?.attempts.map(row => <article key={row.id}>
             <div><strong>{safeText(row.node_label)}</strong><time>{clock.format(new Date(row.started_at))}</time></div>
             <small>{safeText(row.station_name)} · {safeText(row.model)} · 第 {row.ordinal} 次尝试</small>
-            <div><span>输入 {format(row.input_tokens)}　输出 {format(row.output_tokens)}</span><span>{statuses[row.status] || safeText(row.status)}</span></div>
+            <div><span>输入 {format(row.input_tokens)}　缓存 {format(row.cached_input_tokens)}{row.cache_write_input_tokens ? `（写 ${format(row.cache_write_input_tokens)}）` : ''}　输出 {format(row.output_tokens)}</span><span>{statuses[row.status] || safeText(row.status)}</span></div>
             {row.error_code && <small>{sourceErrorLabels[row.error_code] || safeText(row.error_code)}</small>}
           </article>)}
           {(cursors.length > 1 || detail?.next_cursor) && <div className="api-pagination">

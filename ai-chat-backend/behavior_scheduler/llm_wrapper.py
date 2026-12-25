@@ -529,6 +529,8 @@ class OpenAICompatibleWrapper(LLMWrapper):
                 history=history_messages,
                 turn=turn_messages,
             )
+            from api_sources.outbound_privacy import redact_outbound_messages
+            messages = redact_outbound_messages(messages)
             from .pro_request_adapter import prepare_pro_request
             from api_sources.model_context import with_current_model
             baseline_messages = with_current_model(messages, actual_model)

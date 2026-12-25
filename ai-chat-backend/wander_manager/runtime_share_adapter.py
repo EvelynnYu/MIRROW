@@ -15,6 +15,7 @@ from .event_catalog import strategy_for
 from .event_types import EventType
 from .runtime_models import DecisionPhase, GoalMode, NodeState
 from .runtime_store import WanderRuntimeStore
+from . import share_checkup_reply
 
 logger = logging.getLogger(__name__)
 
@@ -31,6 +32,7 @@ class RuntimeShareAdapter:
         schedule_checkup_enabled: bool = False,
         activity_event_callback: Optional[Callable[[dict[str, Any]], Any]] = None,
         expression_enabled: bool = False,
+        on_notification: Optional[Callable] = None,
     ):
         self.store = store
         self.share_llm = share_llm
@@ -41,6 +43,7 @@ class RuntimeShareAdapter:
         self.schedule_checkup_enabled = schedule_checkup_enabled
         self.activity_event_callback = activity_event_callback
         self.expression_enabled = expression_enabled
+        self.on_notification = on_notification
         self._activity_event_lock = asyncio.Lock()
 
     async def record_activity(self, activity_id: str) -> bool:
@@ -68,11 +71,15 @@ class RuntimeShareAdapter:
                               "retained_node_ids": retained["source_node_ids"],
                               "closeout_version": retained.get('closeout_version'),
                               "purpose_outcome": retained.get('purpose_outcome')}
+            occurred_at = activity.get("ended_at") or activity.get("updated_at")
+            interrupt = (run.get("context_snapshot") or {}).get("activity_interrupt") or {}
+            if activity["state"] == "interrupted" and interrupt.get("activity_id") == activity_id:
+                occurred_at = interrupt.get("at") or occurred_at
             payload = {
                 "activity_id": activity_id,
                 "run_id": activity["run_id"],
                 "session_id": run["session_id"],
-                "occurred_at": activity.get("ended_at") or activity.get("updated_at"),
+                "occurred_at": occurred_at,
                 "active_date": projection["active_date"] if projection else "",
                 "summary": str(activity.get("summary") or "").strip(),
                 "tool_calls": self._tool_calls(event_type, event_activity, self.store.list_nodes(activity_id)),
@@ -114,7 +121,7 @@ class RuntimeShareAdapter:
                     self.store.finish_activity_event(activity_id, success=False, error=type(exc).__name__)
                     logger.exception("漫想事件卡恢复失败，继续处理其他记录: %s", activity_id)
 
-    def _suppress_delivery(self, delivery_id: str) -> bool:
+    def _suppress_delivery(self, delivery_id: str, *, already_sent: bool = False) -> bool:
         from music_system.context import quiet_active
         music_quiet = quiet_active()
         if self.should_suppress is None:
@@ -126,7 +133,7 @@ class RuntimeShareAdapter:
         if suppressed:
             # Keep the activity's real sharing intent without queuing stale
             # speech for the moment DND is turned off.
-            self.store.update_delivery(delivery_id, status="suppressed")
+            self.store.update_delivery(delivery_id, status="sent" if already_sent else "suppressed")
         return bool(suppressed)
 
     @ordinary
@@ -203,11 +210,11 @@ class RuntimeShareAdapter:
             from .music_receipt import MUSIC_EXPRESSION_CONTRACT
             instruction += MUSIC_EXPRESSION_CONTRACT
         if self.band_touch_tool is not None:
-            from proactive_band_touch import output_instruction
-            instruction += output_instruction(additional_action=self.schedule_checkup_enabled or self.expression_enabled)
+            from behavior_scheduler.band_touch_tool import BandTouchTool
+            instruction += "\n" + BandTouchTool.wander_share_guide
         if self.schedule_checkup_enabled:
             from proactive_checkup import output_instruction as checkup_instruction
-            instruction += checkup_instruction()
+            instruction += checkup_instruction(wander_share=True)
         from open_loops.sidecar import OPEN_LOOP_SIDECAR_INSTRUCTION, parse_open_loop_sidecar, apply_open_loop_updates
         instruction += OPEN_LOOP_SIDECAR_INSTRUCTION
         try:
@@ -223,6 +230,7 @@ class RuntimeShareAdapter:
             else:
                 content = str(response or "").strip()
                 reasoning = ""
+            draft = content
             ol_parsed = parse_open_loop_sidecar(content)
             content = ol_parsed.clean_content
             expression_requests = []
@@ -238,7 +246,7 @@ class RuntimeShareAdapter:
                 content, band_touch_request, action_parse_error = self._split_share_output(content)
                 checkup_request = None
             content = clean_visible_reply(content)
-            if not content:
+            if not content and not share_checkup_reply.requests_observation(checkup_request):
                 raise ValueError("empty_pro_share")
             try:
                 from context_builder import commit_context_result
@@ -277,10 +285,8 @@ class RuntimeShareAdapter:
             return False
         # Claim the one-shot delivery before touching the band.  A crash after
         # the BLE request must not leave a deferred row that can replay it.
-        self.store.update_delivery(
-            delivery["delivery_id"], status="sending", message_id=message_id,
-            message_content=content, tool_calls=tool_calls,
-        )
+        if not self.store.claim_delivery(delivery["delivery_id"], message_id, content, tool_calls):
+            return False
         if ol_parsed.updates:
             try:
                 apply_open_loop_updates(ol_parsed.updates, source="wander_message")
@@ -295,74 +301,100 @@ class RuntimeShareAdapter:
                 delivery["delivery_id"], status="sending", message_id=message_id,
                 message_content=content, tool_calls=tool_calls,
             )
-        checkup_audit = {"requested": False, "status": "not_requested"}
-        if self.schedule_checkup_enabled and not action_parse_error:
-            from proactive_checkup import schedule_request
-            checkup_call, checkup_audit = await schedule_request(checkup_request, session_id=run['session_id'])
-            if checkup_call is not None:
-                tool_calls.append(checkup_call)
-                self.store.update_delivery(
-                    delivery["delivery_id"], status="sending", message_id=message_id,
-                    message_content=content, tool_calls=tool_calls,
-                )
-        elif action_parse_error:
-            checkup_audit = {"requested": bool(checkup_request), "status": "rejected", "error": action_parse_error}
-        self.store.record_decision(
-            run_id=run["run_id"], activity_id=activity_id,
-            phase=DecisionPhase.SHARE, model="flash", recipe="WANDER_PUSH",
-            input_context={"context": messages[:-1], "instruction": instruction},
-            raw_output=content, reasoning=reasoning,
-            parsed_output={"message": content, "tool_calls": tool_calls,
-                           "band_touch": action_audit,
-                           "scheduled_checkup": checkup_audit}, status="ok",
-        )
-        payload = {
-            "message": content,
-            "reasoning": reasoning,
-            "tool_calls": tool_calls,
-            "event_type": event_type.value,
-            "event_id": activity_id,
-            "session_id": run["session_id"],
-        }
+        from proactive_checkup import schedule_request, record_list
+        from proactive_expression import ExpressionDelivery
+        expression_delivery = ExpressionDelivery()
+        immediate = share_checkup_reply.requests_observation(checkup_request)
+        session_id = run["session_id"]
+        base = {"event_type": event_type.value, "session_id": session_id}
         if event_type == EventType.MEMORY_FETCH:
             memory_node = next((node for node in reversed(nodes) if node["source_payload"].get("memory_id")), None)
             if memory_node:
-                payload["memory_id"] = memory_node["source_payload"]["memory_id"]
-        from proactive_expression import ExpressionDelivery
-        expression_delivery = ExpressionDelivery()
-        payload["_expression_delivery"] = expression_delivery
-        delivered = False
+                base["memory_id"] = memory_node["source_payload"]["memory_id"]
+        confirmed = []
+        pending = list(tool_calls)
+        delivery_id = delivery["delivery_id"]
+        phase = "WANDER_PUSH"
         try:
-            tool_calls.extend(await expression_delivery.prepare(expression_requests, run["session_id"]))
-            self.store.update_delivery(
-                delivery["delivery_id"], status="sending", message_id=message_id,
-                message_content=content, tool_calls=tool_calls,
-            )
-            result = self.push_callback(payload)
-            if inspect.isawaitable(result):
-                result = await result
-            # A host acknowledges its authoritative message commit explicitly.
-            # Returning None/False is not evidence that anything was saved.
-            if result is not True:
-                raise RuntimeError("push_not_acknowledged")
-            delivered = True
-        except Exception as exc:
-            self.store.update_delivery(delivery["delivery_id"], status="failed")
+            if immediate and content:
+                pending.extend(await expression_delivery.prepare(expression_requests, session_id))
+                await self._push_share(base, activity_id, content, reasoning, pending, expression_delivery)
+                confirmed.append(content)
+                expression_delivery.finish(True)
+                expression_requests = []
+                pending = []
+            checkup_audit = {"requested": False, "status": "not_requested"}
+            receipts = []
+            if self.schedule_checkup_enabled and not action_parse_error:
+                if immediate and self._suppress_delivery(delivery_id, already_sent=bool(confirmed)):
+                    return bool(confirmed)
+                calls, checkup_audit = await schedule_request(checkup_request, session_id=session_id)
+                receipts = record_list(calls)
+            elif action_parse_error:
+                checkup_audit = {"requested": bool(checkup_request), "status": "rejected", "error": action_parse_error}
+            tool_calls = [*tool_calls, *expression_delivery.calls, *receipts]
+            self.store.update_delivery(delivery_id, status="sending", tool_calls=tool_calls)
             self.store.record_decision(
-                run_id=run["run_id"], activity_id=activity_id,
-                phase=DecisionPhase.SHARE, model="", recipe="WANDER_PUSH",
-                input_context={"delivery_id": delivery["delivery_id"]},
-                status="delivery_error", error=type(exc).__name__,
-            )
+                run_id=run["run_id"], activity_id=activity_id, phase=DecisionPhase.SHARE,
+                model="flash", recipe=phase, input_context={"context": messages[:-1], "instruction": instruction},
+                raw_output=draft, reasoning=reasoning,
+                parsed_output={"message": content, "tool_calls": tool_calls,
+                               "band_touch": action_audit, "scheduled_checkup": checkup_audit})
+            pending.extend(r for r in receipts if r.get("tool") != "checkup_now")
+            if immediate:
+                phase = "WANDER_PUSH_CHECKUP_REPLY"
+                observation = next(r for r in receipts if r.get("tool") == "checkup_now")
+                if self.on_notification:
+                    metadata = (observation.get("extra_data") or {}).get("checkup") or {}
+                    await self.on_notification(session_id, "wander_share:" + activity_id,
+                                               event_type="checkup_observation",
+                                               metadata={**metadata, "origin": "wander"})
+                else:
+                    pending.append(observation)
+                if self._suppress_delivery(delivery_id, already_sent=bool(confirmed)):
+                    return bool(confirmed)
+                followup = share_checkup_reply.continuation(messages, draft, receipts, bool(confirmed))
+                response = await self.share_llm(followup)
+                raw = response.get("content") if isinstance(response, dict) else response
+                reasoning = (response.get("reasoning") or "") if isinstance(response, dict) else ""
+                content = share_checkup_reply.reply_text(raw)
+                self.store.record_decision(run_id=run["run_id"], activity_id=activity_id, phase=DecisionPhase.SHARE,
+                    model="flash", recipe=phase, input_context={"continuation": followup[len(messages):]},
+                    raw_output=raw, reasoning=reasoning, parsed_output={"message": content})
+            if content or pending or expression_requests:
+                if self._suppress_delivery(delivery_id, already_sent=bool(confirmed)):
+                    return bool(confirmed)
+                if expression_requests:
+                    attachments = await expression_delivery.prepare(expression_requests, session_id)
+                    pending.extend(attachments)
+                    tool_calls.extend(attachments)
+                self.store.update_delivery(delivery_id, status="sending", tool_calls=tool_calls)
+                await self._push_share(base, activity_id + "_checkup_reply" if confirmed else activity_id,
+                                       content, reasoning, pending, expression_delivery if not confirmed else None)
+                confirmed.append(content)
+        except (Exception, asyncio.CancelledError) as exc:
+            sent = bool(confirmed) or expression_delivery.gate.accepted
+            self.store.update_delivery(delivery_id, status="sent" if sent else "failed")
+            self.store.record_decision(run_id=run["run_id"], activity_id=activity_id, phase=DecisionPhase.SHARE,
+                model="", recipe=phase, input_context={"delivery_id": delivery_id, "confirmed_messages": len(confirmed)},
+                status="delivery_error", error=type(exc).__name__)
+            if isinstance(exc, asyncio.CancelledError):
+                raise
             return False
-        except asyncio.CancelledError:
-            self.store.update_delivery(delivery["delivery_id"],
-                                       status="sent" if expression_delivery.gate.accepted else "failed")
-            raise
         finally:
-            expression_delivery.finish(delivered)
-        self.store.update_delivery(delivery["delivery_id"], status="sent")
-        return True
+            expression_delivery.finish(bool(confirmed))
+        self.store.update_delivery(delivery_id, status="sent" if confirmed else "suppressed",
+                                   message_content="\n\n".join(confirmed))
+        return bool(confirmed)
+
+    async def _push_share(self, base, event_id, content, reasoning, calls, expression_delivery):
+        payload = {**base, "event_id": event_id, "message": content, "reasoning": reasoning,
+                   "tool_calls": list(calls), "_expression_delivery": expression_delivery}
+        result = self.push_callback(payload)
+        if inspect.isawaitable(result):
+            result = await result
+        if result is not True:
+            raise RuntimeError("push_not_acknowledged")
 
     def _selected_xhs_card(self, run_id: str) -> Optional[dict[str, Any]]:
         """Project one explicit settled choice; never infer it from a title."""
@@ -549,17 +581,31 @@ class RuntimeShareAdapter:
                        if n.get('execution_status') in {'succeeded', 'failed'}]
             if any(reports):
                 summary = '\n'.join(dict.fromkeys(report for report in reports if report))
+        if event_type == EventType.SELF_REFLECTION:
+            receipts = [
+                str((n.get("source_payload") or {}).get("self_book_commit_summary") or "").strip()
+                for n in nodes
+                if n.get("execution_status") == "succeeded"
+            ]
+            receipts = [r for r in dict.fromkeys(receipts) if r]
+            if receipts:
+                summary = (summary + "\n" + "\n".join(receipts)).strip() if summary else "\n".join(receipts)
         status = ("success" if terminal_state == "completed" and (count > 0 or timer_completed)
                   else "partial" if count > 0 else "failure" if failed else "skipped")
-        call: dict[str, Any] = {"tool": names[event_type], "description": description[:60],
+        from .context_projection import execution_overview
+        overview = execution_overview(activity, nodes)
+        if reading := overview.get('xhs_reading'):
+            summary = ''.join(reading['posts'])
+            if count and reading['partial']:
+                status = 'partial'
+        call: dict[str, Any] = {"tool": names.get(event_type, f"💭 {label}"), "description": description[:60],
                                 "result": summary, "status": status}
         call["extra_data"] = {"retained_experience": {
             "impression": str(activity.get("retained_impression") or ""),
             "source_node_ids": list(activity.get("retained_node_ids") or []),
         }}
-        from .context_projection import execution_overview
         call["extra_data"]["wander_projection_version"] = 2
-        call["extra_data"]["execution_overview"] = execution_overview(activity, nodes)
+        call["extra_data"]["execution_overview"] = overview
         if terminal_state == 'interrupted':
             call['extra_data']['interrupted_review_version'] = 1
         effect = activity.get("emotion_effect")
@@ -586,7 +632,7 @@ class RuntimeShareAdapter:
             call['result'] = project(call['extra_data']['memory_experience']) or summary
         if event_type == EventType.PLAY_GAME:
             from .game_experience import chapter_facts
-            from .game_results import completed, result_facts
+            from .game_results import completed, human_fact, result_facts
             from .cedartoy_client import GAMES
 
             played = [node.get("source_payload") for node in nodes
@@ -601,6 +647,6 @@ class RuntimeShareAdapter:
                     "completed": any(completed(item) for item in played),
                     "steps": len(played),
                     "chapters": chapter_facts(nodes),
-                    "results": result_facts(nodes),
+                    "results": [human_fact(fact) for fact in result_facts(nodes)],
                 }
         return [call]

@@ -1,5 +1,5 @@
 # 数据采集层 — 所有数据源
-from .base import DataSource, DataPoint, _parse_hr
+from .base import DataSource, DataPoint
 from .heart_rate import HeartRateSource
 from .screen import ScreenActivitySource
 from .visibility import MirrowVisibilitySource

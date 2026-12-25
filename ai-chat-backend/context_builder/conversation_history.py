@@ -99,6 +99,31 @@ def daily_memory_items(rows, session_id):
             }
         )
 
+_WANDER_BURST_IDLE_SECONDS = 15 * 60
+_WANDER_BURST_ANCHORS: dict[str, tuple[str, datetime, datetime]] = {}
+
+
+def _wander_projection_now(mems, now: datetime) -> datetime:
+    """Freeze wander aging/folding clock during an active chat burst to preserve prefix cache."""
+    session_id = ""
+    for item in mems:
+        meta = getattr(item, "metadata", None)
+        if isinstance(meta, dict) and meta.get("session_id"):
+            session_id = str(meta["session_id"])
+            break
+    if not session_id:
+        return now
+    day_key = now.strftime("%Y-%m-%d")
+    cached = _WANDER_BURST_ANCHORS.get(session_id)
+    if cached is not None:
+        cached_day, anchor_now, last_seen = cached
+        if cached_day == day_key and 0 <= (now - last_seen).total_seconds() <= _WANDER_BURST_IDLE_SECONDS:
+            _WANDER_BURST_ANCHORS[session_id] = (day_key, anchor_now, now)
+            return anchor_now
+    _WANDER_BURST_ANCHORS[session_id] = (day_key, now, now)
+    return now
+
+
 def render_history(mems, recipe_key, excluded_event_ids=()):
     """Format the selected history once, retaining roles and source ownership."""
     from .ingredients import format_relative_time
@@ -111,7 +136,8 @@ def render_history(mems, recipe_key, excluded_event_ids=()):
         (getattr(m, 'metadata', {}).get('message_id') or getattr(m, 'id', '') for m in mems))
     # Strong feelings may stay in context all day, but keep the full
     # prose bounded; older strong events degrade to a one-line brief.
-    now = datetime.now().astimezone()
+    wall_now = datetime.now().astimezone()
+    now = _wander_projection_now(mems, wall_now) if recipe_key == "FULL_CHAT" else wall_now
     full_strong_ids = set()
     if recipe_key == 'FULL_CHAT':
         from context_builder.wander_event_projection import RETENTION_STRONG, retention_tier

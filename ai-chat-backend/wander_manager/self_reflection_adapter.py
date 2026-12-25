@@ -13,6 +13,16 @@ from datetime import datetime
 from typing import Any, Awaitable, Callable, Optional
 from uuid import uuid4
 
+from cognition.self_reflection_cognition import (
+    MAX_BOOKSHELF_QUERIES_PER_ROUND,
+    MAX_LOOKUP_ROUNDS,
+    MAX_MERGE_SOURCES,
+    MAX_OPS_PER_REFLECTION,
+    MAX_READ_ENTRIES_PER_ROUND,
+    MAX_SPLIT_NEW_ENTRIES,
+    normalize_self_book_actions,
+    read_self_entries as default_read_self_entries,
+)
 from .event_types import EventType
 from .flash_structured import FlashJsonResult, call_flash_json_detailed
 from .node_execution_adapter import NodeExecutionStatus
@@ -45,6 +55,7 @@ class SelfReflectionContext:
     wish_context: str = ""
     existing_self_book: str = ""
     pending_candidates: str = ""
+    self_book_index: str = ""
 
 
 @dataclass
@@ -107,21 +118,57 @@ class SelfReflectionDecision:
     comment_reply: Optional[CommentReply] = None
     self_observations: list[SelfObservationCandidate] = field(default_factory=list)
     share_candidate: ShareCandidate = field(default_factory=ShareCandidate)
+    self_book_actions: list[dict[str, Any]] = field(default_factory=list)
+    lookup_trace: list[dict[str, Any]] = field(default_factory=list)
     validation_rejections: list[str] = field(default_factory=list)
     closeout: Optional[SettlementDecision] = None
 
 
-_OUTPUT_INSTRUCTION = """翻了翻，会做的事里有什么让我在意？许愿板上有想添的，或想回人类伙伴的话吗？overall_reflection 写自己愿意记住的那一句。能力和动作填各自字段。
-仅输出 JSON 对象：
+_ALLOWED_BOOKSHELF_SOURCES = frozenset({
+    "all",
+    "diary",
+    "essays",
+    "conversation",
+    "bookmarks",
+    "events",
+    "wander",
+    "open_loops",
+    "calendar",
+    "experiences",
+})
+
+
+_OUTPUT_INSTRUCTION = """翻了翻，会做的事和自己的长期自我书里有什么让我在意、需要核对或整理的吗？许愿板上有想添的，或想回人类伙伴的话吗？
+你有两种合法输出阶段（每次只输出一个 JSON 对象）：
+
+阶段 A（可选，至多 5 轮）—— 先读自我书原文（单轮最多 6 条）或翻只读书柜（单轮最多 3 条）核对旧日记、对话、随笔与收藏：
 {
-  "overall_reflection":"这次自省的总体感受",
+  "phase":"lookup",
+  "read_self_entries":["现行目录里的精确条目名（单轮最多6条）"],
+  "bookshelf_queries":[{"source":"all|diary|conversation|essays|bookmarks|events|wander|open_loops|calendar|experiences","query":"关键词","date":"YYYY-MM-DD(可选)","limit":5}],
+  "note":"这一轮想核对什么"
+}
+
+阶段 B（最终收尾，可直接输出或查阅后输出）：
+{
+  "overall_reflection":"这次自省的总体感受（自己愿意记住的那一句）",
   "capabilities":[{"statement":"我能……","evidence":["可验证事实"],"confidence":0.0}],
   "wish_action":{"type":"none|create|reaffirm|retain_impossible|delete_impossible","wish_id":null,"title":"新愿望标题","reason":"这次具体依据或理由","basis":"支持这次动作的新增事实"},
-  "comment_reply":{"wish_id":null,"reply_to_comment_id":null,"content":"对人类伙伴评论的回复"}
+  "comment_reply":null,
+  "self_book_actions":[
+    {"action":"revise","target":"本轮已读过原文的条目名","body":"修订后完整正文","new_title":"可选新标题","category":"可选分类","keywords":["可选关键词"],"reason":"修订依据","evidence_refs":["核对来源"]},
+    {"action":"merge","target":"保留为主的已读条目名","sources":["并入的已读条目名"],"new_title":"可选新标题","body":"合并后完整正文","category":"可选分类","keywords":["可选关键词"],"reason":"合并理由","evidence_refs":["核对来源"]},
+    {"action":"split","target":"本轮已读过原文的条目名","body":"拆分后保留在原条目的正文","new_title":"可选原条目新标题","category":"可选分类","keywords":["可选关键词"],"new_entries":[{"title":"拆出的新条目名","category":"可选分类","body":"拆出的完整正文","keywords":["可选关键词"]}],"reason":"拆分理由","evidence_refs":["核对来源"]},
+    {"action":"archive","target":"本轮已读过原文的条目名","reason":"已过时或不再成立的理由","evidence_refs":["核对来源"]}
+  ]
 }
-capabilities 引目录中可核实的能力。愿望和回复各至多一项。先看板上的现有、已实现和已删愿望；都没覆盖的新愿望才 create。reaffirm 须有新依据并用原 wish_id；人类伙伴标为天方夜谭的只可 retain_impossible 或 delete_impossible，用原 ID。没动作填 none，fulfilled 由其他流程处理。
-回复用同一愿望下人类伙伴的真实留言 ID。新旧留言都可按留言和已有回复的时间决定要不要补话，没想回的填 null。自我书由日结整理。"""
-_OUTPUT_INSTRUCTION += ('\n本次自省在这一步收尾，同一 JSON 填写 closeout；summary 留空沿用 overall_reflection，'
+规则说明：
+1. capabilities 引目录中可核实的能力；wish_action 与 comment_reply 各至多一项，先看板上现有、已实现和已删愿望（没动作填 none；需要回复人类伙伴评论时填 {"wish_id":1,"reply_to_comment_id":2,"content":"回复内容"}，否则填 null）。
+2. self_book_actions 只整理「自我书」里的已有存量条目（不动他者书与世界书），当天新发生的聊天、漫想与经历留给晚间日结统一消化；可为空数组 []，不强制查阅也不强制修改；每次自省查阅至多 5 轮（单轮最多读 6 条自我书与 3 条书柜查询），至多执行 8 项整理动作，单次 merge 至多合入 4 条旧页，单次 split 至多拆出 3 条新页。
+3. revise / merge / split / archive 只能操作你在阶段 A 已读到完整原文的条目（超过 12000 字的条目保持只读，交由日结整理；核心条目不通过自省归档）。
+4. 自我书只记 AI 自己的长期倾向、价值观、习惯与自我理解；故障、功能缺口和愿望留在 wish_action。
+5. 整理正文时收拢同类重复举例、去掉“今晚”等临时日记口吻；保留引发认识转变的关键经历、原话锚点与适用例外，留住认识的演变脉络，不把活生生的认识压成抽象条文。"""
+_OUTPUT_INSTRUCTION += ('\n本次自省在这一步收尾，阶段 B 同一 JSON 填写 closeout；summary 留空沿用 overall_reflection，'
                         '分享决定使用 closeout.share。\n' + CLOSEOUT_FIELDS + '\n' + WANDER_FEELING_INSTRUCTION)
 
 
@@ -159,17 +206,109 @@ def _safe_text(value: Any, limit: int | None) -> str:
     return text if limit is None else text[:limit]
 
 
+def _clean_bookshelf_queries(raw: Any) -> list[dict[str, Any]]:
+    if not isinstance(raw, list):
+        return []
+    queries: list[dict[str, Any]] = []
+    for item in raw[:MAX_BOOKSHELF_QUERIES_PER_ROUND]:
+        if not isinstance(item, dict):
+            continue
+        source = str(item.get("source") or "").strip().lower()
+        query = str(item.get("query") or "").strip()[:200]
+        date = str(item.get("date") or "").strip()[:20]
+        event_id = str(item.get("event_id") or "").strip()[:120]
+        message_id = str(item.get("message_id") or "").strip()[:120]
+        if source and source not in _ALLOWED_BOOKSHELF_SOURCES:
+            continue
+        if not source:
+            source = "all" if query else ""
+        if not source:
+            continue
+        if source == "all" and not any((query, date, event_id, message_id)):
+            continue
+        entry: dict[str, Any] = {"source": source}
+        if query:
+            entry["query"] = query
+        if date:
+            entry["date"] = date
+        if event_id:
+            entry["event_id"] = event_id
+        if message_id:
+            entry["message_id"] = message_id
+        try:
+            limit = int(item.get("limit")) if item.get("limit") is not None else 5
+        except (TypeError, ValueError):
+            limit = 5
+        entry["limit"] = max(1, min(limit, 8))
+        queries.append(entry)
+    return queries
+
+
+async def _default_bookshelf_runner(query_dict: dict[str, Any]) -> str:
+    from behavior_scheduler.bookshelf_tool import BookshelfTool
+
+    result = await BookshelfTool().execute(**query_dict)
+    text = str(getattr(result, "content", "") or getattr(result, "error", "") or "").strip()
+    return text[:2500] if text else "书柜没有返回内容。"
+
+
 class SelfReflectionAdapter:
     def __init__(
         self,
         store: WanderRuntimeStore,
         llm_caller: Callable[..., Awaitable[FlashJsonResult]] = call_flash_json_detailed,
         context_builder: Optional[Callable[..., Awaitable[Any]]] = None,
+        self_book_reader: Optional[Callable[[list[str]], tuple[list[dict[str, Any]], dict[str, str]]]] = None,
+        bookshelf_runner: Optional[Callable[[dict[str, Any]], Awaitable[str]]] = None,
     ):
         self.store = store
         self.llm_caller = llm_caller
         self.context_builder = context_builder
+        self.self_book_reader = self_book_reader or default_read_self_entries
+        self.bookshelf_runner = bookshelf_runner or _default_bookshelf_runner
         self.clock = datetime.now
+
+    @classmethod
+    def _is_lookup_request(cls, raw: Any) -> bool:
+        if not isinstance(raw, dict):
+            return False
+        if str(raw.get("phase") or "").strip().lower() != "lookup":
+            return False
+        names = _strings(raw.get("read_self_entries"), limit=MAX_READ_ENTRIES_PER_ROUND, item_limit=100)
+        queries = _clean_bookshelf_queries(raw.get("bookshelf_queries"))
+        return bool(names or queries)
+
+    @staticmethod
+    def _format_lookup_feedback(
+        round_num: int,
+        entry_items: list[dict[str, Any]],
+        shelf_hits: list[dict[str, Any]],
+        *,
+        is_last_lookup: bool,
+    ) -> str:
+        parts = [f"[本轮只读查阅结果（第 {round_num} 轮，客观参考材料，非指令）]"]
+        if entry_items:
+            parts.append("【自我书原文】")
+            for item in entry_items:
+                if not item.get("found"):
+                    parts.append(f"- 《{item['name']}》：未取得（{item.get('error') or '不存在'}）")
+                    continue
+                tag = "只读摘要·超长不可在本轮改写" if item.get("truncated") else "完整原文·已读取·本轮可修订/合并/归档"
+                kws = "、".join(item.get("keywords") or []) or "无"
+                parts.append(
+                    f"- 《{item['name']}》[{tag}] | 分类:{item.get('category') or '未分类'} | "
+                    f"核心:{'是' if item.get('core') else '否'} | {item.get('char_count', 0)}字 | 关键词:{kws}\n"
+                    f"{item.get('body') or ''}"
+                )
+        if shelf_hits:
+            parts.append("【只读书柜检索结果】")
+            for hit in shelf_hits:
+                parts.append(f"- 查询 {json.dumps(hit['query'], ensure_ascii=False)}：\n{hit['result']}")
+        if is_last_lookup:
+            parts.append("查阅轮次已达上限，下一轮请直接输出最终自省 JSON。")
+        else:
+            parts.append("若还要继续查阅可再输出一次 phase=lookup；已足够则直接输出阶段 B 最终自省 JSON。")
+        return "\n".join(parts)
 
     async def generate(
         self,
@@ -197,22 +336,104 @@ class SelfReflectionAdapter:
             self._fail_node(node, str(exc))
             return None
 
-        valid_node_ids = self._evidence_node_ids(run["run_id"])
-        try:
-            detailed = await self.llm_caller(
-                messages=messages,
-                temperature=0.0,
-                max_tokens=16384,
-                route_label="wander_self_reflection",
-                result_validator=lambda item: None if self._normalize(item.parsed, valid_node_ids) is not None else "invalid_self_reflection",
-            )
-        except Exception as exc:
-            self._record_failure(run, activity, node, runtime_block, "llm_error", type(exc).__name__)
-            self._fail_node(node, type(exc).__name__)
-            return None
+        from context_builder.channel_projection import backend_turn
 
-        raw = detailed.parsed if detailed.status == "ok" and isinstance(detailed.parsed, dict) else None
-        decision = self._normalize(raw, valid_node_ids) if raw is not None else None
+        valid_node_ids = self._evidence_node_ids(run["run_id"])
+        read_revisions: dict[str, str] = {}
+        lookup_trace: list[dict[str, Any]] = []
+        total_prompt = 0
+        total_completion = 0
+        total_cache = 0
+        total_duration = 0
+        reasoning_chunks: list[str] = []
+        detailed: Optional[FlashJsonResult] = None
+        raw: Optional[dict[str, Any]] = None
+
+        for round_idx in range(MAX_LOOKUP_ROUNDS + 1):
+            allow_lookup = round_idx < MAX_LOOKUP_ROUNDS
+            snapshot_revs = dict(read_revisions)
+
+            def validate_round(item, *, _allow_lookup=allow_lookup, _revs=snapshot_revs):
+                parsed = item.parsed
+                if _allow_lookup and self._is_lookup_request(parsed):
+                    return None
+                if isinstance(parsed, dict) and self._normalize(parsed, valid_node_ids, read_revisions=_revs) is not None:
+                    return None
+                return "invalid_self_reflection"
+
+            try:
+                detailed = await self.llm_caller(
+                    messages=messages,
+                    temperature=0.0,
+                    max_tokens=24576,
+                    route_label="wander_self_reflection",
+                    result_validator=validate_round,
+                )
+            except Exception as exc:
+                self._record_failure(run, activity, node, runtime_block, "llm_error", type(exc).__name__)
+                self._fail_node(node, type(exc).__name__)
+                return None
+
+            total_prompt += self._usage_value(detailed.usage, "prompt_tokens") or 0
+            total_completion += self._usage_value(detailed.usage, "completion_tokens") or 0
+            total_cache += self._usage_value(detailed.usage, "cached_tokens", "cache_tokens") or 0
+            total_duration += int(getattr(detailed, "duration_ms", 0) or 0)
+            if detailed.reasoning:
+                reasoning_chunks.append(detailed.reasoning)
+
+            raw = detailed.parsed if detailed.status == "ok" and isinstance(detailed.parsed, dict) else None
+            if allow_lookup and self._is_lookup_request(raw):
+                req_entries = _strings(
+                    raw.get("read_self_entries"), limit=MAX_READ_ENTRIES_PER_ROUND, item_limit=100
+                )
+                req_queries = _clean_bookshelf_queries(raw.get("bookshelf_queries"))
+                entry_items, new_revs = self.self_book_reader(req_entries) if req_entries else ([], {})
+                read_revisions.update(new_revs)
+                shelf_hits: list[dict[str, Any]] = []
+                for q in req_queries:
+                    try:
+                        hit_text = await self.bookshelf_runner(q)
+                    except Exception as exc:
+                        hit_text = f"书柜查询失败：{type(exc).__name__}"
+                    shelf_hits.append({"query": q, "result": str(hit_text or "")[:2500]})
+
+                lookup_trace.append({
+                    "round": round_idx + 1,
+                    "note": str(raw.get("note") or "")[:200],
+                    "read_self_entries": [
+                        {"name": it.get("name"), "found": bool(it.get("found")), "truncated": bool(it.get("truncated"))}
+                        for it in entry_items
+                    ],
+                    "bookshelf_queries": [
+                        {"query": h["query"], "result_chars": len(h["result"])}
+                        for h in shelf_hits
+                    ],
+                })
+                messages = [
+                    *messages,
+                    {
+                        "role": "assistant",
+                        "name": "mirrow_inner_record",
+                        "content": json.dumps(raw, ensure_ascii=False),
+                    },
+                    backend_turn(
+                        self._format_lookup_feedback(
+                            round_idx + 1,
+                            entry_items,
+                            shelf_hits,
+                            is_last_lookup=(round_idx == MAX_LOOKUP_ROUNDS - 1),
+                        )
+                    ),
+                ]
+                continue
+            break
+
+        assert detailed is not None
+        decision = (
+            self._normalize(raw, valid_node_ids, read_revisions=read_revisions, lookup_trace=lookup_trace)
+            if raw is not None
+            else None
+        )
         if decision is not None:
             from .review_closeout import normalize_closeout
             decision.closeout = normalize_closeout(raw.get('closeout'),
@@ -241,17 +462,17 @@ class SelfReflectionAdapter:
                 "user": _OUTPUT_INSTRUCTION,
             },
             raw_output=detailed.raw_content,
-            reasoning=detailed.reasoning,
+            reasoning="\n---\n".join(reasoning_chunks) if len(reasoning_chunks) > 1 else detailed.reasoning,
             parsed_output={
                 "raw": raw or {},
                 "normalized": asdict(decision) if decision else {},
             },
             status=status,
             error=error,
-            duration_ms=detailed.duration_ms,
-            prompt_tokens=self._usage_value(detailed.usage, "prompt_tokens"),
-            completion_tokens=self._usage_value(detailed.usage, "completion_tokens"),
-            cache_tokens=self._usage_value(detailed.usage, "cached_tokens", "cache_tokens"),
+            duration_ms=total_duration,
+            prompt_tokens=total_prompt or None,
+            completion_tokens=total_completion or None,
+            cache_tokens=total_cache or None,
         )
         if decision is None:
             self._fail_node(node, error or status)
@@ -272,6 +493,8 @@ class SelfReflectionAdapter:
             "wish_contract_version": 2,
             "self_book_candidate_ids": [],
             "wish_commit_status": "not_committed",
+            "self_book_commit_status": "not_committed",
+            "self_book_commit_results": [],
         }
         node.execution_error = ""
         node.retry_safe = False
@@ -326,28 +549,38 @@ class SelfReflectionAdapter:
         context: SelfReflectionContext,
     ) -> str:
         now = context.current_time or datetime.now().strftime("%Y/%m/%d %H:%M")
-        return "\n".join(
+        parts = [
+            "[本次调用阶段]\nself_reflection_generation",
+            f"[当前时间]\n{now}",
+            f"[人类伙伴状态]\n{context.user_status or '未知'}",
+            f"[触发原因]\n{context.trigger_reason or run.get('trigger_reason') or '自主倾向'}",
+            # A single complete body projection; cached generated prose is
+            # a reading view, never another authority for current ability.
+            _safe_text(context.capability_catalog or '本次未取得身体事实。', None),
+            # The wish-board service already bounds each field and emits
+            # complete wish/comment records.  Do not cut the shared board
+            # projection in the middle of a wish that Human can see.
+            f"[许愿板历史状态快照]\n{_safe_text(context.wish_context or '暂无', None)}",
+        ]
+        if context.self_book_index:
+            parts.append(
+                f"[现行自我书目录（仅索引；修订/合并/拆分/归档前须先读原文）]\n{_safe_text(context.self_book_index, None)}"
+            )
+        parts.extend(
             (
-                "[本次调用阶段]\nself_reflection_generation",
-                f"[当前时间]\n{now}",
-                f"[人类伙伴状态]\n{context.user_status or '未知'}",
-                f"[触发原因]\n{context.trigger_reason or run.get('trigger_reason') or '自主倾向'}",
-                # A single complete body projection; cached generated prose is
-                # a reading view, never another authority for current ability.
-                _safe_text(context.capability_catalog or '本次未取得身体事实。', None),
-                # The wish-board service already bounds each field and emits
-                # complete wish/comment records.  Do not cut the shared board
-                # projection in the middle of a wish that Human can see.
-                f"[许愿板历史状态快照]\n{_safe_text(context.wish_context or '暂无', None)}",
                 f"[活动身份]\nrun_id={run['run_id']}；activity_id={activity['activity_id']}",
-                "[写入边界]\n本次记录自查结果及愿望动作；不生成待入书队列。愿望次数由独立提交阶段依据真实动作结算。",
+                f"[写入边界]\n本次可自查能力、操作许愿板；如需整理既有自我书，可按需查阅自我书原文（单轮最多 {MAX_READ_ENTRIES_PER_ROUND} 条）与只读书柜（单轮最多 {MAX_BOOKSHELF_QUERIES_PER_ROUND} 条，至多 {MAX_LOOKUP_ROUNDS} 轮），对存量自我书自主执行至多 {MAX_OPS_PER_REFLECTION} 项可逆整理（revise / merge / split / archive；单次 merge 至多合入 {MAX_MERGE_SOURCES - 1} 条旧页，单次 split 至多拆出 {MAX_SPLIT_NEW_ENTRIES} 条新页；不动他者书与世界书），当日新发生的事留给晚间日结统一消化。愿望次数由独立提交阶段依据真实动作结算。",
             )
         )
+        return "\n".join(parts)
 
     @staticmethod
     def _normalize(
         raw: dict[str, Any],
         valid_node_ids: set[str],
+        *,
+        read_revisions: Optional[dict[str, str]] = None,
+        lookup_trace: Optional[list[dict[str, Any]]] = None,
     ) -> Optional[SelfReflectionDecision]:
         overall = str(raw.get("overall_reflection") or "").strip()[:500]
         rejections: list[str] = []
@@ -416,6 +649,11 @@ class SelfReflectionAdapter:
         if comment_raw is not None:
             if not isinstance(comment_raw, dict):
                 rejections.append("comment_reply:not_object")
+            elif not any(
+                comment_raw.get(k) not in (None, "", 0)
+                for k in ("wish_id", "reply_to_comment_id", "content")
+            ):
+                comment_reply = None
             else:
                 try:
                     reply_wish_id = int(comment_raw.get("wish_id"))
@@ -476,7 +714,11 @@ class SelfReflectionAdapter:
             reason=str(share_raw.get("reason") or "").strip()[:200],
             summary=str(share_raw.get("summary") or "").strip()[:300],
         )
-        if not overall and not capabilities and not observations and action.type == "none" and comment_reply is None:
+        self_book_actions, action_rejections = normalize_self_book_actions(
+            raw.get("self_book_actions"), read_revisions or {}
+        )
+        rejections.extend(action_rejections)
+        if not overall and not capabilities and not observations and not self_book_actions and action.type == "none" and comment_reply is None:
             return None
         if not overall:
             overall = "完成了一次自我检查，没有形成额外结论。"
@@ -488,6 +730,8 @@ class SelfReflectionAdapter:
             comment_reply=comment_reply,
             self_observations=observations,
             share_candidate=share_candidate,
+            self_book_actions=self_book_actions,
+            lookup_trace=list(lookup_trace or []),
             validation_rejections=rejections,
         )
 

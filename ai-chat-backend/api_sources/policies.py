@@ -9,7 +9,30 @@ from datetime import datetime, timedelta, timezone
 from typing import Literal
 from pydantic import BaseModel, ConfigDict, Field, field_validator
 
-CATEGORIES = {"high": "高缓存命中率", "low": "低缓存命中率"}
+INTELLIGENCE_TIERS = {
+    "dayend_deep": "深度日结与认知",
+    "memory_coding": "记忆编码与摘要",
+    "utility_fast": "轻量结构化与工具",
+}
+TIER_DESCRIPTIONS = {
+    "dayend_deep": "三书认知消化、日记／日总结、认知简版复核、习惯提取与证据审核、事件续接复审（高智低频，约 10 次/天）",
+    "memory_coding": "正式记忆分盒、半日摘要、周期周/月报（中智高频，约 50 次/天）",
+    "utility_fast": "意图分析、工具编译、设备活动摘要、环境聆听、习惯初筛与外设参数（低智高频）",
+}
+LEGACY_CATEGORIES = {"high": "高缓存命中率", "low": "低缓存命中率"}
+CATEGORIES = {**INTELLIGENCE_TIERS, **LEGACY_CATEGORIES}
+DAYEND_DEEP_ROUTES = frozenset({
+    "daily_summary",
+    "cognition_maintenance",
+    "cognition_brief_review",
+    "cognition_habit_extract",
+    "cognition_habit_claim_review",
+    "memory_continuation_review",
+    "memory_continuation_review_backup",
+})
+MEMORY_CODING_ROUTES = frozenset({
+    "memory_encoding",
+})
 BEIJING = timezone(timedelta(hours=8))
 EXPRESSION_ROUTES = {"wander_message", "sentinel_push", "workshop_expression", "workshop_k_visit", "wander_xhs_publication", "wander_xhs_interactions"}
 
@@ -26,6 +49,7 @@ class TimeWindow(BaseModel):
 
 class CategoryPolicy(BaseModel):
     model_config = ConfigDict(extra="forbid")
+    inherit_from: Literal["main", "dayend_deep", "memory_coding", "utility_fast"] | None = None
     peak_enabled: bool = False
     constant: list[str] = Field(default_factory=list, max_length=32)
     peak: list[str] = Field(default_factory=list, max_length=32)
@@ -75,11 +99,25 @@ def supported_roles(model: dict) -> set[str]:
     return roles & set(explicit) if explicit else roles
 
 
-def category_for(route: str, assignments: dict | None = None) -> str:
+def tier_for(route: str) -> str:
+    if route in DAYEND_DEEP_ROUTES:
+        return "dayend_deep"
+    if route in MEMORY_CODING_ROUTES:
+        return "memory_coding"
+    return "utility_fast"
+
+
+def category_for(route: str, assignments: dict | None = None, policies: dict | None = None) -> str:
     from .catalog import group_for
     family = group_for(route)
+    using_tiers = bool(policies and any(key in INTELLIGENCE_TIERS for key in policies))
     if assignments and (route in assignments or family in assignments):
-        return assignments.get(route, assignments.get(family))
+        assigned = assignments.get(route, assignments.get(family))
+        valid_target = INTELLIGENCE_TIERS if using_tiers else LEGACY_CATEGORIES
+        if assigned in valid_target:
+            return assigned
+    if using_tiers:
+        return tier_for(route)
     if route in EXPRESSION_ROUTES or family in {"sentinel", "wander_activity"}:
         return "high"
     return "low"
@@ -111,18 +149,40 @@ def period_for(policy: CategoryPolicy, now: datetime | None = None) -> str:
     return "valley"
 
 
-def select_ids(config, route: str, now: datetime | None = None) -> tuple[list[str], dict]:
-    from .catalog import group_for
-    family = group_for(route)
-    category = category_for(route, config.assignments)
+def _select_policy_chain(config, category: str, now: datetime | None = None,
+                         _visited: set[str] | None = None) -> tuple[list[str], dict]:
+    visited = set(_visited or ())
+    if category in visited:
+        return [], {"category": category, "period": "cycle", "inherited": True}
+    visited.add(category)
     policy = config.policies.get(category)
-    if route in config.overrides:
-        return list(config.overrides[route]), {"category": category, "period": "override", "inherited": False}
+    if policy is None and category in INTELLIGENCE_TIERS:
+        for fallback_key in ("memory_coding", "utility_fast", "dayend_deep", "low"):
+            if fallback_key in config.policies:
+                policy = config.policies[fallback_key]
+                break
     if policy is None:
-        return list(config.chains.get(family, [])), {"category": category, "period": "legacy", "inherited": False}
+        return [], {"category": category, "period": "unconfigured", "inherited": False}
+    if policy.inherit_from == "main":
+        return [], {"category": category, "period": "inherit_main", "inherited": True, "inherit_from": "main"}
+    if policy.inherit_from:
+        target_chain, target_meta = _select_policy_chain(config, policy.inherit_from, now, visited)
+        return target_chain, {**target_meta, "category": category, "inherit_from": policy.inherit_from, "inherited": True}
     period = period_for(policy, now)
     chain = policy.constant if period == "constant" else policy.peak if period == "peak" else policy.constant if policy.valley is None else policy.valley
     return list(chain), {"category": category, "period": period, "inherited": True}
+
+
+def select_ids(config, route: str, now: datetime | None = None) -> tuple[list[str], dict]:
+    from .catalog import group_for
+    family = group_for(route)
+    category = category_for(route, config.assignments, config.policies)
+    if route in config.overrides:
+        return list(config.overrides[route]), {"category": category, "period": "override", "inherited": False}
+    has_tiers = any(key in INTELLIGENCE_TIERS for key in config.policies)
+    if category not in config.policies and not (category in INTELLIGENCE_TIERS and has_tiers):
+        return list(config.chains.get(family, [])), {"category": category, "period": "legacy", "inherited": False}
+    return _select_policy_chain(config, category, now)
 
 
 def validate_policies(config, known: set[str]) -> None:
@@ -133,15 +193,32 @@ def validate_policies(config, known: set[str]) -> None:
         raise ValueError("未知分类节点")
     if any(value not in CATEGORIES for value in config.assignments.values()):
         raise ValueError("未知任务大类")
-    for policy in config.policies.values():
-        stable = "direct_flash"
-        stable_source = next(((s,m) for s in config.stations for m in s.models if m.id == stable), None)
-        if not stable_source or not stable_source[0].enabled or not stable_source[1].enabled:
-            raise ValueError("大类策略需要启用末尾官方稳定来源")
+    for category, policy in config.policies.items():
+        if policy.inherit_from:
+            if category in LEGACY_CATEGORIES:
+                raise ValueError("旧版大类不支持跨档位继承")
+            if policy.inherit_from != "main":
+                if policy.inherit_from not in config.policies:
+                    raise ValueError("继承的目标档位尚未启用")
+                seen = {category}
+                cursor = policy.inherit_from
+                while cursor and cursor != "main":
+                    if cursor in seen:
+                        raise ValueError("档位继承不能形成循环")
+                    seen.add(cursor)
+                    cursor = config.policies[cursor].inherit_from if cursor in config.policies else None
+        needs_stable = category in LEGACY_CATEGORIES or "direct_flash" in (*policy.constant, *policy.peak, *(policy.valley or []))
+        if needs_stable:
+            stable = "direct_flash"
+            stable_source = next(((s, m) for s in config.stations for m in s.models if m.id == stable), None)
+            if not stable_source or not stable_source[0].enabled or not stable_source[1].enabled:
+                raise ValueError("大类策略需要启用末尾官方稳定来源")
         for chain in [policy.constant, policy.peak, *([] if policy.valley is None else [policy.valley])]:
             if len(set(chain)) != len(chain) or not set(chain) <= known:
                 raise ValueError("顺位包含重复或不存在的来源")
-        if not policy.constant or (policy.peak_enabled and not policy.peak) or (policy.peak_enabled and policy.valley == []):
+        if not policy.inherit_from and (
+            not policy.constant or (policy.peak_enabled and not policy.peak) or (policy.peak_enabled and policy.valley == [])
+        ):
             raise ValueError("生效策略必须配置完整的常驻及峰谷顺位")
         if any(w.start == w.end for w in policy.windows):
             raise ValueError("时段起止不能相同")
@@ -150,5 +227,13 @@ def validate_policies(config, known: set[str]) -> None:
 def public_categories(config) -> list[dict]:
     from .catalog import public_groups
     groups = public_groups()
-    return [{"id": key, "label": label, "groups": [{**g, 'nodes': nodes} for g in groups
-        if (nodes := [n for n in g['nodes'] if category_for(n['id'], config.assignments) == key])]} for key, label in CATEGORIES.items()]
+    use_tiers = not config.policies or any(key in INTELLIGENCE_TIERS for key in config.policies)
+    active = INTELLIGENCE_TIERS if use_tiers else LEGACY_CATEGORIES
+    effective_policies = config.policies if any(key in INTELLIGENCE_TIERS for key in config.policies) else ({"dayend_deep": None} if use_tiers else None)
+    return [{
+        "id": key,
+        "label": label,
+        "description": TIER_DESCRIPTIONS.get(key, ""),
+        "groups": [{**g, "nodes": nodes} for g in groups
+                   if (nodes := [n for n in g["nodes"] if category_for(n["id"], config.assignments, effective_policies) == key])],
+    } for key, label in active.items()]

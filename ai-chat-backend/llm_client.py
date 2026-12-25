@@ -173,6 +173,9 @@ async def _call_llm_raw(
     """共享重试+错误处理核心 — 所有 LLM 调用函数共用"""
     from context_builder.channel_projection import prepare
     payload = dict(payload)
+    if "messages" in payload:
+        from api_sources.outbound_privacy import redact_outbound_messages
+        payload["messages"] = redact_outbound_messages(payload["messages"])
     from api_sources.model_context import with_current_model
     source_messages = with_current_model(payload.get('messages', []), model_name)
     request_projection = None
@@ -776,19 +779,32 @@ async def call_llm_api_visual(
 def _resize_image_b64(image_base64: str, max_dim: int = 1024) -> str:
     """压缩图片 base64——避免大图导致视觉 API 拒收（error 1210）"""
     try:
-        from PIL import Image
+        from PIL import Image, ImageOps
         import io as _io, base64 as _b64
+        from api_sources.outbound_privacy import privacy_flag
+        from vision_image_transport import _BENIGN_INFO_KEYS, _has_sensitive_metadata
+
         img_bytes = _b64.b64decode(image_base64)
         img = Image.open(_io.BytesIO(img_bytes))
         w, h = img.size
-        if max(w, h) <= max_dim:
+        strip_exif = privacy_flag("strip_image_exif") and _has_sensitive_metadata(img)
+        if max(w, h) <= max_dim and not strip_exif:
             return image_base64  # 无需压缩
-        ratio = max_dim / max(w, h)
-        img = img.resize((int(w * ratio), int(h * ratio)), Image.LANCZOS)
+        orig_fmt = img.format
+        img = ImageOps.exif_transpose(img)
+        if max(img.size) > max_dim:
+            ratio = max_dim / max(img.size)
+            img = img.resize((int(img.width * ratio), int(img.height * ratio)), Image.LANCZOS)
+        for meta_key in list(img.info):
+            if str(meta_key) not in _BENIGN_INFO_KEYS:
+                img.info.pop(meta_key, None)
         buf = _io.BytesIO()
-        # 统一输出 JPEG（体积最小）
-        img = img.convert('RGB')  # PNG 可能有 alpha 通道
-        img.save(buf, format='JPEG', quality=85)
+        if strip_exif and max(w, h) <= max_dim and orig_fmt == "PNG":
+            img.save(buf, format="PNG", optimize=True)
+        else:
+            # 统一输出 JPEG（体积最小，且不保留 EXIF 元数据）
+            img = img.convert('RGB')  # PNG 可能有 alpha 通道
+            img.save(buf, format='JPEG', quality=85)
         return _b64.b64encode(buf.getvalue()).decode('utf-8')
     except Exception:
         return image_base64  # 压缩失败保持原样
@@ -952,6 +968,92 @@ async def call_vision_api(
         status_code=502,
         detail=f"视觉分析失败: 主模型 {primary}、降级 {fallback}、硅基流动均不可用"
     )
+
+
+async def call_trusted_visual_source(
+    messages: List[Dict[str, Any]],
+    source: Dict[str, Any],
+    response_format: Optional[Dict[str, Any]] = None,
+    *,
+    max_tokens: int = 4096,
+    max_attempts: int = 2,
+) -> Dict[str, Any]:
+    """Call an explicit trusted visual source (official Gemini/DeepSeek) synchronously."""
+    import copy as _copy
+
+    station = source.get("station") or {}
+    model_cfg = source.get("model") or {}
+    protocol = str(station.get("protocol") or "openai-chat")
+    model_name = str(model_cfg.get("model") or "")
+    base_url = str(station.get("base_url") or "").rstrip("/")
+    api_key = str(source.get("api_key") or "")
+
+    prepared_messages = _copy.deepcopy(messages)
+    _resize_messages_images(prepared_messages)
+
+    payload: Dict[str, Any] = {
+        "model": model_name,
+        "messages": prepared_messages,
+        "stream": False,
+        "max_tokens": max_tokens,
+    }
+    if response_format:
+        payload["response_format"] = response_format
+
+    from api_sources.google_official import OFFICIAL_STATION_IDS, VertexBearerAuth
+    from api_sources.official_openai import configured_proxy
+
+    station_id = str(station.get("id") or "")
+    if station_id in OFFICIAL_STATION_IDS and "gemini" in model_name.casefold():
+        payload["reasoning_effort"] = "medium"
+
+    api_url = base_url if base_url.endswith("/chat/completions") else f"{base_url}/chat/completions"
+    headers = {"Content-Type": "application/json"}
+    if protocol != "google-vertex":
+        if not api_key:
+            raise HTTPException(
+                status_code=400,
+                detail=f"{station.get('name') or station_id} API key not configured",
+            )
+        headers["Authorization"] = f"Bearer {api_key}"
+    billing_provider = {
+        "deepseek_direct": "deepseek",
+        "deepseek_main": "deepseek",
+        "deepseek_expression": "deepseek",
+        "openai_official": "openai",
+        "google_aistudio_official": "google_official",
+        "google_vertex_official": "google_official",
+    }.get(station_id, "google_official" if protocol == "google-vertex" else "unknown")
+
+    timeout = httpx.Timeout(
+        float(model_cfg.get("attempt_timeout_seconds") or 90.0),
+        connect=10.0,
+    )
+    temp_client = None
+    if protocol == "google-vertex":
+        temp_client = httpx.AsyncClient(
+            timeout=timeout,
+            limits=LLM_LIMITS,
+            proxy=configured_proxy(api_url),
+            auth=VertexBearerAuth(),
+            trust_env=False,
+        )
+    try:
+        return await _call_llm_raw(
+            api_key,
+            api_url,
+            model_name,
+            payload,
+            headers,
+            timeout,
+            "visual_reply",
+            max_attempts=max_attempts,
+            billing_provider=billing_provider,
+            client_override=temp_client,
+        )
+    finally:
+        if temp_client is not None:
+            await temp_client.aclose()
 
 
 async def call_vision_messages(

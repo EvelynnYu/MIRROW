@@ -52,10 +52,19 @@ async def get_config():
 async def put_config(request: SaveRequest):
     try:
         config = RoutingConfig.model_validate(request.model_dump(exclude={"revision"}))
-        if "persona_expression" not in request.model_fields_set:
+        if (
+            "persona_expression" not in request.model_fields_set
+            or "privacy_protection" not in request.model_fields_set
+            or "trusted_media" not in request.model_fields_set
+        ):
             from .config import load_config
             existing, _, _ = await asyncio.to_thread(load_config)
-            config.persona_expression = existing.persona_expression
+            if "persona_expression" not in request.model_fields_set:
+                config.persona_expression = existing.persona_expression
+            if "privacy_protection" not in request.model_fields_set:
+                config.privacy_protection = existing.privacy_protection
+            if "trusted_media" not in request.model_fields_set:
+                config.trusted_media = existing.trusted_media
         # model_dump intentionally excludes write-only keys; keep them only for
         # this backend-local persistence operation.
         for station, original in zip(config.stations, request.stations):

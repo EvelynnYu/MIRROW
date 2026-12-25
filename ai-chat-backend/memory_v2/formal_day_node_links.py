@@ -136,6 +136,31 @@ def save_day_nodes_pending_plan(
     atomic_write(snapshot_path, existing)
 
 
+def load_day_nodes_pending_plan(
+    directory: str | Path,
+    *,
+    active_date: str,
+    source_namespace: str,
+    day_authority_digest: str,
+) -> dict[str, Any] | None:
+    """Read persisted day_nodes:v2 proposals and per-batch node plans when recovering mid-commit."""
+    path = snapshot_path_for_day(
+        directory,
+        active_date=active_date,
+        source_namespace=source_namespace,
+        day_authority_digest=day_authority_digest,
+    )
+    snap = _read_matching_snapshot(
+        path,
+        active_date=active_date,
+        source_namespace=source_namespace,
+        day_authority_digest=day_authority_digest,
+    )
+    if snap is None or not isinstance(snap.get("pending_plan"), dict):
+        return None
+    return dict(snap["pending_plan"])
+
+
 def load_committed_day_nodes(
     db_path: str | Path,
     *,
@@ -642,6 +667,7 @@ __all__ = [
     "commit_day_node_links",
     "has_completed_direct_links_batch",
     "load_committed_day_nodes",
+    "load_day_nodes_pending_plan",
     "load_or_freeze_day_nodes_snapshot",
     "recover_pending_day_node_links",
     "save_day_nodes_pending_plan",

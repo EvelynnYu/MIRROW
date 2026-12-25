@@ -1,5 +1,6 @@
 import { createPortal } from 'react-dom';
 import CalendarGrid from '../Calendar';
+import PeriodManager from './PeriodManager';
 import { TaskItemRow } from './TaskItemRow';
 import { useMusicDialog } from './music/useMusicDialog';
 import type { useCalendar } from '../hooks/useCalendar';
@@ -9,11 +10,18 @@ export type CalendarPanelModel = Pick<
   ReturnType<typeof useCalendar>,
   | 'calendarViewMonth'
   | 'eventsByDay'
+  | 'memorials'
   | 'handleCalendarMonthChange'
   | 'handleCalendarDateClick'
   | 'handlePeriodDrag'
   | 'deleteCalendarEvent'
   | 'handleCreatePeriodDay'
+  | 'periodSummary'
+  | 'periodSummaryLoading'
+  | 'periodSummaryError'
+  | 'periodSaving'
+  | 'savePeriodRange'
+  | 'removePeriodRange'
   | 'showEventForm'
   | 'selectedDateStr'
   | 'newEventForm'
@@ -33,6 +41,7 @@ export type CalendarPanelModel = Pick<
   | 'setExpandedTasks'
   | 'toggleTaskActive'
   | 'deleteTask'
+  | 'skipTaskOnce'
   | 'newTaskForm'
   | 'setNewTaskForm'
   | 'createTask'
@@ -50,13 +59,15 @@ function CalendarPanel({
 }) {
   const dialog = useMusicDialog(onClose);
   const {
-    calendarViewMonth, eventsByDay,
+    calendarViewMonth, eventsByDay, memorials,
     handleCalendarMonthChange, handleCalendarDateClick, handlePeriodDrag,
     deleteCalendarEvent, handleCreatePeriodDay,
+    periodSummary, periodSummaryLoading, periodSummaryError, periodSaving,
+    savePeriodRange, removePeriodRange,
     showEventForm, selectedDateStr, newEventForm, setNewEventForm, setShowEventForm, createCalendarEvent,
     showNewTaskForm, setShowNewTaskForm,
     tasks, taskTab, setTaskTab, taskPage, checkupPage, setTaskPage, setCheckupPage,
-    expandedTasks, setExpandedTasks, toggleTaskActive, deleteTask,
+    expandedTasks, setExpandedTasks, toggleTaskActive, deleteTask, skipTaskOnce,
     newTaskForm, setNewTaskForm, createTask,
   } = calendar;
 
@@ -64,6 +75,7 @@ function CalendarPanel({
   const activeTaskCount = tasks.filter(task => task.is_active).length;
   const resolvedDark = dark || (typeof document !== 'undefined' && Boolean(document.querySelector('.app.night-mode')));
 
+  const checkupTasksCount = tasks.filter(t => t.task_type === 'inconsistency' || t.task_type === 'self_task').length;
   const tabTasks = tasks.filter(t =>
     taskTab === 'checkup'
       ? (t.task_type === 'inconsistency' || t.task_type === 'self_task')
@@ -93,6 +105,16 @@ function CalendarPanel({
               <h2>日程管理</h2>
               <span className="cal-stat-pill">本月 {monthEventCount} 项标记</span>
               <span className="cal-stat-pill violet">{activeTaskCount} 条活跃提醒</span>
+              <button
+                type="button"
+                className="cal-stat-pill rose cal-stat-btn"
+                onClick={() => {
+                  setShowNewTaskForm(false);
+                  setTaskTab('memorials');
+                }}
+              >
+                {memorials.length} 个纪念日
+              </button>
             </div>
           </div>
           <div className="cal-header-actions">
@@ -123,6 +145,8 @@ function CalendarPanel({
               <div className="cal-legend">
                 <div className="cal-legend-dots">
                   <span className="cal-legend-item"><span className="cal-legend-dot memorial" />纪念日</span>
+                  <span className="cal-legend-item"><span className="cal-legend-dot festival" />节日</span>
+                  <span className="cal-legend-item"><span className="cal-legend-dot solar-term" />节气</span>
                   <span className="cal-legend-item"><span className="cal-legend-dot period" />生理期</span>
                   <span className="cal-legend-item"><span className="cal-legend-dot rest" />休息日</span>
                 </div>
@@ -130,45 +154,111 @@ function CalendarPanel({
               </div>
             </div>
 
+            <PeriodManager
+              summary={periodSummary}
+              loading={periodSummaryLoading}
+              error={periodSummaryError}
+              saving={periodSaving}
+              onSaveRange={savePeriodRange}
+              onRemoveRange={removePeriodRange}
+            />
           </div>
 
           <div className="cal-pane-right">
             {!showNewTaskForm ? (
               <>
-                {tasks.length === 0 ? (
+                <div className="cal-task-tabs" role="tablist" aria-label="日程任务与纪念日分组">
+                  {(['regular', 'checkup', 'memorials'] as const).map(tab => {
+                    const count =
+                      tab === 'memorials'
+                        ? memorials.length
+                        : tab === 'checkup'
+                        ? checkupTasksCount
+                        : tasks.length - checkupTasksCount;
+                    if (tab === 'checkup' && count === 0) return null;
+                    const label =
+                      tab === 'regular' ? '日程提醒' : tab === 'checkup' ? '自动任务' : '纪念日';
+                    return (
+                      <button
+                        key={tab}
+                        type="button"
+                        role="tab"
+                        aria-selected={taskTab === tab}
+                        className={`cal-task-tab${taskTab === tab ? ' active' : ''}`}
+                        onClick={() => setTaskTab(tab)}
+                      >
+                        <span>{label}</span>
+                        <span className="cal-task-tab-badge">{count}</span>
+                      </button>
+                    );
+                  })}
+                </div>
+
+                {taskTab === 'memorials' ? (
+                  memorials.length === 0 ? (
+                    <div className="cal-empty-card">
+                      <strong>暂无生效纪念日</strong>
+                      <p>点击左侧日历任意日期，或让 AI 在对话里记下特别的日子。</p>
+                    </div>
+                  ) : (
+                    <div className="cal-memorial-list">
+                      {memorials.map(ev => {
+                        const mmDd = ev.date_string.length >= 10 ? ev.date_string.slice(5) : ev.date_string;
+                        const monthNum = parseInt(mmDd.split('-')[0] || '0', 10);
+                        const originYear = ev.created_at && /^\d{4}/.test(ev.created_at) ? ev.created_at.slice(0, 4) : '';
+                        return (
+                          <div key={ev.id} className="cal-memorial-card">
+                            <div className="cal-memorial-date">{mmDd}</div>
+                            <div className="cal-memorial-main">
+                              <div className="cal-memorial-title-row">
+                                <strong>{ev.title}</strong>
+                                <span className={`cal-memorial-creator ${ev.creator === 'AI' ? 'by-k' : 'by-user'}`}>
+                                  {ev.creator === 'AI' ? 'AI创建' : '人类伙伴创建'}
+                                </span>
+                                {ev.emotion && <span className="cal-memorial-emotion">{ev.emotion}</span>}
+                                {originYear && <span className="cal-memorial-year">记于 {originYear}</span>}
+                              </div>
+                              {ev.description && <p className="cal-memorial-desc">{ev.description}</p>}
+                            </div>
+                            <div className="cal-memorial-actions">
+                              {monthNum >= 1 && monthNum <= 12 && (
+                                <button
+                                  type="button"
+                                  className="cal-memorial-jump"
+                                  onClick={() => handleCalendarMonthChange(calendarViewMonth.getFullYear(), monthNum)}
+                                  title="跳转日历到该月"
+                                >
+                                  看该月
+                                </button>
+                              )}
+                              <button
+                                type="button"
+                                className="cal-memorial-del"
+                                onClick={() => {
+                                  if (window.confirm(`确定要删除纪念日「${ev.title}」吗？`)) {
+                                    void deleteCalendarEvent(ev.id);
+                                  }
+                                }}
+                                title="删除该纪念日"
+                              >
+                                删除
+                              </button>
+                            </div>
+                          </div>
+                        );
+                      })}
+                    </div>
+                  )
+                ) : tasks.length === 0 ? (
                   <div className="cal-empty-card">
                     <strong>暂无定时任务</strong>
-                    <p>K 可以在对话中记下约定，也可以点击下方按钮手动添加。</p>
+                    <p>AI 可以在对话中记下约定，也可以点击下方按钮手动添加。</p>
                     <button type="button" className="cal-btn-submit" onClick={() => setShowNewTaskForm(true)}>
                       + 新建定时任务
                     </button>
                   </div>
                 ) : (
                   <>
-                    <div className="cal-task-tabs" role="tablist" aria-label="日程任务分组">
-                      {(['regular', 'checkup'] as const).map(tab => {
-                        const count = tasks.filter(t =>
-                          tab === 'checkup'
-                            ? (t.task_type === 'inconsistency' || t.task_type === 'self_task')
-                            : (t.task_type !== 'inconsistency' && t.task_type !== 'self_task'),
-                        ).length;
-                        if (count === 0) return null;
-                        return (
-                          <button
-                            key={tab}
-                            type="button"
-                            role="tab"
-                            aria-selected={taskTab === tab}
-                            className={`cal-task-tab${taskTab === tab ? ' active' : ''}`}
-                            onClick={() => setTaskTab(tab)}
-                          >
-                            <span>{tab === 'regular' ? '日程提醒' : '自动任务'}</span>
-                            <span className="cal-task-tab-badge">{count}</span>
-                          </button>
-                        );
-                      })}
-                    </div>
-
                     <div className="cal-task-list">
                       {pageTasks.map(task => (
                         <TaskItemRow
@@ -176,6 +266,7 @@ function CalendarPanel({
                           task={task}
                           onToggle={toggleTaskActive}
                           onDelete={deleteTask}
+                          onSkipOnce={skipTaskOnce}
                           isCheckup={taskTab === 'checkup'}
                           isExpanded={expandedTasks.has(task.id)}
                           onToggleExpand={() => setExpandedTasks(prev => {
@@ -296,7 +387,7 @@ function CalendarPanel({
                     </label>
                   </div>
                   {newTaskForm.alarm_enabled && (
-                    <span className="cal-field-hint">到点响铃；按掉后 5 分钟仍未回复，K 会再轻声提醒一次</span>
+                    <span className="cal-field-hint">到点响铃；按掉后 5 分钟仍未回复，AI 会再轻声提醒一次</span>
                   )}
                 </div>
 
@@ -315,7 +406,7 @@ function CalendarPanel({
                   <textarea
                     value={newTaskForm.ai_context}
                     onChange={e => setNewTaskForm(prev => ({ ...prev, ai_context: e.target.value }))}
-                    placeholder="触发时希望 K 用怎样的语气与人类伙伴说话"
+                    placeholder="触发时希望 AI 用怎样的语气与人类伙伴说话"
                     rows={2}
                   />
                 </label>

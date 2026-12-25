@@ -13,7 +13,7 @@ export interface SentinelSourceMeta {
 }
 
 export const SOURCE_GROUP_META: ReadonlyArray<{ id: SourceGroupId; title: string; subtitle: string }> = [
-  { id: 'body', title: '身体与节律', subtitle: '心率与步数节奏' },
+  { id: 'body', title: '身体与节律', subtitle: '心率、步数与经期节奏' },
   { id: 'place', title: '出行与环境', subtitle: '当前方位与当地天气' },
   { id: 'device', title: '设备与在场', subtitle: '常用设备、使用时长与陪伴状态' },
 ];
@@ -25,7 +25,7 @@ export const SENTINEL_SOURCE_META: Record<string, SentinelSourceMeta> = {
     group: 'body',
     icon: '♡',
     cadence: '每 5 分钟同步',
-    description: '读取已配对穿戴设备的实时与静息心率，用于判断放松、紧张或运动起伏。',
+    description: '读取小米手环同步的实时与静息心率，用于判断放松、紧张或运动起伏。',
   },
   step_count: {
     key: 'step_count',
@@ -34,6 +34,14 @@ export const SENTINEL_SOURCE_META: Record<string, SentinelSourceMeta> = {
     icon: '👣',
     cadence: '每 5 分钟轮询',
     description: '统计今日步行活动与久坐停滞时长，帮助留意日常活动量是否偏少。',
+  },
+  period: {
+    key: 'period',
+    title: '生理期',
+    group: 'body',
+    icon: '✿',
+    cadence: '日历联动',
+    description: '同步日历中记录的生理期阶段，自动调整关怀语气与身体提醒。',
   },
   gps_location: {
     key: 'gps_location',

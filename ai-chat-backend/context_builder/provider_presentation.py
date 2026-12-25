@@ -17,6 +17,7 @@ SECTION_LABELS = {
     'away': '当前感知·私聊间隔',
     'sentinel_snapshot': '当前感知·哨兵与设备记录',
     'recent_inner_wander': '近期漫想余韵',
+    'workshop_recent_opens': '近期作品打开记录',
 }
 
 
@@ -74,14 +75,12 @@ def internal_event_message(row: Mapping, content: str) -> dict:
                           ('[工具事件] AI', '你'),
                           ('[感知事件] AI', '你'),
                           ('[图像事件] AI', '你'),
-                          ('[语音事件] AI', '你'),
-                          ('[淘宝事件记录] ', '[你当时逛淘宝] ')):
+                          ('[语音事件] AI', '你')):
         if content.startswith(before):
             content = after + content[len(before):]
             break
     clock = local_source_clock(row.get('timestamp'), seconds=True)
-    label = {'wander_activity': '内在活动记录·漫想',
-             'qq_group_summary': '内在活动记录·QQ群聊'}.get(row.get('event_type'), '内在活动记录')
+    label = {'wander_activity': '内在活动记录·漫想'}.get(row.get('event_type'), '内在活动记录')
     header = f'[{clock}｜{label}]' if clock else f'[{label}｜时间未记录]'
     return {'role': 'assistant', 'name': INNER_RECORD_NAME, 'content': header + '\n' + content}
 

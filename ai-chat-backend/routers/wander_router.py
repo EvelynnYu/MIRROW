@@ -15,6 +15,12 @@ from .essay_router import router as essay_router
 router.include_router(essay_router)
 
 
+@router.get('/reading-illustrations')
+def reading_illustrations(source: str, work_id: str, chapter_id: str = ''):
+    from wander_manager.reading_illustrations import for_work
+    return {'items': for_work(source, work_id, chapter_id)}
+
+
 # ═══════════════════════════════════════════════════════════
 # Pydantic Models
 # ═══════════════════════════════════════════════════════════
@@ -277,7 +283,7 @@ async def get_wander_logs(limit: int = 50, pushed: Optional[bool] = None,
 
     runtime_logs = wander_manager.get_runtime_logs(
         limit=limit, pushed=pushed, hours=filter_hours, date=date
-    )
+    ) if hasattr(wander_manager, "get_runtime_logs") else None
     runtime_stats = wander_manager.get_runtime_log_stats(
         pushed=pushed,
         hours=filter_hours,

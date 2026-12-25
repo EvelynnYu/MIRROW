@@ -33,15 +33,6 @@ SOURCE_CONTRACTS: Dict[str, Dict[str, Any]] = {
 }
 
 
-def _parse_hr(data: bytes) -> int:
-    """解析标准 BLE Heart Rate Measurement 数据包。
-    Flags byte bit 0: 0=8-bit HR, 1=16-bit HR (little-endian)."""
-    flags = data[0]
-    if flags & 0x01:
-        return int.from_bytes(data[1:3], "little")
-    return data[1]
-
-
 @dataclass
 class DataPoint:
     """统一数据点 — 所有数据源产出的标准格式"""

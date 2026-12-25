@@ -142,7 +142,7 @@ class WanderCreator:
         share_adapter = None
         if self._share_llm and self._on_push_to_user:
             from behavior_scheduler.band_touch_tool import BandTouchTool
-            share_adapter = RuntimeShareAdapter(store, self._share_llm, self._on_push_to_user, band_touch_tool=BandTouchTool(), schedule_checkup_enabled=True, activity_event_callback=self._on_activity_event, expression_enabled=True)
+            share_adapter = RuntimeShareAdapter(store, self._share_llm, self._on_push_to_user, band_touch_tool=BandTouchTool(), schedule_checkup_enabled=True, activity_event_callback=self._on_activity_event, expression_enabled=True, on_notification=self._on_notification)
         from .checkup_execution import WanderCheckupExecutor
         self._runtime_runner = WanderRuntimeRunner(store=store, controller=controller, planner=PlanDecisionAdapter(store, allowed_event_types=allowed, max_activities=1, availability_checks={EventType.LISTEN_MUSIC: music_available, EventType.PLAY_GAME: games_available, EventType.VISIT_WORKSHOP: workshop_available, EventType.WORKSHOP_CREATE: lambda: workshop_entry_available('workshop_create'), EventType.WORKSHOP_HISTORY: lambda: workshop_entry_available('workshop_history'), EventType.WORKSHOP_CONTINUE: lambda: workshop_entry_available('workshop_continue')}), executor=NodeExecutionAdapter(store, self._handler_factory, get_idle_seconds=self._readings.idle_seconds, game_context_provider=self._runtime_context_bundle, checkup_executor=WanderCheckupExecutor(store)), reviewer=NodeReviewAdapter(store), settlement=SettlementAdapter(store), self_reflection=SelfReflectionAdapter(store), wish_commit=WishCommitAdapter(store, get_wish_store()), share_adapter=share_adapter, context_provider=self._runtime_context_bundle, on_notification=self._on_notification, default_interval_seconds=self.event_interval)
         return self._runtime_runner
@@ -166,10 +166,8 @@ class WanderCreator:
         try:
             if counts is None:
                 counts = self._v3_today_counts()
-            if not counts:
-                return ''
-            summary = '、'.join((f'{label} {n} 次' for label, n in sorted(counts.items(), key=lambda x: -x[1])))
-            return f'当前活跃日已完成：{summary}。'
+            from .event_catalog import completed_counts_text
+            return completed_counts_text(counts)
         except Exception:
             return ''
 
@@ -218,7 +216,12 @@ class WanderCreator:
             capability_catalog = body_overview()
         except Exception:
             capability_catalog = '本次未取得现役身体事实。'
-        return RuntimeContextBundle(plan=RuntimeContext(persona=persona, session_id=session_id, mood=mood, user_status=user_status, away_duration=away, status_duration=status_duration, private_message_idle=private_message_idle, physical_idle=physical_idle, today_wander=today_wander, today_facts=today_facts, today_counts=today_counts), decision=decision, self_reflection=SelfReflectionContext(persona=persona, session_id=session_id, user_status=user_status, trigger_reason='自主倾向', capability_catalog=capability_catalog, wish_context=wish_context))
+        try:
+            from cognition.self_reflection_cognition import self_book_index
+            self_book_idx = self_book_index()
+        except Exception:
+            self_book_idx = ''
+        return RuntimeContextBundle(plan=RuntimeContext(persona=persona, session_id=session_id, mood=mood, user_status=user_status, away_duration=away, status_duration=status_duration, private_message_idle=private_message_idle, physical_idle=physical_idle, today_wander=today_wander, today_facts=today_facts, today_counts=today_counts), decision=decision, self_reflection=SelfReflectionContext(persona=persona, session_id=session_id, user_status=user_status, trigger_reason='自主倾向', capability_catalog=capability_catalog, wish_context=wish_context, self_book_index=self_book_idx))
 
     def get_probability_status(self) -> dict:
         """获取旧引擎概率状态；v3 不把它冒充当前活动倾向。"""

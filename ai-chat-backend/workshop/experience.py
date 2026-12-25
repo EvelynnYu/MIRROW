@@ -58,14 +58,19 @@ def received(material):
         result['current_jobs_count'] = material['current_workshop'].get('total_jobs')
     if cabinet:
         result['cabinet'] = _fields(cabinet, ('visit_count','last_visited_at','unread_visits','archived_jobs_count','source'))
+        if cabinet.get('recent_opens'):
+            result['cabinet']['recent_opens'] = [
+                _fields(row, ('artifact_id', 'job_id', 'title', 'revision', 'name', 'view_count', 'chat_open_count', 'cabinet_view_count', 'last_opened_at', 'last_source'))
+                for row in cabinet['recent_opens'][:5]
+            ]
     collections = (material.get('current_workshop') or {}).get('private_collections')
     if isinstance(collections, dict):
-        result['private_collections'] = _fields(collections, ('total',))
+        result['private_collections'] = _fields(collections, ('total','pending_count'))
     result['historical_receipts'] = [{**_fields(row, ('receipt_id', 'job_id', 'kind', 'created_at')),
                                      'body': _fields(row.get('fact_excerpt') or {},
                                          ('summary', 'text', 'plan', 'revision', 'plan_version', 'state'))}
                                     for row in (material.get('current_workshop') or {}).get('pending_receipts', [])
-                                    if row.get('job_id') in public_job_ids or row.get('kind') == 'cabinet_visited']
+                                    if row.get('job_id') in public_job_ids or row.get('kind') in ('cabinet_visited', 'work_opened')]
     room = material.get('current_room') or {}
     job = room.get('job') or {}
     if job.get('visibility') == 'public':
@@ -102,7 +107,13 @@ def action_result(action, outcome, *, visibility):
             'private_works_present':any(row.get('visibility') == 'private' for row in cabinet.get('artifacts') or [])}}
     if visibility != 'public':
         return {**result, 'private': True}
-    result.update(_fields(action, ('job_id', 'revision', 'plan_version', 'artifact_id', 'text','disposition')))
+    result.update(_fields(action, ('job_id', 'revision', 'plan_version', 'artifact_id', 'filename', 'text','disposition','image_engine','participants','appearance_variant','aspect_ratio')))
+    if action.get('action') == 'craft':
+        if not result.get('job_id') and isinstance(outcome.get('accepted'), dict):
+            result['job_id'] = outcome['accepted'].get('id')
+            result['revision'] = outcome['accepted'].get('revision', 1)
+        if not result.get('artifact_id') and isinstance(outcome.get('artifact'), dict):
+            result['artifact_id'] = outcome['artifact'].get('id')
     if isinstance(action.get('answers'), list):
         result['answers'] = [text(value) for value in action['answers'] if isinstance(value, str)]
     confirmation = outcome.get('confirmation') or {}
@@ -122,7 +133,7 @@ def action_result(action, outcome, *, visibility):
     return result
 
 
-def project(value):
+def project(value, *, include_identifiers=True):
     if not isinstance(value, dict) or value.get('version') not in (1, 2):
         return ''
     lines, seen = [], set()
@@ -134,13 +145,20 @@ def project(value):
 
     for material in value.get('received') or []:
         if material.get('private_collections'):
-            add(f"AI来访时收到的已完成、尚未分享保密收藏数量：{material['private_collections'].get('total',0)}；这是收藏统计，不是待办。")
+            collections=material['private_collections']
+            if 'pending_count' in collections:
+                add(f"AI来访时收到的已完成、尚未分享保密收藏数量：{collections.get('total',0)}；其中尚未选择分享或收藏：{collections['pending_count']}。明确收藏的作品不属于待办。")
+            else:
+                # Old snapshots freeze the wording actually received then.
+                # Rephrasing it here changes settled Memory V2 source digests.
+                add(f"AI来访时收到的已完成、尚未分享保密收藏数量：{collections.get('total',0)}；这是收藏统计，不是待办。")
         if material.get('entry_context'):
             add('AI本次计划选择的工作坊入口：'+material['entry_context']['event_type']+'；计划目的与实际动作另列。')
         if material.get('entry_status'):
             add('AI来访时收到的当前工作坊概况：'+material['entry_status']['summary'])
         for entry in material.get('cabinet_entries') or []:
-            add(f"AI本次收到的作品目录：《{entry.get('job_title')}》需求v{entry.get('revision')}，文件{entry.get('name')}，作品ID{entry.get('id')}；收到目录不等于打开或验收。")
+            identity = f"，作品ID{entry.get('id')}" if include_identifiers else ''
+            add(f"AI本次收到的作品目录：《{entry.get('job_title')}》需求v{entry.get('revision')}，文件{entry.get('name')}{identity}；收到目录不等于打开或验收。")
         if material.get('lifecycle'):
             add('AI来访时收到的工单状态定义：accepted表示' + material['lifecycle']['accepted'] + '。')
             add(f"本次收到的当前未归档工单数量：{material.get('current_jobs_count')}。")
@@ -149,6 +167,9 @@ def project(value):
             add(f"AI来访时收到作品柜的参观记录：人类伙伴累计参观 {cabinet.get('visit_count',0)} 次，最近时间 {cabinet.get('last_visited_at') or '尚无记录'}。")
             if value['version'] >= 2 and 'archived_jobs_count' in cabinet:
                 add(f"AI来访时收到作品柜历史工单数量：{cabinet['archived_jobs_count']}；历史房间与作品仍可查询。")
+            for opened in cabinet.get('recent_opens') or []:
+                where = '聊天窗' if opened.get('last_source') == 'chat' else '作品柜'
+                add(f"近期作品打开记录：《{opened.get('title')}》v{opened.get('revision')} 累计打开 {opened.get('view_count', 0)} 次（聊天窗 {opened.get('chat_open_count', 0)} / 作品柜 {opened.get('cabinet_view_count', 0)}，最近 {opened.get('last_opened_at')} 于{where}）。")
         room = material.get('room') or {}
         job = room.get('job') or {}
         jobs = [job] if job else material.get('jobs') or []
@@ -163,7 +184,8 @@ def project(value):
                 add('当时收到的方案正文：' + item['plan'])
             delivery = item.get('actual_delivery') or {}
             for entry in delivery.get('entries') or []:
-                add(f"当时收到的真实交付文件：{entry.get('name')}，作品ID {entry.get('id')}，需求版本{entry.get('revision')}，类型{entry.get('kind')}；此文件的AI验收记录={entry.get('accepted_by_k')}。")
+                identity = f"，作品ID {entry.get('id')}" if include_identifiers else ''
+                add(f"当时收到的真实交付文件：{entry.get('name')}{identity}，需求版本{entry.get('revision')}，类型{entry.get('kind')}；此文件的AI验收记录={entry.get('accepted_by_k')}。")
                 observation = entry.get('browser_observation') or entry.get('actual_observation') or {}
                 if observation:
                     add(f"该文件已有查看回执：{observation.get('kind')}，发生时间{observation.get('at')}，状态{observation.get('status')}，实际断言数{observation.get('checks_count',0)}；这是已有回执，不代表本次重新测试。")
@@ -186,7 +208,7 @@ def project(value):
         inspection = material.get('inspection') or {}
         if inspection.get('material'):
             add('AI当时实际收到的查看材料：' + inspection['material']
-                + '；文件 ' + str((inspection.get('artifact') or {}).get('name') or (inspection.get('artifact') or {}).get('id') or '')
+                + '；文件 ' + str((inspection.get('artifact') or {}).get('name') or ((inspection.get('artifact') or {}).get('id') if include_identifiers else '名称未记录') or '')
                 + '。图片输入不等于 HTML 页面交互验证。')
         if inspection.get('text'):
             add('AI当时收到的作品正文摘录：' + inspection['text'])
@@ -277,7 +299,7 @@ def _summary_refs(value):
     return refs
 
 
-def summarize(value, *, limit=1200):
+def summarize(value, *, limit=1200, include_identifiers=True):
     """Bounded memory/day-end view: what happened and where the details live.
 
     Whole lines only.  Full plan text, room transcripts and artifact/page
@@ -288,12 +310,14 @@ def summarize(value, *, limit=1200):
         return '', {}
     rows = []  # (priority, line)
     seen = set()
+    display_lines = {}
 
-    def add(priority, line):
+    def add(priority, line, display=None):
         line = str(line or '').strip()
         if line and line not in seen:
             seen.add(line)
             rows.append((priority, line))
+            if display is not None:display_lines[line] = display
 
     for material in value.get('received') or []:
         entry = material.get('entry_context') or {}
@@ -305,7 +329,8 @@ def summarize(value, *, limit=1200):
         for row in (material.get('cabinet_entries') or [])[:8]:
             add(45, f"作品目录：《{row.get('job_title') or '未命名'}》"
                     f"v{row.get('revision')}，{row.get('name') or '文件未标注'}，"
-                    f"作品ID {row.get('id')}。")
+                    f"作品ID {row.get('id')}。",
+                f"作品目录：《{row.get('job_title') or '未命名'}》v{row.get('revision')}，{row.get('name') or '文件未标注'}。")
         room = material.get('room') or {}
         jobs = [room.get('job')] if room.get('job') else material.get('jobs') or []
         for job in jobs:
@@ -316,7 +341,8 @@ def summarize(value, *, limit=1200):
                     f"已确认版本{job.get('confirmed_version')}。")
             for row in (job.get('actual_delivery') or {}).get('entries') or []:
                 add(25, f"交付文件：{row.get('name') or '文件未标注'}"
-                        f"（作品ID {row.get('id')}，类型{row.get('kind')}）。")
+                        f"（作品ID {row.get('id')}，类型{row.get('kind')}）。",
+                    f"交付文件：{row.get('name') or '文件未标注'}（类型{row.get('kind')}）。")
                 observation = (row.get('browser_observation')
                                or row.get('actual_observation') or {})
                 if observation:
@@ -330,7 +356,8 @@ def summarize(value, *, limit=1200):
         artifact = (material.get('inspection') or {}).get('artifact') or {}
         if artifact:
             add(20, f"实际查看：{artifact.get('name') or artifact.get('title') or artifact.get('id')}"
-                    f"（作品ID {artifact.get('id')}）。")
+                    f"（作品ID {artifact.get('id')}）。",
+                f"实际查看：{artifact.get('name') or artifact.get('title') or '名称未记录'}。")
         for receipt in (material.get('historical_receipts') or [])[:4]:
             body = receipt.get('body') or {}
             detail = str(body.get('summary') or '').strip()
@@ -366,7 +393,7 @@ def summarize(value, *, limit=1200):
         if used and len(line) <= limit and used + len(line) + 1 > limit:
             skipped += 1
             continue
-        lines.append(line)
+        lines.append(line if include_identifiers else display_lines.get(line,line))
         used += len(line) + 1
     if skipped:
         lines.append('（其余 %d 条材料未展开；完整内容在作品柜/工坊记录中可查。）' % skipped)

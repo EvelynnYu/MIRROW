@@ -114,6 +114,21 @@
   color: var(--ms-violet, #7d58e0);
 }
 
+.cal-stat-pill.rose {
+  background: rgba(224, 99, 120, 0.1);
+  border-color: rgba(224, 99, 120, 0.26);
+  color: #c2415a;
+}
+
+.cal-stat-btn {
+  cursor: pointer;
+  transition: filter 0.15s ease, transform 0.15s ease;
+}
+
+.cal-stat-btn:hover {
+  filter: brightness(0.96);
+}
+
 .cal-header-actions {
   display: flex;
   align-items: center;
@@ -329,6 +344,14 @@
   background: rgba(224, 99, 120, 0.08);
 }
 
+.cal-dialog .calendar-cell.has-festival {
+  background: rgba(229, 154, 36, 0.1);
+}
+
+.cal-dialog .calendar-cell.has-solar-term {
+  background: rgba(47, 164, 169, 0.08);
+}
+
 .cal-dialog .calendar-cell.is-period {
   background: rgba(155, 93, 229, 0.09);
 }
@@ -378,6 +401,14 @@
   background: #e06378;
 }
 
+.cal-dialog .calendar-dot.dot-festival {
+  background: #e59a24;
+}
+
+.cal-dialog .calendar-dot.dot-solar-term {
+  background: #2fa4a9;
+}
+
 .cal-dialog .calendar-dot.dot-period-deep {
   background: #8b46d6;
 }
@@ -422,6 +453,8 @@
 }
 
 .cal-legend-dot.memorial { background: #e06378; }
+.cal-legend-dot.festival { background: #e59a24; }
+.cal-legend-dot.solar-term { background: #2fa4a9; }
 .cal-legend-dot.period { background: #8b46d6; }
 .cal-legend-dot.rest { background: #159972; }
 
@@ -611,6 +644,121 @@
   display: flex;
   flex-direction: column;
   gap: 9px;
+}
+
+.cal-memorial-list {
+  display: flex;
+  flex-direction: column;
+  gap: 9px;
+}
+
+.cal-memorial-card {
+  display: flex;
+  align-items: flex-start;
+  gap: 11px;
+  padding: 11px 13px;
+  border-radius: 14px;
+  border: 1px solid rgba(255, 255, 255, 0.94);
+  border-left: 3px solid #e06378;
+  background: rgba(255, 255, 255, 0.9);
+  box-shadow:
+    inset 0 1px 0 rgba(255, 255, 255, 0.96),
+    var(--ms-shadow-sm, 0 6px 16px -10px rgba(60, 90, 140, 0.22));
+}
+
+.cal-memorial-date {
+  flex-shrink: 0;
+  padding: 4px 9px;
+  border-radius: 9px;
+  background: rgba(224, 99, 120, 0.11);
+  color: #c2415a;
+  font-family: var(--ms-mono, ui-monospace, monospace);
+  font-size: 12px;
+  font-weight: 700;
+  letter-spacing: 0.02em;
+}
+
+.cal-memorial-main {
+  flex: 1 1 auto;
+  min-width: 0;
+}
+
+.cal-memorial-title-row {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 6px;
+}
+
+.cal-memorial-title-row strong {
+  font-size: 13.5px;
+  color: var(--ms-ink, #1d2738);
+}
+
+.cal-memorial-creator,
+.cal-memorial-emotion,
+.cal-memorial-year {
+  padding: 1px 6px;
+  border-radius: 999px;
+  font-size: 10.5px;
+  font-weight: 600;
+}
+
+.cal-memorial-creator.by-k {
+  background: rgba(18, 169, 196, 0.12);
+  color: #0e8ba3;
+}
+
+.cal-memorial-creator.by-user {
+  background: rgba(224, 99, 120, 0.12);
+  color: #c2415a;
+}
+
+.cal-memorial-emotion {
+  background: rgba(125, 88, 224, 0.1);
+  color: #6b46c1;
+}
+
+.cal-memorial-year {
+  font-family: var(--ms-mono, ui-monospace, monospace);
+  background: rgba(70, 110, 160, 0.08);
+  color: var(--ms-ink-soft, #66768e);
+}
+
+.cal-memorial-desc {
+  margin: 5px 0 0;
+  font-size: 12px;
+  line-height: 1.5;
+  color: var(--ms-ink-2, #2e3a4e);
+  word-break: break-word;
+}
+
+.cal-memorial-actions {
+  display: flex;
+  flex-direction: column;
+  gap: 5px;
+  flex-shrink: 0;
+}
+
+.cal-memorial-jump,
+.cal-memorial-del {
+  border-radius: 7px;
+  padding: 3px 8px;
+  font-size: 11px;
+  font-weight: 600;
+  cursor: pointer;
+}
+
+.cal-memorial-jump {
+  border: 1px solid rgba(18, 169, 196, 0.28);
+  background: rgba(236, 250, 253, 0.9);
+  color: #0e8ba3;
+}
+
+.cal-memorial-del {
+  border: 1px solid rgba(194, 65, 90, 0.28);
+  background: rgba(255, 240, 243, 0.88);
+  color: #b4334b;
 }
 
 .cal-dialog .task-item {
@@ -1193,10 +1341,31 @@
 
 .cal-backdrop.calendar-dark .task-delete-btn,
 .cal-backdrop.calendar-dark .period-range-form .period-range-remove,
-.cal-backdrop.calendar-dark .period-history-item button {
+.cal-backdrop.calendar-dark .period-history-item button,
+.cal-backdrop.calendar-dark .cal-memorial-del {
   background: rgba(176, 62, 86, 0.22);
   border: 1px solid rgba(244, 163, 177, 0.34);
   color: #f4a3b1;
+}
+
+.cal-backdrop.calendar-dark .cal-memorial-card {
+  background: rgba(48, 39, 50, 0.92);
+  border-color: rgba(235, 196, 180, 0.18);
+  border-left-color: #e06378;
+}
+
+.cal-backdrop.calendar-dark .cal-memorial-title-row strong {
+  color: #f2e8df;
+}
+
+.cal-backdrop.calendar-dark .cal-memorial-desc {
+  color: #d7c7bd;
+}
+
+.cal-backdrop.calendar-dark .cal-memorial-jump {
+  background: rgba(34, 27, 36, 0.8);
+  border-color: rgba(235, 196, 180, 0.22);
+  color: #e6d7ce;
 }
 
 @media (max-width: 760px) {

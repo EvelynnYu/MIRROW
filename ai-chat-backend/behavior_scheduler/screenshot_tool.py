@@ -21,6 +21,7 @@ class ScreenshotTool(BaseTool):
     name = "take_screenshot"
     pro_guide = '查看人类伙伴电脑屏幕上的网页、窗口、画面或文字。说明想看什么。'
     single_use = True  # 每轮对话只截一次屏
+    single_use_success_only = True
     description = "截取当前电脑屏幕画面并分析。当用户想让你看屏幕上的内容、桌面、网页、窗口时使用。"
 
     def get_user_facing_description(self, **kwargs) -> str:
@@ -89,7 +90,7 @@ class ScreenshotTool(BaseTool):
                 extra_data={
                     "image_base64": base64_data, "vision_analyzed": False,
                     "images": [{"source_key": "pc_screen", "label": "电脑屏幕",
-                                "image_url": "data:image/png;base64," + base64_data}],
+                                "image_url": "data:image/png;base64," + base64_data, "media_kind": "screenshot"}],
                     **({"attachment": attachment} if attachment else {}),
                 },
             )

@@ -4500,6 +4500,7 @@ body {
 
 .thinking-chain-toolbar {
   display: flex;
+  flex-wrap: wrap;
   align-items: flex-start;
   gap: 0.35rem;
   position: relative;
@@ -5449,6 +5450,8 @@ body {
 }
 
 .bubble-group > .thinking-chain .thinking-chain-toggle {
+  flex: none;
+  white-space: nowrap;
   justify-content: flex-start;
   gap: 0.5rem;
   width: auto;
@@ -7921,6 +7924,113 @@ body {
   margin-bottom: 0.75rem;
 }
 
+.period-manager {
+  margin-top: 0.8rem;
+  border: 1px solid var(--border-color);
+  border-radius: 10px;
+  background: var(--bg-secondary);
+  padding: 0.75rem;
+}
+
+.period-manager-heading,
+.period-history-item,
+.period-range-form {
+  display: flex;
+  align-items: center;
+  gap: 0.55rem;
+}
+
+.period-manager-heading {
+  justify-content: space-between;
+}
+
+.period-manager h4 {
+  color: var(--text-primary);
+  font-size: 0.9rem;
+  margin: 0;
+}
+
+.period-manager p,
+.period-manager-state,
+.period-history-meta {
+  color: var(--text-secondary);
+  font-size: 0.75rem;
+}
+
+.period-summary,
+.period-manager-empty,
+.period-manager-error {
+  margin-top: 0.5rem;
+  font-size: 0.8rem;
+}
+
+.period-manager-error { color: #b23b4a; }
+
+.period-range-form {
+  flex-wrap: wrap;
+  margin-top: 0.65rem;
+}
+
+.period-range-form label {
+  color: var(--text-secondary);
+  display: flex;
+  align-items: center;
+  gap: 0.3rem;
+  font-size: 0.75rem;
+}
+
+.period-range-form input {
+  border: 1px solid var(--border-color);
+  border-radius: 5px;
+  background: var(--bg-primary);
+  color: var(--text-primary);
+  padding: 0.25rem 0.35rem;
+  font: inherit;
+}
+
+.period-range-form .task-form-submit {
+  padding: 0.35rem 0.65rem;
+  font-size: 0.75rem;
+}
+
+.period-range-form .period-range-remove {
+  border: 1px solid var(--border-color);
+  border-radius: 5px;
+  background: transparent;
+  color: #b23b4a;
+  cursor: pointer;
+  margin-left: auto;
+  padding: 0.35rem 0.65rem;
+  font-size: 0.75rem;
+}
+
+.period-range-form .period-range-remove:disabled { cursor: default; opacity: 0.5; }
+
+.period-history {
+  margin-top: 0.65rem;
+}
+
+.period-history-item {
+  border-top: 1px solid var(--border-color);
+  color: var(--text-primary);
+  padding: 0.45rem 0;
+  font-size: 0.78rem;
+}
+
+.period-history-item > :first-child { flex: 1; }
+
+.period-history-item button {
+  border: 0;
+  border-radius: 4px;
+  background: transparent;
+  color: #b23b4a;
+  cursor: pointer;
+  padding: 0.2rem 0.35rem;
+  font-size: 0.75rem;
+}
+
+.period-history-item button:disabled { cursor: default; opacity: 0.5; }
+
 .calendar-container {
   user-select: none;
   -webkit-user-select: none;
@@ -8049,6 +8159,14 @@ body {
   background-color: #e07060;
 }
 
+.calendar-dot.dot-festival {
+  background-color: #e59a24;
+}
+
+.calendar-dot.dot-solar-term {
+  background-color: #2fa4a9;
+}
+
 .calendar-dot.dot-period-deep {
   background-color: #7b1fa2;
 }
@@ -8108,6 +8226,16 @@ body {
 .tooltip-type-badge.memorial {
   background: #fde2de;
   color: #c0392b;
+}
+
+.tooltip-type-badge.festival {
+  background: #fff3d6;
+  color: #b76e00;
+}
+
+.tooltip-type-badge.solar_term {
+  background: #dff4f5;
+  color: #0e7c82;
 }
 
 /* ── 许愿板（AI 自省许愿消息下方）───────────────────────────── */

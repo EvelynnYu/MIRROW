@@ -6,7 +6,7 @@ import asyncio
 import logging
 from typing import Any
 
-from .cedartoy_client import CedarToyClient, CedarToyError, GAMES, configured
+from .cedartoy_client import CedarToyClient, CedarToyError, GAMES, configured, max_slots
 from .game_handler import _visible
 from . import game_chat_gate
 
@@ -126,7 +126,7 @@ def _save_entries(value: Any, game: str = "") -> list[dict[str, Any]]:
         if identified in {"mbti", "sins_virtues", "fishing"} and slot is None and any(
                 key in value for key in ("latest_result", "completed_at", "points", "encyclopedia")):
             slot = 1
-        if identified in GAMES and isinstance(slot, int) and 1 <= slot <= 5:
+        if identified in GAMES and isinstance(slot, int) and 1 <= slot <= max_slots(identified):
             entry = {"game": identified, "slot": slot,
                            "name": str(value.get("name") or value.get("title") or "")[:100],
                            "status": str(value.get("status") or value.get("state") or "")[:80],
@@ -190,7 +190,7 @@ async def dashboard(creator: Any) -> dict[str, Any]:
     active_game = invitation.get("game") or next((payload.get("game") for node in reversed(active_nodes)
         if isinstance((payload := node.get("source_payload")), dict) and payload.get("game") in GAMES), "")
     data: dict[str, Any] = {
-        "configured": configured(), "games": [{"id": game, "name": name} for game, name in GAMES.items()],
+        "configured": configured(), "games": [{"id": game, "name": name, "max_slots": max_slots(game)} for game, name in GAMES.items()],
         "saves": [], "playthroughs": _history(runner.store.list_game_history()),
         "active": {"run_id": active["run_id"], "game": active_game, "state": active["state"],
                    "activity_type": active_activity.get("activity_type") if active_activity else "planning",

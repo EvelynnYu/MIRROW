@@ -44,8 +44,10 @@ def recall_support_reason(hit):
             and _topic_has_current_anchor(hit)):
         return 'strong', 'summary_and_topic_semantic'
     if semantic is not None and getattr(getattr(hit, 'document', None), 'source_layer', '') == 'event':
-        if (semantic >= .535 and hit.lexical_score >= .05) or (
-            semantic >= .52 and hit.lexical_score >= .08 and _has_meaningful_matched_term(hit)
+        if (
+            (semantic >= .535 and hit.lexical_score >= .05)
+            or (semantic >= .52 and hit.lexical_score >= .08 and _has_meaningful_matched_term(hit))
+            or (lexical_allowed and semantic >= .54)
         ):
             return 'secondary', 'semantic_secondary'
     # Optional embeddings can be unavailable; keep genuine lexical recovery.

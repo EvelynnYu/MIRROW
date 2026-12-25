@@ -9,7 +9,7 @@ import { effortLabels } from './WorkshopReasoning';
 import type { Artifact, Job, Room } from './types';
 
 export default function WorkshopRoom({ room, fallback, desktop, idleOnly, loading, error, tab, modelLabels, offset, onOffset, onBack, onRetry, preview, onPreview, apiBase, onContribute, backLabel = '返回工单列表' }: {
-  desktop?: {status:string;ready:boolean}; idleOnly?: boolean;
+  reviewEnabled?: boolean; desktop?: {status:string;ready:boolean}; idleOnly?: boolean;
   room: Room | null; fallback?: Job; loading: boolean; error: string; tab: 'orders' | 'works';
   labels: Record<string, string>; modelLabels: Record<string, string>; offset: number; onOffset: (offset: number) => void;
   backLabel?: string;
@@ -20,7 +20,7 @@ export default function WorkshopRoom({ room, fallback, desktop, idleOnly, loadin
   return <article className="workshop-room">
     <button type="button" className="workshop-room-back" onClick={onBack}>← {backLabel}</button>
     <h2>{job?.title || '工单详情'}</h2>
-    {job && <p>{liveLabel(job,desktop,idleOnly)} · 需求 v{job.revision} · {modelLabels[job.model] || '待开工选定模型'}{job.reasoning_effort ? ` · 最近回合推理 ${effortLabels[job.reasoning_effort] || job.reasoning_effort}` : ''}</p>}
+    {job && <p>{liveLabel(job,desktop,idleOnly)} · 需求 v{job.revision} · {modelLabels[job.model] || (job.model === 'k_self' ? 'AI 亲手编写' : '待开工选定模型')}{job.reasoning_effort ? ` · 最近回合推理 ${effortLabels[job.reasoning_effort] || job.reasoning_effort}` : ''}</p>}
     {loading && <p role="status">正在读取这份工单的完整请求与记录…</p>}
     {error && <div role="alert"><p>{error}</p><button type="button" onClick={onRetry}>重试读取详情</button></div>}
     {room && <>
@@ -33,7 +33,7 @@ export default function WorkshopRoom({ room, fallback, desktop, idleOnly, loadin
         {room.job.plan ? <details><summary>当前方案 v{room.job.plan_version}</summary><pre>{room.job.plan}</pre></details> : <p>尚未提交方案。讨论完成后，方案会保存在这里供 AI 确认。</p>}
       </section>
       {tab === 'orders' && <section id="workshop-room-chat" className="workshop-room-section"><h3>工单对话</h3><WorkshopConversation messages={room.messages} />
-        {offset === 0 && room.total_messages <= 50 && !room.messages.some(message => message.role === 'codex') && <p>已保存 AI 的请求；Codex 尚未返回回复。</p>}
+        {offset === 0 && room.total_messages <= 50 && room.job.model !== 'k_self' && !room.messages.some(message => message.role === 'codex') && <p>已保存 AI 的请求；Codex 尚未返回回复。</p>}
         {room.total_messages > 50 && <div className="workshop-pagination"><button disabled={offset === 0} onClick={() => onOffset(Math.max(0, offset-50))}>上一页</button><span>{offset+1}–{Math.min(offset+50, room.total_messages)} / {room.total_messages}</span><button disabled={offset+50 >= room.total_messages} onClick={() => onOffset(offset+50)}>下一页</button></div>}
       </section>}
       <section id="workshop-room-artifacts" className="workshop-room-section"><h3>阶段交付与作品</h3><div className="workshop-works">{room.artifacts.map(artifact => <article key={artifact.id}><h3>{artifact.name} · 需求 v{artifact.revision}</h3><p>{artifact.summary}</p><details><summary>制作方的检查记录</summary><pre>{artifact.checks}</pre></details><WorkshopQuality quality={artifact.quality} jobId={room.job.id} revision={room.job.revision} artifactId={artifact.id} apiBase={apiBase} allowReview={artifact.revision === room.job.revision} onUpdated={onRetry} /><button onClick={() => onPreview(artifact)}>打开作品</button><a href={`${apiBase}/api/workshop/artifacts/${artifact.id}/download`}>保存文件</a></article>)}</div>

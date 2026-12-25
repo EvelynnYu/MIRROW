@@ -6,9 +6,18 @@ import time
 import uuid
 
 DATABASE_TIMEOUT_SECONDS = 120.0
+BYTES_PER_EXTRA_SECOND = 4 * 1024 * 1024
 
 
-def backup_sqlite(source: Path, destination: Path, *, timeout_seconds: float = DATABASE_TIMEOUT_SECONDS) -> None:
+def timeout_for_source(source: Path, *, base: float = DATABASE_TIMEOUT_SECONDS) -> float:
+    """Scale the per-database timeout linearly for multi-gigabyte SQLite files."""
+    if base <= 0:
+        raise ValueError('Backup timeout must be positive')
+    size = Path(source).resolve().stat().st_size
+    return max(base, base + size / BYTES_PER_EXTRA_SECOND)
+
+
+def backup_sqlite(source: Path, destination: Path, *, timeout_seconds: float | None = None) -> None:
     """Snapshot committed data including WAL; publish one verified database atomically."""
     source = Path(source).resolve()
     destination = Path(destination).resolve()
@@ -16,6 +25,8 @@ def backup_sqlite(source: Path, destination: Path, *, timeout_seconds: float = D
         raise ValueError('Source and backup must differ')
     if not source.is_file():
         raise FileNotFoundError('SQLite backup source unavailable')
+    if timeout_seconds is None:
+        timeout_seconds = timeout_for_source(source)
     if timeout_seconds <= 0:
         raise ValueError('Backup timeout must be positive')
     destination.parent.mkdir(parents=True, exist_ok=True)

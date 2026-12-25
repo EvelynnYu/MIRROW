@@ -27,6 +27,19 @@ async def api_update_setting(request: dict):
     value = request.get('value')
     if not key:
         raise HTTPException(status_code=400, detail='缺少 key 字段')
+    if key == 'imageRetentionTurns':
+        if type(value) is not int or not 0 <= value <= 20:
+            raise HTTPException(status_code=400, detail='图片保留轮数需要是 0 到 20 的整数')
+    if key == 'auto_sleep_day_end':
+        from auto_sleep_day_end import validate_auto_sleep_settings
+        try:
+            value = validate_auto_sleep_settings(value)
+        except ValueError as exc:
+            raise HTTPException(status_code=400, detail=str(exc)) from None
+    from context_builder.context_settings import validate_context_setting
+    context_error = validate_context_setting(key, value)
+    if context_error:
+        raise HTTPException(status_code=400, detail=context_error)
     if key == 'dnd_enabled':
         if not isinstance(value, bool):
             raise HTTPException(status_code=400, detail='勿扰开关需要布尔值')
@@ -65,13 +78,6 @@ async def api_update_setting(request: dict):
                 get_store().upsert_user_schedule(home_lat=gps.get('home_lat'), home_lng=gps.get('home_lng'), work_lat=gps.get('work_lat'), work_lng=gps.get('work_lng'), home_radius_m=gps.get('home_radius_m'), work_radius_m=gps.get('work_radius_m'), amap_api_key=gps.get('amap_api_key'))
         except Exception:
             pass
-        try:
-            hrd = value.get('hr_device') or {}
-            if hrd:
-                from silicon_perception.recording.health_store import get_store
-                get_store().set_hr_device(mac=hrd.get('mac'), name=hrd.get('name'))
-        except Exception:
-            pass
     return {'status': 'ok', 'key': key}
 
 @router.get('/api/truncation-configs')
@@ -108,7 +114,7 @@ async def get_main_chat_model():
         active_profile_id = scheduler.main_model_profile_id
     except RuntimeError:
         pass
-    return public_main_model_state(active_profile_id)
+    return await asyncio.to_thread(public_main_model_state, active_profile_id)
 
 @router.post('/api/config/main-chat-model')
 async def set_main_chat_model(request: MainChatModelRequest):

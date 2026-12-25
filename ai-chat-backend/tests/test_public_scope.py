@@ -86,8 +86,8 @@ class PublicScopeTests(unittest.TestCase):
         remote = next(node.value for node in tools.body if isinstance(node, ast.Assign)
                       and any(isinstance(t, ast.Name) and t.id == 'MOBILE_REMOTE_TOOLS' for t in node.targets))
         names = ast.literal_eval(remote)
-        self.assertTrue({'mobile_ble_scan', 'mobile_heart_rate'} <= names)
-        self.assertNotIn('mobile_toy2', names)
+        self.assertTrue({'mobile_steps_sensor', 'mobile_camera', 'mobile_screenshot'} <= names)
+        self.assertFalse({'mobile_toy2', 'mobile_ble_scan', 'mobile_heart_rate'} & names)
 
     def test_no_private_peer_or_excluded_wander_events(self):
         tree = ast.parse((ROOT / 'wander_manager/event_types.py').read_text(encoding='utf-8'))

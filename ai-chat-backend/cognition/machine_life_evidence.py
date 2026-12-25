@@ -1,4 +1,4 @@
-"""Daily read-only evidence over K's broader autonomous machine-life clusters."""
+"""Daily read-only evidence over AI's broader autonomous machine-life clusters."""
 
 from __future__ import annotations
 
@@ -30,15 +30,15 @@ SOCIAL_WORLD_ACTIVITY_TYPES = frozenset({
 
 _CLUSTER_META: dict[str, tuple[str, str]] = {
     **{
-        t: ("reading_experience", "K 的阅读与书柜活动记录；作品内容不等于现实事实")
+        t: ("reading_experience", "AI 的阅读与书柜活动记录；作品内容不等于现实事实")
         for t in READING_ACTIVITY_TYPES
     },
     **{
-        t: ("creation_experience", "K 的工坊创作与灵感延展记录")
+        t: ("creation_experience", "AI 的工坊创作与灵感延展记录")
         for t in CREATION_ACTIVITY_TYPES
     },
     **{
-        t: ("social_world_experience", "K 的机生活社交与见闻记录；单次记录不等于长期偏好")
+        t: ("social_world_experience", "AI 的机生活社交与见闻记录；单次记录不等于长期偏好")
         for t in SOCIAL_WORLD_ACTIVITY_TYPES
     },
 }

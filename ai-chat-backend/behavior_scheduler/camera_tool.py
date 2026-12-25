@@ -197,7 +197,7 @@ class CameraTool(BaseTool):
                 extra_data={
                     "image_base64": base64_data, "vision_analyzed": False,
                     "images": [{"source_key": "pc_camera", "label": "电脑摄像头",
-                                "image_url": "data:image/jpeg;base64," + base64_data}],
+                                "image_url": "data:image/jpeg;base64," + base64_data, "media_kind": "camera"}],
                     **({"attachment": attachment} if attachment else {}),
                 },
             )

@@ -72,7 +72,7 @@ def prepare_pro_request(
     reason = "enabled" if enabled else "baseline_mode"
     if enabled and (not baseline or baseline[0].get("role") != "system" or
                     any(m.get("role") == "system" and not isinstance(m.get("content"), str) for m in baseline) or
-                    any(_has_images(m.get("content")) for m in baseline)):
+                    (not allow_compatible and any(_has_images(m.get("content")) for m in baseline))):
         enabled, reason = False, "unsupported_shape"
 
     if enabled:

@@ -15,6 +15,13 @@ def entities():
     path = books.ROOT / "data" / "other_book_entities.json"
     if path.exists():
         extra = json.loads(path.read_text(encoding="utf-8"))
+        if isinstance(extra, dict) and 'human' in extra:
+            labels = extra.pop('human')
+            if (not isinstance(labels, dict) or set(labels) != {'aliases', 'preferred_name'}
+                    or not isinstance(labels['aliases'], list) or not all(isinstance(n, str) for n in labels['aliases'])
+                    or labels['preferred_name'] not in ['', result['human']['name'], *labels['aliases']]):
+                raise books.BookError("人类伙伴的称呼登记格式有误，请核对实体登记")
+            result['human'].update(labels)
         if not isinstance(extra, dict) or any(k in books.SUBJECTS for k in extra):
             raise books.BookError("实体登记损坏，未使用不确定身份")
         result.update(extra)
@@ -131,9 +138,11 @@ def context(*, core=False, interlocutor_ids=None, default_interlocutors=None, us
     parts = []
     if inspection is not None:
         inspection.update({'selected_entities': selected, 'core_only': bool(core), 'entities': []})
+    from .entity_names import shared_name_peers
     for sid in selected:
         entity = names[sid]
-        if entity.get('aliases') or entity.get('preferred_name'):
+        shared = shared_name_peers(sid, names)
+        if entity.get('aliases') or entity.get('preferred_name') or shared:
             aliases = [str(alias).strip() for alias in entity.get('aliases', []) if str(alias).strip()]
             preferred = str(entity.get('preferred_name', '') or '').strip()
             naming = [f"已登记称呼：{entity['name']}"]
@@ -141,6 +150,8 @@ def context(*, core=False, interlocutor_ids=None, default_interlocutors=None, us
                 naming.append(f"常用称呼：{preferred}")
             if aliases:
                 naming.append(f"其他称呼：{'、'.join(aliases)}")
+            if shared:
+                naming.append('同名提示：' + '；'.join(f'「{term}」同时也是 {"、".join(peers)} 的称呼' for term, peers in shared))
             parts.append('；'.join(naming))
         items = [e for e in (retrieved if retrieved is not None else books.catalog("other")) if e["subject_id"] == sid and e["core"] == core and effective(e)]
         items.sort(key=lambda e: (-sum(bool(t) and t.casefold() in query for t in [e["name"], *e["keywords"]]), e["name"]))
@@ -149,7 +160,7 @@ def context(*, core=False, interlocutor_ids=None, default_interlocutors=None, us
         # exists. Core identity retains its existing canonical projection.
         chosen = (canonical or items) if core else items[:3]
         if inspection is not None:
-            inspection['entities'].append({'entity_id': sid, 'eligible_entries': len(items), 'selected_entries': len(chosen), 'has_naming_metadata': bool(entity.get('aliases') or entity.get('preferred_name'))})
+            inspection['entities'].append({'entity_id': sid, 'eligible_entries': len(items), 'selected_entries': len(chosen), 'has_naming_metadata': bool(entity.get('aliases') or entity.get('preferred_name') or shared)})
         for e in chosen:
             from .other_facets import project
             from . import other_retrieval

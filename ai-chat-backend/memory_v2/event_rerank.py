@@ -374,7 +374,7 @@ def refine_events(execution, projection, rank=None, *, relaxed_fallback: bool = 
                             and getattr(hit, 'contextual_reason', '') != 'verbatim_source_match'
                             and (is_dated or len(direct_match_indices) <= 2)
                         )
-                        or (hit.semantic_score is not None and hit.semantic_score >= 0.60)
+                        or (hit.semantic_score is not None and hit.semantic_score >= 0.64)
                     )
 
                 for i in event_order:

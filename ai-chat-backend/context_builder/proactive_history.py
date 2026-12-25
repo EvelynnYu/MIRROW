@@ -53,14 +53,14 @@ def _role_label(message: Dict[str, Any]) -> str:
     if role == "user":
         return "人类伙伴"
     if message.get("is_wander"):
-        return "K·漫想"
+        return "AI·漫想"
     if message.get("is_sentinel"):
-        return "K·哨兵"
+        return "AI·哨兵"
     if message.get("is_reminder"):
-        return "K·提醒"
+        return "AI·提醒"
     if role == "system":
         return "系统"
-    return "K"
+    return "AI"
 
 
 def _normalise_messages(messages: Iterable[Dict[str, Any]]) -> List[Dict[str, Any]]:
@@ -68,7 +68,7 @@ def _normalise_messages(messages: Iterable[Dict[str, Any]]) -> List[Dict[str, An
     from model_provenance import annotate_history
     result = []
     seen = set()
-    for raw in adapt_history_for_context(enrich_rows([item for item in messages or [] if isinstance(item, dict)])):
+    for raw in adapt_history_for_context(enrich_rows([item for item in messages or [] if isinstance(item, dict)]), compact_workshop=True):
         if not isinstance(raw, dict):
             continue
         if not str(raw.get("content") or "").strip():

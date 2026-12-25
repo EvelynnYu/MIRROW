@@ -213,7 +213,7 @@ class ContextBuilder:
 
     def knowledge(self, memory_top_k: int = 10, memory_cap: int = 0,
                   world_book: bool = True) -> "ContextBuilder":
-        """注入知识层（记忆/世界书/SCP）。"""
+        """注入知识层（记忆/世界书）。"""
         self._kwargs["memory_top_k"] = memory_top_k
         self._kwargs["memory_cap"] = memory_cap
         self._flags["world_book"] = world_book
@@ -686,6 +686,8 @@ class ContextBuilder:
             except Exception:
                 pass
             return result
+        if name in {"period_brief", "calendar_brief"}:
+            return self._kwargs.get(name, "")
         if name == "wander_mode":
             return self._kwargs.get("wander_mode_text", "")
         if name == 'wander_handoff':
@@ -1662,7 +1664,7 @@ def commit_context_result(
     Kept as a tiny public hook for HTTP/WS callers that already know the
     builder result.  Provider usage instrumentation normally commits sooner;
     this remains idempotent and harmless when called a second time.
-    SCP observation is separate: only chat callers with a persisted reply may
+    Only chat callers with a persisted reply may
     set reply_persisted, independent of the idempotent prompt-ledger receipt.
     """
     if reply_persisted and assistant_message_id:

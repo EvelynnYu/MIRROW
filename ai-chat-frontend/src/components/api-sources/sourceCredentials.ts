@@ -13,14 +13,15 @@ export function stationForSave(station: Station, pendingKey?: string) {
   delete stored.key_configured;
   delete stored.credential_kind;
   delete stored.credential_ready;
+  delete stored.default_trusted;
   return { ...stored, ...(pendingKey ? { api_key: pendingKey } : {}) };
 }
 
 export type SourceTestResult = { status: string; error_code?: string; duration_ms?: number; http_status?: number; generation_tested?: boolean; test_kind?: string };
 
 export function sourceTestLabel(result: SourceTestResult): string {
-  const detail = result.status === 'ok'
-    ? (result.generation_tested === false ? '凭证与模型目录已确认（未消耗生成）' : '连接与 JSON 校验通过')
-    : `测试未通过 · ${result.error_code}`;
-  return [detail, result.duration_ms ? `${result.duration_ms} ms` : '', result.http_status ? `HTTP ${result.http_status}` : ''].filter(Boolean).join(' · ');
+  const duration = result.duration_ms == null ? '' : ` · ${result.duration_ms} ms`;
+  if (result.status !== 'ok') return `检查未通过 · ${result.error_code || result.status}${result.http_status ? ` · HTTP ${result.http_status}` : ''}`;
+  if (result.generation_tested === false || result.test_kind === 'model_catalog') return `连接与型号目录检查通过 · 未验证生成${duration}`;
+  return `连接与 JSON 校验通过${duration}`;
 }

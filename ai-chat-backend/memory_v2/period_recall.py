@@ -2,11 +2,32 @@
 
 from __future__ import annotations
 
+from collections import defaultdict, deque
 import json
 from pathlib import Path
 from typing import Sequence
 
 from .periods import VALID_PERIOD_KINDS
+
+_SQL_IN_CHUNK = 500
+
+
+def _fetch_in_chunks(
+    connection,
+    query_template: str,
+    ids: Sequence[str],
+) -> list:
+    rows: list = []
+    for start in range(0, len(ids), _SQL_IN_CHUNK):
+        chunk = ids[start : start + _SQL_IN_CHUNK]
+        placeholders = ",".join("?" for _ in chunk)
+        rows.extend(
+            connection.execute(
+                query_template.format(placeholders=placeholders),
+                tuple(chunk),
+            ).fetchall()
+        )
+    return rows
 from .recall import (
     EventRecallIndex,
     RecallDocument,
@@ -43,11 +64,12 @@ class PeriodRecallIndex(EventRecallIndex):
 
     @staticmethod
     def _event_ids_for_item(connection, item_id: str) -> tuple[str, ...]:
-        pending = [item_id]
+        pending = deque([item_id])
         visited: set[str] = set()
         event_ids: list[str] = []
+        seen_events: set[str] = set()
         while pending:
-            current = pending.pop(0)
+            current = pending.popleft()
             if current in visited:
                 continue
             visited.add(current)
@@ -59,7 +81,8 @@ class PeriodRecallIndex(EventRecallIndex):
                 (current,),
             ).fetchall():
                 event_id = str(row["event_id"])
-                if event_id not in event_ids:
+                if event_id not in seen_events:
+                    seen_events.add(event_id)
                     event_ids.append(event_id)
             pending.extend(
                 str(row["parent_item_id"])
@@ -70,6 +93,32 @@ class PeriodRecallIndex(EventRecallIndex):
                 ).fetchall()
                 if str(row["parent_item_id"]) not in visited
             )
+        return tuple(event_ids)
+
+    @staticmethod
+    def _resolve_event_ids_from_maps(
+        item_id: str,
+        direct_events: dict[str, list[str]],
+        parent_items: dict[str, list[str]],
+    ) -> tuple[str, ...]:
+        pending = deque([item_id])
+        visited: set[str] = set()
+        event_ids: list[str] = []
+        seen_events: set[str] = set()
+        while pending:
+            current = pending.popleft()
+            if current in visited:
+                continue
+            visited.add(current)
+            if len(visited) > 10_000:
+                raise RuntimeError("period item lineage exceeds the safety bound")
+            for event_id in direct_events.get(current, ()):
+                if event_id not in seen_events:
+                    seen_events.add(event_id)
+                    event_ids.append(event_id)
+            for parent_id in parent_items.get(current, ()):
+                if parent_id not in visited:
+                    pending.append(parent_id)
         return tuple(event_ids)
 
     def _load_documents(self) -> list[RecallDocument]:
@@ -96,18 +145,73 @@ class PeriodRecallIndex(EventRecallIndex):
                 "ORDER BY v.date_from, v.date_to, v.period_kind, i.item_order",
                 (self.namespace, self.date_basis, *self.period_kinds),
             ).fetchall()
+            if not rows:
+                return []
+            direct_events: dict[str, list[str]] = defaultdict(list)
+            for link in connection.execute(
+                "SELECT period_item_id, event_id FROM period_item_event_sources "
+                "ORDER BY period_item_id, source_order"
+            ).fetchall():
+                direct_events[str(link["period_item_id"])].append(str(link["event_id"]))
+            parent_items: dict[str, list[str]] = defaultdict(list)
+            for link in connection.execute(
+                "SELECT period_item_id, parent_item_id FROM period_item_parent_sources "
+                "ORDER BY period_item_id, source_order"
+            ).fetchall():
+                parent_items[str(link["period_item_id"])].append(str(link["parent_item_id"]))
+
+            event_ids_by_item = {
+                str(row["item_id"]): self._resolve_event_ids_from_maps(
+                    str(row["item_id"]),
+                    direct_events,
+                    parent_items,
+                )
+                for row in rows
+            }
+            all_event_ids = list(
+                dict.fromkeys(
+                    event_id
+                    for item_events in event_ids_by_item.values()
+                    for event_id in item_events
+                )
+            )
+            if not all_event_ids:
+                return []
+
+            by_event = {
+                str(event["id"]): event
+                for event in _fetch_in_chunks(
+                    connection,
+                    "SELECT id, subject_id, event_type, active_date, calendar_date "
+                    "FROM events WHERE id IN ({placeholders})",
+                    all_event_ids,
+                )
+            }
+            participants_by_event: dict[str, list[str]] = defaultdict(list)
+            for item in _fetch_in_chunks(
+                connection,
+                "SELECT event_id, participant_id FROM event_participants "
+                "WHERE event_id IN ({placeholders}) "
+                "ORDER BY event_id, participant_order",
+                all_event_ids,
+            ):
+                participants_by_event[str(item["event_id"])].append(str(item["participant_id"]))
+            sources_by_event: dict[str, list] = defaultdict(list)
+            for source in _fetch_in_chunks(
+                connection,
+                "SELECT event_id, message_id, source_kind, span_start, span_end, "
+                "span_digest FROM event_sources "
+                "WHERE event_id IN ({placeholders}) "
+                "ORDER BY event_id, source_order",
+                all_event_ids,
+            ):
+                sources_by_event[str(source["event_id"])].append(source)
+
             documents: list[RecallDocument] = []
             for row in rows:
-                event_ids = self._event_ids_for_item(connection, str(row["item_id"]))
+                event_ids = event_ids_by_item[str(row["item_id"])]
                 if not event_ids:
                     continue
-                event_placeholders = ",".join("?" for _ in event_ids)
-                events = connection.execute(
-                    "SELECT id, subject_id, event_type, active_date, calendar_date "
-                    f"FROM events WHERE id IN ({event_placeholders})",
-                    event_ids,
-                ).fetchall()
-                by_event = {str(event["id"]): event for event in events}
                 ordered_events = [
                     by_event[event_id]
                     for event_id in event_ids
@@ -115,22 +219,13 @@ class PeriodRecallIndex(EventRecallIndex):
                 ]
                 if not ordered_events:
                     continue
-                participant_rows = connection.execute(
-                    "SELECT event_id, participant_id FROM event_participants "
-                    f"WHERE event_id IN ({event_placeholders}) "
-                    "ORDER BY event_id, participant_order",
-                    event_ids,
-                ).fetchall()
-                source_rows = connection.execute(
-                    "SELECT event_id, message_id, source_kind, span_start, span_end, "
-                    "span_digest FROM event_sources "
-                    f"WHERE event_id IN ({event_placeholders}) "
-                    "ORDER BY event_id, source_order",
-                    event_ids,
-                ).fetchall()
-                sources_by_event: dict[str, list] = {}
-                for source in source_rows:
-                    sources_by_event.setdefault(str(source["event_id"]), []).append(source)
+                participant_ids = tuple(
+                    dict.fromkeys(
+                        participant_id
+                        for event_id in sorted(event_ids)
+                        for participant_id in participants_by_event.get(event_id, ())
+                    )
+                )
                 anchors: dict[str, RecallSourceAnchor] = {}
                 source_kinds: list[str] = []
                 for event_id in event_ids:
@@ -188,12 +283,7 @@ class PeriodRecallIndex(EventRecallIndex):
                                 ]
                             )
                         ),
-                        participant_ids=tuple(
-                            dict.fromkeys(
-                                str(item["participant_id"])
-                                for item in participant_rows
-                            )
-                        ),
+                        participant_ids=participant_ids,
                         event_types=tuple(
                             dict.fromkeys(
                                 str(event["event_type"])

@@ -5,7 +5,7 @@ import { useMusicDialog } from '../components/music/useMusicDialog';
 import GamePlaythrough, { type Playthrough } from './GamePlaythrough';
 import './GamesHubModal.css';
 
-type Game = { id: string; name: string };
+type Game = { id: string; name: string; max_slots?: number };
 type Save = { game: string; slot: number; name?: string; status?: string; chapter?: string; updated_at?: string; summary?: string };
 type GameLife = {
   configured: boolean;
@@ -110,7 +110,7 @@ export default function GamesHubModal({ onBack, dark = false }: { onBack: () => 
       });
       const data = await response.json();
       if (!response.ok) throw new Error(data.detail || '邀请没有发出');
-      setNotice(`已邀请 K 玩《${game.name}》。快捷消息已入聊天，K 的进展会在这里更新。`);
+      setNotice(`已邀请 AI 玩《${game.name}》。快捷消息已入聊天，AI 的进展会在这里更新。`);
       request.current?.abort();
       request.current = null;
       await load();
@@ -128,7 +128,7 @@ export default function GamesHubModal({ onBack, dark = false }: { onBack: () => 
       const response = await fetch(`${getApiBase()}/api/wander/games/stop`, { method: 'POST' });
       const data = await response.json();
       if (!response.ok) throw new Error(data.detail || '结束游玩未成功');
-      setNotice('已请 K 收束这次游玩；有已确认的进展会做阶段分享，结算后即可继续私聊。');
+      setNotice('已请 AI 收束这次游玩；有已确认的进展会做阶段分享，结算后即可继续私聊。');
       request.current?.abort();
       request.current = null;
       await load();
@@ -157,6 +157,7 @@ export default function GamesHubModal({ onBack, dark = false }: { onBack: () => 
     ? (gameInfo[selectedGame.id] || { icon: '🎮', hint: '游玩经历', history: '游玩记录', category: 'casual' as const })
     : null;
   const selectedSaves = selectedGame ? (life?.saves.filter(save => save.game === selectedGame.id) || []) : [];
+  const selectedMaxSlots = selectedGame ? (selectedGame.max_slots ?? (selectedGame.id === 'detroit' ? 12 : 5)) : 5;
   const selectedHistory = selectedGame ? (life?.playthroughs.filter(item => item.game === selectedGame.id) || []) : [];
   const resolvedDark = dark || (typeof document !== 'undefined' && Boolean(document.querySelector('.app.night-mode')));
 
@@ -167,7 +168,7 @@ export default function GamesHubModal({ onBack, dark = false }: { onBack: () => 
         if (event.target === event.currentTarget) onBack();
       }}
     >
-      <section ref={dialog} className="games-dialog" role="dialog" aria-modal="true" aria-label="K 的游戏厅">
+      <section ref={dialog} className="games-dialog" role="dialog" aria-modal="true" aria-label="AI 的游戏厅">
         <header className="games-dialog-header">
           {selectedGame ? (
             <>
@@ -190,7 +191,7 @@ export default function GamesHubModal({ onBack, dark = false }: { onBack: () => 
           ) : (
             <>
               <div className="games-header-title">
-                <small className="games-eyebrow">K&apos;S ARCADE · PLAY LOG</small>
+                <small className="games-eyebrow">AI&apos;S ARCADE · PLAY LOG</small>
                 <div className="games-title-row">
                   <h2>游戏厅</h2>
                   {life && <span className="games-count-pill">{life.games.length} 款</span>}
@@ -216,8 +217,8 @@ export default function GamesHubModal({ onBack, dark = false }: { onBack: () => 
                 <div className="games-banner games-banner-live" role="status">
                   <span>
                     {life.active.activity_type === 'play_game'
-                      ? `K 正在玩《${life.games.find(game => game.id === life.active?.game)?.name || '游戏'}》`
-                      : 'K 正在进行另一段漫想'} · {life.active.state}
+                      ? `AI 正在玩《${life.games.find(game => game.id === life.active?.game)?.name || '游戏'}》`
+                      : 'AI 正在进行另一段漫想'} · {life.active.state}
                   </span>
                   {life.active.invited && (
                     <button type="button" className="games-stop-btn" disabled={stopping} onClick={() => void stopGame()}>
@@ -227,7 +228,7 @@ export default function GamesHubModal({ onBack, dark = false }: { onBack: () => 
                 </div>
               )}
               {life && !life.configured && (
-                <div className="games-banner"><span>K 的 CedarToy 小机账号尚未配置；游戏邀请暂不可用。</span></div>
+                <div className="games-banner"><span>AI 的 CedarToy 小机账号尚未配置；游戏邀请暂不可用。</span></div>
               )}
               {life && life.configured && life.remote_status !== 'ok' && (
                 <div className="games-banner"><span>远端存档暂时没读到；本地游玩记录仍可查看，不能据此判断槽位为空。</span></div>
@@ -249,7 +250,7 @@ export default function GamesHubModal({ onBack, dark = false }: { onBack: () => 
                   </span>
                 </div>
                 <div className="games-slot-rail" aria-label="远端存档槽位">
-                  {[1, 2, 3, 4, 5].map(slot => {
+                  {Array.from({ length: selectedMaxSlots }, (_, idx) => idx + 1).map(slot => {
                     const save = selectedSaves.find(item => item.slot === slot);
                     const slotText = save ? (save.summary || save.name || save.chapter || save.status || '已占用') : (life?.remote_status === 'ok' ? '空' : '未知');
                     return (
@@ -296,6 +297,7 @@ export default function GamesHubModal({ onBack, dark = false }: { onBack: () => 
                 {visibleGames.map(game => {
                   const saves = life?.saves.filter(save => save.game === game.id) || [];
                   const history = life?.playthroughs.filter(item => item.game === game.id) || [];
+                  const maxSlots = game.max_slots ?? (game.id === 'detroit' ? 12 : 5);
                   const info = gameInfo[game.id] || { icon: '🎮', hint: '游玩经历', history: '游玩记录', category: 'casual' as const };
                   return (
                     <article className="games-card" key={game.id}>
@@ -311,14 +313,14 @@ export default function GamesHubModal({ onBack, dark = false }: { onBack: () => 
                       </div>
 
                       <div className="games-card-meta">
-                        <span>{saves.length ? `远端已占 ${saves.length} / 5 槽位` : '5 个远端存档槽位'}</span>
+                        <span>{saves.length ? `远端已占 ${saves.length} / ${maxSlots} 槽位` : `${maxSlots} 个远端存档槽位`}</span>
                         {history[0]?.last_played_at && (
                           <time>{history[0].last_played_at.slice(0, 16).replace('T', ' ')}</time>
                         )}
                       </div>
 
                       <div className="games-slot-rail" aria-label={`${game.name} 存档槽位`}>
-                        {[1, 2, 3, 4, 5].map(slot => {
+                        {Array.from({ length: maxSlots }, (_, idx) => idx + 1).map(slot => {
                           const save = saves.find(item => item.slot === slot);
                           const slotText = save ? (save.summary || save.name || save.chapter || save.status || '已占用') : (life?.remote_status === 'ok' ? '空' : '未知');
                           return (
@@ -345,7 +347,7 @@ export default function GamesHubModal({ onBack, dark = false }: { onBack: () => 
                           disabled={!life?.configured || Boolean(life?.active) || Boolean(inviting)}
                           onClick={() => void invite(game)}
                         >
-                          {inviting === game.id ? '正在邀请…' : '邀请 K 游玩'}
+                          {inviting === game.id ? '正在邀请…' : '邀请 AI 游玩'}
                         </button>
                         {history.length > 0 && (
                           <button
@@ -363,7 +365,7 @@ export default function GamesHubModal({ onBack, dark = false }: { onBack: () => 
               </div>
 
               <p className="games-footnote">
-                游戏由 <a href="https://toy.cedarstar.org/" target="_blank" rel="noreferrer">CedarToy</a> 保存进度；这里展示 K 的小机账号与 MIRROW 已确认的活动记录。
+                游戏由 <a href="https://toy.cedarstar.org/" target="_blank" rel="noreferrer">CedarToy</a> 保存进度；这里展示 AI 的小机账号与 MIRROW 已确认的活动记录。
               </p>
             </>
           )}

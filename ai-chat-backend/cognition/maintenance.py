@@ -94,8 +94,13 @@ def status():
     visible = {k: state[k] for k in ("id", "status", "source_date", "started_at", "completed_at", "message", "items", "lanes", "memory_status", "wander_processed", "lane_errors", "lane_rejections", "failure_stage", "rejected_proposal_count", "discarded_review_count") if k in state}
     from .habit_natural_policy import status as habit_runtime_status
     from .habit_book_progress import MODE as integrated_habits
-    policy = ({'mode': integrated_habits, 'separate_model_calls': 0, 'completion_owner': 'book',
-               'checkpoint_days': [7, 28, 90], 'later_interval_days': 90}
+    from . import habit_book_materials, habit_context_sources
+    policy = ({'mode': integrated_habits, 'separate_model_calls': 'batched_per_due_packet',
+               'completion_owner': 'habit_batch',
+               'checkpoint_days': list(habit_book_materials.CHECKPOINT_DAYS),
+               'later_interval_days': habit_book_materials.LATER_INTERVAL_DAYS,
+               'neighbor_radius': habit_context_sources.DEFAULT_NEIGHBOR_RADIUS,
+               'batch_char_budget': habit_book_materials.HABIT_BATCH_CHAR_BUDGET}
               if state.get('habit_contract') == integrated_habits else habit_runtime_status())
     return {**current_lanes({**visible, **public_fields(state)}), 'habit_runtime_policy': policy}
 

@@ -167,7 +167,7 @@ def observed_tasks(state):
                     code = 'validation_rejected'
                 candidate = {'date': date, 'lane': lane, 'code': code,
                              'updated_at': d.get('completed_at') or d.get('started_at', '')}
-                if d.get('book_contract') == 'four-book-digestion-v1' and lane in {'self', 'interest'}:
+                if d.get('book_contract') in {'three-book-digestion-v1', 'four-book-digestion-v1'} and lane in {'self', 'interest'}:
                     candidate['shared_book_root'] = d['id']
                 iid = key(date, lane)
                 old = state['issues'].get(iid)

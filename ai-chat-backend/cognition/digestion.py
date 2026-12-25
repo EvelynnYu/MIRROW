@@ -29,14 +29,18 @@ def failure_code(exc, state):
     return 'call_failed'
 
 
-async def run(domain, llm, *, daily_id, source_date, session_id, prepare):
+async def run(domain, llm, *, daily_id, source_date, session_id, prepare, run_key=None):
     async with _lock:
-        rid = maintenance.digest({'daily': daily_id, 'book': domain, 'contract': VERSION})
+        rid_payload = {'daily': daily_id, 'book': domain, 'contract': VERSION}
+        if run_key is not None:
+            rid_payload['run_key'] = run_key
+        rid = maintenance.digest(rid_payload)
         path = maintenance.folder() / 'digestion_runs' / (rid + '.json')
         state = json.loads(path.read_text('utf-8')) if path.exists() else {
             'id': rid, 'daily_id': daily_id, 'domain': domain, 'source_date': source_date,
             'session_id': session_id, 'contract': VERSION, 'material': prepare(), 'items': [],
-            'started_at': datetime.now().astimezone().isoformat()}
+            'started_at': datetime.now().astimezone().isoformat(),
+            **({'run_key': run_key} if run_key is not None else {})}
         def save():
             books.atomic_text(path, json.dumps(state, ensure_ascii=False))
         if state.get('status') in ('completed', 'completed_with_rejections'):

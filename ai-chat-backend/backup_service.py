@@ -4,7 +4,7 @@ from datetime import datetime, timedelta
 import json
 import csv
 import os
-from pathlib import Path
+from pathlib import Path, PurePosixPath
 import re
 import shutil
 import sqlite3
@@ -14,7 +14,7 @@ import time
 import uuid
 
 from backup_files import BackupError, backup_lock, plain_path, tree_files, verify_files, remove_candidate, digest
-from backup_sources import sources, DATABASE_SUFFIXES
+from backup_sources import sources, media_sources, DATABASE_SUFFIXES
 from backup_legacy import read_legacy, RUNTIME_NAME
 from sqlite_backup import backup_sqlite
 
@@ -25,6 +25,10 @@ PENDING = '.pending_unified_'
 LOCK = '.daily_backup.lock'  # Retain the existing scheduled-job lock during the transition.
 DEFAULT_ROOT = Path('MIRROW_backup')
 PRECHANGE = 'prechange_latest'
+DAILY_RETENTION_DAYS = 3
+MEDIA_MIRROR = 'media_mirror'
+MEDIA_MANIFEST = 'media_mirror_manifest.json'
+MEDIA_DELETE_GRACE_DAYS = 7
 OPERATION_KINDS = {'world_retry', 'other_preview'}
 
 
@@ -159,7 +163,7 @@ def _scan(root, now):
 
 def _rotate(root, valid, now, current=None):
     """Consume this run's verification results once, then check identity before removal."""
-    cutoff = now.date() - timedelta(days=6)
+    cutoff = now.date() - timedelta(days=DAILY_RETENTION_DAYS - 1)
     days, short = set(), 0
     keep, remove = [], []
     def scope_rank(item):
@@ -244,6 +248,136 @@ def _backup_changed_databases(repo, root, databases):
                 total_bytes=size, failures=[])
 
 
+def _sync_media_mirror(repo, root, now):
+    """Maintain one incremental mirror of static media with delayed deletion."""
+    files, present, absent = media_sources(repo)
+    mirror = plain_path(root / MEDIA_MIRROR)
+    if not files and not mirror.exists():
+        return dict(path=str(mirror), total_files=0, total_bytes=0, copied_files=0,
+                    copied_bytes=0, reused_files=0, pruned_files=0, pending_prune_files=0)
+    mirror.mkdir(exist_ok=True)
+    _private_directory(mirror)
+    manifest_path = plain_path(mirror / MEDIA_MANIFEST)
+    prev_by_path = {}
+    if manifest_path.is_file():
+        prev_data = json.loads(manifest_path.read_text(encoding='utf-8'))
+        prev_present = prev_data.get('present_sources', [])
+        prev_absent = prev_data.get('absent_sources', [])
+        if (set(prev_present + prev_absent) == set(present + absent)
+                and (set(prev_present) - set(present))):
+            raise BackupError('previous_media_source_unavailable')
+        for entry in prev_data.get('files', []):
+            if isinstance(entry, dict) and isinstance(entry.get('path'), str):
+                prev_by_path[entry['path']] = entry
+
+    new_entries = []
+    total_bytes = copied_files = copied_bytes = reused_files = pruned_files = pending_prune_files = 0
+    for source, relative, _ in files:
+        source = plain_path(source)
+        st = source.stat()
+        target = plain_path(mirror / relative)
+        if not target.is_relative_to(mirror):
+            raise BackupError('invalid_file_path')
+        prev = prev_by_path.get(relative)
+        reused = False
+        if (prev is not None and prev.get('missing_since') is None
+                and isinstance(prev.get('sha256'), str) and len(prev['sha256']) == 64
+                and target.is_file()):
+            target_st = target.stat()
+            if (target_st.st_size == st.st_size == prev.get('bytes')
+                    and prev.get('source_mtime_ns') == st.st_mtime_ns
+                    and prev.get('target_mtime_ns') == target_st.st_mtime_ns):
+                new_entries.append(dict(
+                    path=relative, bytes=target_st.st_size,
+                    source_mtime_ns=st.st_mtime_ns, target_mtime_ns=target_st.st_mtime_ns,
+                    sha256=prev['sha256'],
+                ))
+                total_bytes += target_st.st_size
+                reused_files += 1
+                reused = True
+        if not reused:
+            target.parent.mkdir(parents=True, exist_ok=True)
+            for temporary in target.parent.glob(f'.{target.name}.*.tmp'):
+                if re.fullmatch(rf'\.{re.escape(target.name)}\.[0-9a-f]{{32}}\.tmp', temporary.name):
+                    plain_path(temporary).unlink()
+            temporary = target.parent / f'.{target.name}.{uuid.uuid4().hex}.tmp'
+            try:
+                shutil.copy2(source, temporary)
+                sha = digest(temporary)
+                tmp_st = temporary.stat()
+                temporary.replace(target)
+            finally:
+                if temporary.exists():
+                    temporary.unlink()
+            new_entries.append(dict(
+                path=relative, bytes=tmp_st.st_size,
+                source_mtime_ns=st.st_mtime_ns, target_mtime_ns=tmp_st.st_mtime_ns,
+                sha256=sha,
+            ))
+            total_bytes += tmp_st.st_size
+            copied_files += 1
+            copied_bytes += tmp_st.st_size
+
+    current_paths = {entry['path'] for entry in new_entries}
+    for relative, prev in sorted(prev_by_path.items()):
+        if relative in current_paths:
+            continue
+        target = plain_path(mirror / relative)
+        if not target.is_relative_to(mirror):
+            raise BackupError('invalid_file_path')
+        if not target.is_file():
+            continue
+        missing_since = prev.get('missing_since')
+        missed_at = None
+        if isinstance(missing_since, str):
+            try:
+                parsed = datetime.fromisoformat(missing_since)
+                if parsed.tzinfo is None:
+                    missed_at = parsed
+            except ValueError:
+                missed_at = None
+        if missed_at is not None and now - missed_at > timedelta(days=MEDIA_DELETE_GRACE_DAYS):
+            target.unlink()
+            parent = target.parent
+            while parent != mirror and parent.is_relative_to(mirror):
+                try:
+                    parent.rmdir()
+                except OSError:
+                    break
+                parent = parent.parent
+            pruned_files += 1
+            continue
+        target_st = target.stat()
+        new_entries.append(dict(
+            path=relative, bytes=target_st.st_size,
+            source_mtime_ns=prev.get('source_mtime_ns'), target_mtime_ns=target_st.st_mtime_ns,
+            sha256=prev.get('sha256'), missing_since=missing_since or now.isoformat(),
+        ))
+        total_bytes += target_st.st_size
+        pending_prune_files += 1
+
+    manifest_data = dict(
+        producer='mirrow_media_mirror', format_version=1,
+        updated_at=now.isoformat(), present_sources=present, absent_sources=absent,
+        file_count=len(new_entries), total_bytes=total_bytes, files=new_entries,
+    )
+    for temporary in mirror.glob(f'.{MEDIA_MANIFEST}.*.tmp'):
+        if re.fullmatch(rf'\.{re.escape(MEDIA_MANIFEST)}\.[0-9a-f]{{32}}\.tmp', temporary.name):
+            plain_path(temporary).unlink()
+    temporary_manifest = mirror / f'.{MEDIA_MANIFEST}.{uuid.uuid4().hex}.tmp'
+    try:
+        temporary_manifest.write_text(json.dumps(manifest_data, ensure_ascii=False, indent=2), encoding='utf-8')
+        temporary_manifest.replace(manifest_path)
+    finally:
+        if temporary_manifest.exists():
+            temporary_manifest.unlink()
+    return dict(
+        path=str(mirror), total_files=len(new_entries), total_bytes=total_bytes,
+        copied_files=copied_files, copied_bytes=copied_bytes, reused_files=reused_files,
+        pruned_files=pruned_files, pending_prune_files=pending_prune_files,
+    )
+
+
 def _create_daily_locked(repo, root, memory, now):
     pending_failures = _pending_cleanup(root, now)
     valid, scan_failures = _scan(root, now)
@@ -284,7 +418,8 @@ def _create_daily_locked(repo, root, memory, now):
                         started_at=now.isoformat(), completed_at=(now + timedelta(seconds=time.monotonic()-start)).isoformat(),
                         present_sources=present, absent_sources=absent, files=entries,
                         file_count=len(entries), total_bytes=sum(e['bytes'] for e in entries),
-                        database_consistency='sqlite_online_backup', cross_source_atomic=False)
+                        database_consistency='sqlite_online_backup', cross_source_atomic=False,
+                        media_mirror=MEDIA_MIRROR)
         (pending / MANIFEST).write_text(json.dumps(manifest, ensure_ascii=False, indent=2), encoding='utf-8')
         verify_files(pending, manifest)
         pending.rename(final)
@@ -294,10 +429,12 @@ def _create_daily_locked(repo, root, memory, now):
     item = dict(path=final, stamp=now.replace(microsecond=0), completed=datetime.fromisoformat(manifest['completed_at']),
                 kind='daily', operation=None, size=manifest['total_bytes'], signature=_signature(final))
     _, after = _rotate(root, valid + [item], now, final)
+    media_result = _sync_media_mirror(repo, root, now)
     return dict(path=str(final), total_bytes=item['size'], reused=False,
                 removed=before['removed']+after['removed'], removed_paths=before['removed_paths']+after['removed_paths'],
                 released_bytes=before['released_bytes']+after['released_bytes'],
-                failures=pending_failures+scan_failures+before['failures']+after['failures'])
+                failures=pending_failures+scan_failures+before['failures']+after['failures'],
+                media_mirror=media_result)
 
 
 def create_backup(repo, root, memory, *, kind='daily', operation=None, databases=None, now=None):
@@ -367,6 +504,36 @@ def restore_backup(directory, target):
         if directory.name != PRECHANGE:
             shutil.copy2(directory / MANIFEST, target / MANIFEST)
             verify_files(target, data)
+        media_files = 0
+        if directory.name != PRECHANGE and data.get('media_mirror') == MEDIA_MIRROR:
+            mirror = plain_path(root / MEDIA_MIRROR)
+            mirror_manifest = plain_path(mirror / MEDIA_MANIFEST)
+            if mirror_manifest.is_file():
+                media_data = json.loads(mirror_manifest.read_text(encoding='utf-8'))
+                if (not isinstance(media_data, dict) or media_data.get('producer') != 'mirrow_media_mirror'
+                        or not isinstance(media_data.get('files'), list)):
+                    raise BackupError('unverified_media_manifest')
+                for entry in media_data['files']:
+                    if not isinstance(entry, dict) or entry.get('missing_since') is not None:
+                        continue
+                    name = entry.get('path')
+                    if not isinstance(name, str) or '\\' in name or ':' in name:
+                        raise BackupError('invalid_file_path')
+                    parts = PurePosixPath(name)
+                    if parts.is_absolute() or name != parts.as_posix() or '..' in parts.parts or not parts.parts:
+                        raise BackupError('invalid_file_path')
+                    src_media = plain_path(mirror / name)
+                    if (not src_media.is_relative_to(mirror) or not src_media.is_file()
+                            or src_media.stat().st_size != entry.get('bytes')
+                            or digest(src_media) != entry.get('sha256')):
+                        raise BackupError('changed_media_snapshot')
+                    dest = plain_path(output / name)
+                    if not dest.is_relative_to(output):
+                        raise BackupError('invalid_file_path')
+                    if not dest.exists():
+                        dest.parent.mkdir(parents=True, exist_ok=True)
+                        shutil.copy2(src_media, dest)
+                        media_files += 1
         databases = 0
         for name in files:
             path = output / name
@@ -378,4 +545,7 @@ def restore_backup(directory, target):
                 finally:
                     db.close()
                 databases += 1
-    return dict(target=str(target), files=len(files), databases=databases, verified=True)
+    result = dict(target=str(target), files=len(files), databases=databases, verified=True)
+    if media_files:
+        result['media_files'] = media_files
+    return result

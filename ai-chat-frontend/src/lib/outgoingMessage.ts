@@ -2,8 +2,8 @@ import type {Message, ImageAttachment} from '../types';
 
 export class OutgoingPreparationError extends Error {
   readonly cause: unknown;
-  constructor(cause: unknown) {
-    super('发送前准备未完成');
+  constructor(cause: unknown, message = '发送前准备未完成') {
+    super(message);
     this.name = 'OutgoingPreparationError';
     this.cause = cause;
   }
@@ -70,11 +70,13 @@ export function prepareOutgoingMessage(draft: ReturnType<typeof createOutgoingDr
   publish: (message: Message) => void;
   discard: (id: string) => void;
   preparing: (active: boolean) => void;
+  handoff?: () => Promise<void>;
 }): Promise<Message> {
   operations.publish(draft.message);
   operations.preparing(true);
   return (async () => {
     try {
+      if (operations.handoff) await operations.handoff();
       const ready = await draft.encode();
       operations.publish(ready);
       return ready;

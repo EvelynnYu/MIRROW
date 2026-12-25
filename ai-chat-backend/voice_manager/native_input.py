@@ -123,10 +123,37 @@ def prepare_voice_turn(attachment, prosody, profile_id, message_id='', *, root=N
     if not attachment:
         return None, attachment, prosody or {}
     from main_model_profiles import get_main_model_profiles
-    profile = get_main_model_profiles().get(profile_id)
+    from api_sources.availability import readiness
+    from api_sources.trusted_media import (
+        get_trusted_media_policy,
+        is_profile_trusted_for,
+        resolve_trusted_chain,
+    )
+
+    profiles = get_main_model_profiles()
+    profile = profiles.get(profile_id)
+    policy = get_trusted_media_policy()
     reason = 'audio_route_unverified'
     parts = []
-    if profile and profile.available and profile.supports_audio:
+    trusted_audio = False
+    allow_audio = False
+
+    if policy.audio_enabled:
+        if profile and is_profile_trusted_for(profile_id, 'audio', profiles=profiles):
+            allow_audio = True
+        else:
+            trusted_candidates = resolve_trusted_chain('audio', profiles=profiles)
+            if any(readiness(src, terminal=True)['eligible'] for src in trusted_candidates):
+                allow_audio = True
+                trusted_audio = True
+            elif policy.audio_fallback == 'fallback_current' and profile and profile.available and profile.supports_audio:
+                allow_audio = True
+            elif policy.audio_fallback == 'block':
+                reason = 'trusted_audio_unavailable'
+    elif profile and profile.available and profile.supports_audio:
+        allow_audio = True
+
+    if allow_audio:
         try:
             url = str(attachment.get('path') or '')
             match = re.fullmatch(r'/voice/user/([A-Za-z0-9_-]+\.wav)', url)
@@ -142,15 +169,19 @@ def prepare_voice_turn(attachment, prosody, profile_id, message_id='', *, root=N
             reason = ''
         except (OSError, ValueError, wave.Error, EOFError, subprocess.SubprocessError) as exc:
             reason = str(exc) if isinstance(exc, ValueError) and str(exc).startswith('audio_') else 'audio_unreadable'
-    mode = 'native' if parts else 'transcript'
+    mode = 'native_trusted' if (parts and trusted_audio) else ('native' if parts else 'transcript')
     saved = copy.deepcopy(attachment)
     saved['input_preparation'] = mode
     saved['input_reason'] = reason
-    record_mode(profile_id=profile_id, message_id=message_id, mode='prepared_' + mode, reason=reason)
+    record_mode(profile_id=profile_id, message_id=message_id, mode='prepared_' + ('native' if parts else 'transcript'), reason=reason)
     if parts:
         from .voice_cochlea import set_current_prosody
         set_current_prosody(None)
-    return {'parts': parts, 'note': NATIVE_NOTE if parts else FALLBACK_NOTE}, saved, {} if parts else prosody or {}
+    return {
+        'parts': parts,
+        'note': NATIVE_NOTE if parts else FALLBACK_NOTE,
+        'trusted_audio': bool(parts and trusted_audio),
+    }, saved, {} if parts else prosody or {}
 
 
 def attach_audio(user_input, plan):

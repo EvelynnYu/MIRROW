@@ -148,8 +148,6 @@ def migrate(conn) -> List[str]:
         ("home_radius_m", "INTEGER DEFAULT 200"),
         ("work_radius_m", "INTEGER DEFAULT 200"),
         ("amap_api_key", "TEXT"),
-        ("hr_device_mac", "TEXT"),
-        ("hr_device_name", "TEXT"),
         ("home_wifi_ssids", "TEXT"),  # JSON array of home WiFi SSIDs
     ]
     for col_name, col_type in schedule_gps_cols:

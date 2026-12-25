@@ -380,10 +380,6 @@ class WanderRuntimeRunner:
         finally:
             focus.release(owner)
 
-    async def execute_idle_xhs_interactions(self, work: dict) -> dict:
-        from .xhs_interaction_runtime import execute_idle
-        return await execute_idle(self, work)
-
     async def _execute_social_visit(self, *, session_id: str, activity_reason: str,
                                     source_turn_id: str, initial_request: dict | None,
                                     trigger: str) -> dict:
@@ -524,7 +520,7 @@ class WanderRuntimeRunner:
                                source_turn_id: str = '', task=None) -> dict:
         from .xhs_chat_runtime import execute_chat_task
         return await execute_chat_task(self, session_id=session_id, instruction=instruction,
-                                       source_turn_id=source_turn_id, task=task)
+                                       source_turn_id=source_turn_id, prepared_task=task)
 
     @ordinary
     async def tick(self, *, only_run_id: str = "") -> RunnerTickResult:
@@ -752,6 +748,8 @@ class WanderRuntimeRunner:
                 )
                 return None
             wish_results = self.wish_commit.commit(node.node_id)
+            from cognition.self_reflection_cognition import commit_node_self_book
+            commit_node_self_book(self.store, node.node_id)
             await self._notify_wish_board_if_needed(
                 bundle.plan.session_id, node.node_id, wish_results
             )
@@ -765,6 +763,7 @@ class WanderRuntimeRunner:
 
         execution = await self.executor.execute(node.node_id, decision_context=bundle.decision)
         refreshed_activity = self.store.get_activity(node.activity_id)
+        event_type = EventType(refreshed_activity['activity_type'])
         if execution.status == NodeExecutionStatus.WAITING_EXTERNAL:
             due = execution.side_effect_refs.get("expected_completion_at")
             delay = self._delay_until(due) if due else 60.0
@@ -904,6 +903,8 @@ class WanderRuntimeRunner:
                 return None
             if event_type == EventType.SELF_REFLECTION:
                 wish_results = self.wish_commit.commit(node["node_id"])
+                from cognition.self_reflection_cognition import commit_node_self_book
+                commit_node_self_book(self.store, node["node_id"])
                 await self._notify_wish_board_if_needed(
                     bundle.plan.session_id, node["node_id"], wish_results
                 )
@@ -1046,22 +1047,6 @@ class WanderRuntimeRunner:
         self.store.merge_node_side_effect_refs(
             node_id, {"music_library_action": receipt},
         )
-
-    def _apply_xhs_post_action(self, node_id: str, review: NodeReviewDecision, activity: dict) -> None:
-        """Commit AI's explicit local keep decision once, with a recoverable receipt."""
-        if not review.keep_post or not activity or activity.get("activity_type") != EventType.BROWSE_XIAOHONGSHU.value:
-            return
-        try:
-            from xhs_posts.store import XhsPostStore
-            action = XhsPostStore(self.store.db_path).save_from_node(
-                node_id, reason=review.keep_post_reason or review.reflection,
-                idempotency_key="wander-keep:" + node_id,
-            )
-            receipt = {"status": "completed", "action_id": action["action_id"],
-                       "post_key": action["post_key"], "changed": bool(action["changed"])}
-        except Exception as exc:
-            receipt = {"status": "error", "error": f"{type(exc).__name__}: {str(exc)[:180]}"}
-        self.store.merge_node_side_effect_refs(node_id, {"xhs_post_action": receipt})
 
     def _complete_review(
         self,
@@ -1434,7 +1419,7 @@ class WanderRuntimeRunner:
                 keep_post=bool(raw.get("keep_post")),
                 share_to_user=bool(raw.get("share_to_user")),
                 keep_post_reason=str(raw.get("keep_post_reason") or ""),
-                comment_text=str(raw.get("comment_text") or ""),
+                comment_text=raw.get('comment_text') if isinstance(raw.get('comment_text'), str) else '',
                 emotion_effect=_normalize_effect(effect),
                 continue_activity=bool(raw.get("continue_activity", True)),
                 abort_reason=str(raw.get("abort_reason") or ""),

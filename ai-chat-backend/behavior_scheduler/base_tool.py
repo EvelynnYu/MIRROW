@@ -33,6 +33,8 @@ class BaseTool(ABC):
     pro_guide: str = ""  # AI 唯一的静态自然语言使用引导，由 tool_guidance 统一渲染；参数留在 schema
     parameters_schema: Dict[str, Any] = {}  # 参数schema
     single_use: bool = False  # True 时每轮对话只能执行一次（如 send_voice）
+    single_use_success_only: bool = False  # True 时仅成功执行计入 single_use / max_calls_per_round
+    max_calls_per_round: int = 0  # > 0 时限制每轮最多执行次数（不同参数放行，同参数由签名去重拦截）
     visible_to_pro: bool = True  # False = 对 Pro/Flash 隐藏，仅内部使用（如 eyes 的子工具）
     ui_only_result: bool = False  # 整个工具的结果只进入挂载条
     ui_only_actions = frozenset()  # 仅指定 action 的结果只进入挂载条

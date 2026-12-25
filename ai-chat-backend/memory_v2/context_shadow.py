@@ -180,6 +180,40 @@ class MemoryV2ContextShadow:
         if self.semantic_index is not None:
             self.semantic_index.close()
 
+    def collect_reachable_semantic_cache_texts(self) -> tuple[str, ...]:
+        """Collect current source-backed texts whose derived vectors belong in semantic_text_cache."""
+        from .episode_node_reading import load_episode_node_read_model
+
+        documents = self.index.load_documents()
+        texts: list[str] = []
+        seen: set[str] = set()
+
+        def add(value: str) -> None:
+            if value and value not in seen:
+                seen.add(value)
+                texts.append(value)
+
+        for doc in documents:
+            if doc.semantic_text:
+                add(doc.semantic_text)
+            if doc.topics or doc.keywords:
+                add("\n".join((*doc.topics, *doc.keywords)))
+
+        node_model = load_episode_node_read_model(self)
+        for body in node_model.prewarmed_bodies.values():
+            add(body)
+        return tuple(texts)
+
+    def prune_semantic_text_cache(self, *, vacuum_incremental: bool = True) -> dict[str, int]:
+        """Prune unreachable derived vectors from semantic_text_cache without deleting sources."""
+        if self.semantic_index is None:
+            return {"before_count": 0, "deleted_count": 0, "after_count": 0}
+        reachable = self.collect_reachable_semantic_cache_texts()
+        return self.semantic_index.prune_unreachable_text_cache(
+            reachable,
+            vacuum_incremental=vacuum_incremental,
+        )
+
     def prewarm(self) -> ContextShadowObservation:
         """Materialize read models and optional vectors outside the chat path."""
 
@@ -1393,9 +1427,75 @@ def _annotate_out_of_window_projection(
         f"[时段外相近记忆｜昨晚夜间时段未找到匹配，以下为同日（{_human_date(target_date)}）"
         f"其他时段{time_note}的相关记录，真实时间如下，供核对]"
     )
-    if len(header) + 2 + len(projection.text) > projection.hard_char_limit:
-        return projection, sorted_times
-    return replace(projection, text=header + "\n\n" + projection.text), sorted_times
+    short_header = f"[昨晚未找到；以下是昨日其他时段记录{time_note}]"
+    if len(header) + 2 + len(projection.text) <= projection.hard_char_limit:
+        return replace(projection, text=header + "\n\n" + projection.text), sorted_times
+    if len(short_header) + 2 + len(projection.text) <= projection.hard_char_limit:
+        return replace(projection, text=short_header + "\n\n" + projection.text), sorted_times
+
+    chosen_header = (
+        header if projection.hard_char_limit >= len(header) + 2 + 80 else short_header
+    )
+    if projection.hard_char_limit - len(chosen_header) - 2 < 20:
+        chosen_header = short_header
+    body_budget = projection.hard_char_limit - len(chosen_header) - 2
+    if body_budget <= 0:
+        return (
+            replace(
+                projection,
+                text=chosen_header[:max(0, projection.hard_char_limit)],
+                truncated=True,
+            ),
+            sorted_times,
+        )
+
+    if body_budget >= 600 and not projection.routed_materials and execution.result.hits:
+        rendered_by_doc = {
+            (doc.source_layer, doc.document_id): doc
+            for doc in getattr(projection, "rendered_event_documents", ())
+        }
+        hits_by_doc = {
+            (hit.document.source_layer, hit.document.document_id): hit
+            for hit in execution.result.hits
+        }
+        kept_hits = []
+        for doc_key in projection.rendered_documents:
+            hit = hits_by_doc.get(doc_key)
+            if hit is None:
+                continue
+            rendered_doc = rendered_by_doc.get(doc_key)
+            kept_hits.append(replace(hit, document=rendered_doc) if rendered_doc is not None else hit)
+        if kept_hits:
+            default_policy = RecallContextPolicy()
+            rebuilt = build_recall_context(
+                replace(execution.result, hits=tuple(kept_hits)),
+                execution.evidence,
+                policy=RecallContextPolicy(
+                    max_summary_chars=min(default_policy.max_summary_chars, body_budget),
+                    max_total_chars=body_budget,
+                    private_dialogue=bool(execution.query.private_dialogue),
+                ),
+            )
+            if rebuilt.rendered_hit_count > 0 and rebuilt.text and len(rebuilt.text) <= body_budget:
+                return (
+                    replace(
+                        rebuilt,
+                        text=chosen_header + "\n\n" + rebuilt.text,
+                        hard_char_limit=projection.hard_char_limit,
+                        truncated=True,
+                    ),
+                    sorted_times,
+                )
+
+    trimmed = (
+        (projection.text[:body_budget - 1].rstrip() + "…")
+        if body_budget > 1
+        else projection.text[:body_budget]
+    )
+    return replace(projection, text=chosen_header + "\n\n" + trimmed, truncated=True), sorted_times
+
+
+_OUT_OF_WINDOW_HEADER_RESERVE = 120
 
 
 def recall_context_from_environment(
@@ -1544,12 +1644,19 @@ def recall_context_from_environment(
                         *_source_quarantine_message_ids,
                         *(str(message_id) for message_id in exclude_message_ids if str(message_id)),
                     )))
+                    default_policy = RecallContextPolicy()
+                    fb_total_budget = max(600, default_policy.max_total_chars - _OUT_OF_WINDOW_HEADER_RESERVE)
                     fb_obs, fb_exec, fb_proj = service.observe_with_trace(
                         query_text,
                         reference_date=reference_date,
                         current_message_id=current_message_id,
                         excluded_message_ids=fb_excluded,
-                        context_policy=RecallContextPolicy(inline_original_images=True, private_dialogue=True),
+                        context_policy=RecallContextPolicy(
+                            max_summary_chars=min(default_policy.max_summary_chars, fb_total_budget),
+                            max_total_chars=fb_total_budget,
+                            inline_original_images=True,
+                            private_dialogue=True,
+                        ),
                         relax_required_hours=True,
                         update_session_cache=False,
                     )
@@ -1615,6 +1722,7 @@ def recall_context_from_environment(
                             event_rerank=merged_rerank,
                             rendered_chars=len(projection.text),
                             rendered_hit_count=projection.rendered_hit_count,
+                            truncated=projection.truncated,
                             duration_ms=observation.duration_ms + (perf_counter() - fb_started) * 1000,
                         )
                         fb_outcome = "rescued"

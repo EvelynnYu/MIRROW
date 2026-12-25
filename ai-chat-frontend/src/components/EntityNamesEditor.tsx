@@ -15,13 +15,24 @@ export default function EntityNamesEditor({onDirtyChange}:{onDirtyChange:(dirty:
       setEntities(values);
       const first = Object.values(values)[0];
       if (first) select(first);
-      setStatus(first ? '' : '尚无外部实体，请先在他者书登记人物。');
+      setStatus(first ? '' : '暂无可编辑称呼的人物。');
     }).catch(error=>{if(active)setStatus(error.message);});
     return ()=>{active=false;};
   }, []);
   const changed = () => {setDirty(true);onDirtyChange(true);setStatus('');};
   const names = Array.from(new Set(aliases.split(/\r?\n/).map(x=>x.trim()).filter(Boolean)));
   const entity = entities[id];
+  const norm = (value:string) => value.normalize('NFKC').trim().toLowerCase();
+  const sharedHints = entity && id !== 'human'
+    ? Array.from(new Set([entity.name, ...names])).flatMap(term => {
+        const key = norm(term);
+        if (!key) return [];
+        const peers = Object.values(entities)
+          .filter(other => other.id !== id && other.id !== 'human' && [other.name, ...(other.aliases || [])].some(n => norm(n) === key))
+          .map(other => other.name);
+        return peers.length ? [`「${term}」同时也是 ${peers.join('、')} 的称呼`] : [];
+      })
+    : [];
   return <section className="entity-names-editor" aria-label="人物称呼">
     <p>同一个人使用同一份实体档案。这里的别名用于认知与检索，不修改连接权限、历史原文，也不合并已有实体。</p>
     <form onSubmit={async event=>{
@@ -33,7 +44,7 @@ export default function EntityNamesEditor({onDirtyChange}:{onDirtyChange:(dirty:
       } catch(error) {setStatus(error instanceof Error ? error.message : '未确认保存成功');}
       finally {setBusy(false);}
     }}>
-      <label>人物<select disabled={busy || !entity} value={id} onChange={event=>{
+      <label>人物<select aria-label="人物" disabled={busy || !entity} value={id} onChange={event=>{
         if(dirty && !window.confirm('切换人物会放弃未保存的称呼，继续？')) return;
         select(entities[event.target.value]);setStatus('');
       }}>{Object.values(entities).map(e=><option value={e.id} key={e.id}>{e.name}</option>)}</select></label>
@@ -47,6 +58,7 @@ export default function EntityNamesEditor({onDirtyChange}:{onDirtyChange:(dirty:
           <option value="">不指定</option>{Array.from(new Set([entity.name,...names])).map(n=><option key={n} value={n}>{n}</option>)}
         </select></label>
         <small>常用称呼作为客观身份资料提供给 AI，不强制每句使用同一种叫法。家庭成员请分别编辑，不要互填成别名。</small>
+        {sharedHints.length > 0 && <small role="note">同名提示：{sharedHints.join('；')}。仍可保存；聊到同名时 AI 会结合上下文分辨。</small>}
         <button type="submit" disabled={busy || !dirty}>{busy?'保存中…':'保存称呼'}</button>
       </>}
     </form>
