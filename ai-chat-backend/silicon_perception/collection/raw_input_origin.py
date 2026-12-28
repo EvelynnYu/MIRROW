@@ -161,19 +161,27 @@ class _WNDCLASSW(ctypes.Structure):
     ]
 
 
+def _windows_available() -> bool:
+    return (
+        sys.platform == "win32"
+        and hasattr(ctypes, "windll")
+        and hasattr(ctypes, "WINFUNCTYPE")
+    )
+
+
 # WNDPROC callback reference is held on every tracker instance as well as in
 # the closure; ctypes must not garbage-collect it while the window exists.
-_WNDPROC = ctypes.WINFUNCTYPE(
-    ctypes.c_ssize_t,
-    wintypes.HWND,
-    wintypes.UINT,
-    wintypes.WPARAM,
-    wintypes.LPARAM,
+_WNDPROC = (
+    ctypes.WINFUNCTYPE(
+        ctypes.c_ssize_t,
+        wintypes.HWND,
+        wintypes.UINT,
+        wintypes.WPARAM,
+        wintypes.LPARAM,
+    )
+    if _windows_available()
+    else None
 )
-
-
-def _windows_available() -> bool:
-    return sys.platform == "win32" and hasattr(ctypes, "windll")
 
 
 class RawInputOriginTracker:
@@ -554,6 +562,8 @@ class RawInputOriginTracker:
         self._user32.GetRawInputDeviceInfoW.restype = ctypes.c_int
 
     def _create_message_window(self) -> None:
+        if _WNDPROC is None:
+            raise OSError("WINFUNCTYPE unavailable")
         hinstance = self._kernel32.GetModuleHandleW(None)
         self._class_name = f"MIRROW.RawInput.{os.getpid()}.{id(self)}"
 

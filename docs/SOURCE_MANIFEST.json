@@ -1,6 +1,6 @@
 {
-  "frozen_at_utc": "2026-12-28T13:57:59.237777+00:00",
-  "baseline_commit": "3ba76d67a36644fdfd66da26178854aa46b55cd9",
+  "frozen_at_utc": "2026-12-28T14:35:19.533735+00:00",
+  "baseline_commit": "c87b64630704c334037ac929f95626861d4866c1",
   "method": "SHA-256 of files in the Git source archive, excluding this manifest. Comparison is by path and bytes against the previous public commit.",
   "files": [
     {
@@ -35,8 +35,8 @@
     },
     {
       "path": "README.md",
-      "bytes": 8169,
-      "sha256": "61a0aadd44b1c0032b1b3fa7bc5bfa3d808991b07f26691c70eb35e2bbc9f347",
+      "bytes": 8650,
+      "sha256": "32e3e91f3fab337a0b3db90975c58c1dc3f170864e687cfee25d1cc9627b04c8",
       "comparison": "updated"
     },
     {
@@ -109,7 +109,7 @@
       "path": "ai-chat-backend/affect/open_loop.py",
       "bytes": 9356,
       "sha256": "71a66586b19dca5df4a0d4a804d2652f6c66e0ccb9127a82bd7ad804a8f72f82",
-      "comparison": "updated"
+      "comparison": "unchanged"
     },
     {
       "path": "ai-chat-backend/affect/parser.py",
@@ -151,7 +151,7 @@
       "path": "ai-chat-backend/affect/service.py",
       "bytes": 151104,
       "sha256": "15caa06c68993abc18d175537f96a92e4264d9c4686e7edf5e1e650323079909",
-      "comparison": "updated"
+      "comparison": "unchanged"
     },
     {
       "path": "ai-chat-backend/affect/sidecar.py",
@@ -169,7 +169,7 @@
       "path": "ai-chat-backend/affect/store.py",
       "bytes": 117272,
       "sha256": "27feae5caf402d6fb86b1c4b0b418ae9a2504e7184cd3d46497a583e58f97637",
-      "comparison": "updated"
+      "comparison": "unchanged"
     },
     {
       "path": "ai-chat-backend/ambient_listening/__init__.py",
@@ -295,13 +295,13 @@
       "path": "ai-chat-backend/api_sources/catalog.py",
       "bytes": 11417,
       "sha256": "4e5f09460cca7900f8ada04259050af2b6dd40507ae3f8c1864df28e9f437bba",
-      "comparison": "updated"
+      "comparison": "unchanged"
     },
     {
       "path": "ai-chat-backend/api_sources/config.py",
       "bytes": 26265,
       "sha256": "0434beb91c4d685487bf90f24138444a790fa04501f4f37d5d9e94e8129a21f3",
-      "comparison": "updated"
+      "comparison": "unchanged"
     },
     {
       "path": "ai-chat-backend/api_sources/credentials.py",
@@ -361,7 +361,7 @@
       "path": "ai-chat-backend/api_sources/managed.py",
       "bytes": 3540,
       "sha256": "c0b8ce998109d34e14ce45e1ba20c0642198bf2076b71651925363dd857223b8",
-      "comparison": "updated"
+      "comparison": "unchanged"
     },
     {
       "path": "ai-chat-backend/api_sources/message_sources.py",
@@ -415,7 +415,7 @@
       "path": "ai-chat-backend/api_sources/persona_expression.py",
       "bytes": 15739,
       "sha256": "6225ffb60f8490471f660cc17bfc4667eaaa0001bf0851e725f7fe979826d9fb",
-      "comparison": "updated"
+      "comparison": "unchanged"
     },
     {
       "path": "ai-chat-backend/api_sources/policies.py",
@@ -445,7 +445,7 @@
       "path": "ai-chat-backend/api_sources/router.py",
       "bytes": 9533,
       "sha256": "d309011007d104f2fd2fb5c8c6b2da7397114e5551dc9bd3eb0b503bdf9011cb",
-      "comparison": "updated"
+      "comparison": "unchanged"
     },
     {
       "path": "ai-chat-backend/api_sources/runner.py",
@@ -793,13 +793,13 @@
       "path": "ai-chat-backend/behavior_scheduler/bookshelf_search.py",
       "bytes": 26779,
       "sha256": "0dd2397beda8b5abd9f449612be3aa96449ff78cfaf1d06b3758af012a6321a8",
-      "comparison": "updated"
+      "comparison": "unchanged"
     },
     {
       "path": "ai-chat-backend/behavior_scheduler/bookshelf_tool.py",
       "bytes": 35482,
       "sha256": "e12674fa20269db8b37bc3de79ca9ca12f8e11fe47a7600c1f002f6f792454b2",
-      "comparison": "updated"
+      "comparison": "unchanged"
     },
     {
       "path": "ai-chat-backend/behavior_scheduler/bookshelf_vector_cache.py",
@@ -859,7 +859,7 @@
       "path": "ai-chat-backend/behavior_scheduler/cloud_music_tool.py",
       "bytes": 26292,
       "sha256": "56c1cd87e5b425ac6e4f2fba029307c7cfa660aa7d9622ad0d7f145a276e4040",
-      "comparison": "updated"
+      "comparison": "unchanged"
     },
     {
       "path": "ai-chat-backend/behavior_scheduler/command_layer.py",
@@ -871,7 +871,7 @@
       "path": "ai-chat-backend/behavior_scheduler/craft_html_tool.py",
       "bytes": 6354,
       "sha256": "105e81960d0dcd6d7fe72b5b001be4c37f65f4a45a78c4fa434b22f2ffe6a245",
-      "comparison": "added"
+      "comparison": "unchanged"
     },
     {
       "path": "ai-chat-backend/behavior_scheduler/deep_recall_tool.py",
@@ -967,13 +967,13 @@
       "path": "ai-chat-backend/behavior_scheduler/recall_original.py",
       "bytes": 22985,
       "sha256": "532a6a514c0a55e892af9229dab4589d30c6251d17bf6c974c123c6195f813d3",
-      "comparison": "updated"
+      "comparison": "unchanged"
     },
     {
       "path": "ai-chat-backend/behavior_scheduler/recall_original_turns.py",
       "bytes": 8179,
       "sha256": "2046ce3e8cb26387aa4617564bd59be10863095bb19e4e6cdcdac4189b3d0c8b",
-      "comparison": "updated"
+      "comparison": "unchanged"
     },
     {
       "path": "ai-chat-backend/behavior_scheduler/receipt_text.py",
@@ -1045,7 +1045,7 @@
       "path": "ai-chat-backend/behavior_scheduler/tool_feedback.py",
       "bytes": 5260,
       "sha256": "031a9c19ccfeae966950630dac97e0700473ff4b65b86f2be71a15926ada54ff",
-      "comparison": "updated"
+      "comparison": "unchanged"
     },
     {
       "path": "ai-chat-backend/behavior_scheduler/tool_guidance.py",
@@ -1063,7 +1063,7 @@
       "path": "ai-chat-backend/behavior_scheduler/tools.py",
       "bytes": 68829,
       "sha256": "199b8bcb46a929f11e31dab3dbcddeec259d8d48e437f2da7ff88b63551d6677",
-      "comparison": "updated"
+      "comparison": "unchanged"
     },
     {
       "path": "ai-chat-backend/behavior_scheduler/vision_envelope.py",
@@ -1075,7 +1075,7 @@
       "path": "ai-chat-backend/behavior_scheduler/voice_tool.py",
       "bytes": 15862,
       "sha256": "b9080f490ee12785df844948d779641ec406ff193b25d3166b6ba848055a57c3",
-      "comparison": "updated"
+      "comparison": "unchanged"
     },
     {
       "path": "ai-chat-backend/behavior_scheduler/weather_tool.py",
@@ -1243,7 +1243,7 @@
       "path": "ai-chat-backend/cognition/books.py",
       "bytes": 17624,
       "sha256": "fb5de187a755ba3070bd110a784a28d1f037f73f20d20382c96277543f0a9f9f",
-      "comparison": "updated"
+      "comparison": "unchanged"
     },
     {
       "path": "ai-chat-backend/cognition/brief.py",
@@ -1387,7 +1387,7 @@
       "path": "ai-chat-backend/cognition/digestion.py",
       "bytes": 3950,
       "sha256": "c9eb7042c3d0fc3d81f40045289d9518ab68116536c07db044db2f3f7fb62931",
-      "comparison": "updated"
+      "comparison": "unchanged"
     },
     {
       "path": "ai-chat-backend/cognition/digestion_changes.py",
@@ -1399,7 +1399,7 @@
       "path": "ai-chat-backend/cognition/digestion_daily.py",
       "bytes": 15200,
       "sha256": "d2e446b7a1b14dab25f9d3eceb3fe421dae987f2b626d4e8a8789db04aeb629d",
-      "comparison": "updated"
+      "comparison": "unchanged"
     },
     {
       "path": "ai-chat-backend/cognition/digestion_habits.py",
@@ -1495,7 +1495,7 @@
       "path": "ai-chat-backend/cognition/habit_book_materials.py",
       "bytes": 13323,
       "sha256": "aed60a221a0dbf52bb3e959c1b9bc576b11bd6918f51f0fe1c5ddb4ec089d81e",
-      "comparison": "updated"
+      "comparison": "unchanged"
     },
     {
       "path": "ai-chat-backend/cognition/habit_book_progress.py",
@@ -1705,13 +1705,13 @@
       "path": "ai-chat-backend/cognition/maintenance.py",
       "bytes": 57755,
       "sha256": "2c3494921c1661c5bb2614764543dffb70ca8f84ef4e59cf383baa82159ad038",
-      "comparison": "updated"
+      "comparison": "unchanged"
     },
     {
       "path": "ai-chat-backend/cognition/maintenance_router.py",
       "bytes": 7310,
       "sha256": "28858007473903c1a24f8fb34b5645869d53710bb89ecb358818dc544f6f43f8",
-      "comparison": "updated"
+      "comparison": "unchanged"
     },
     {
       "path": "ai-chat-backend/cognition/maintenance_sources.py",
@@ -1861,7 +1861,7 @@
       "path": "ai-chat-backend/cognition/other_router.py",
       "bytes": 2817,
       "sha256": "d136e06038c9c24ac87ec30b342de3da1118ba3df1942cf897aab41aed59b09f",
-      "comparison": "updated"
+      "comparison": "unchanged"
     },
     {
       "path": "ai-chat-backend/cognition/other_temporal.py",
@@ -1939,7 +1939,7 @@
       "path": "ai-chat-backend/cognition/receipt_compaction.py",
       "bytes": 9301,
       "sha256": "b3bd1218660f2a4c823535b33b71f9beeaa33ef3d2ee42761295e2e0c62b6b86",
-      "comparison": "updated"
+      "comparison": "unchanged"
     },
     {
       "path": "ai-chat-backend/cognition/reference_candidates.py",
@@ -1969,7 +1969,7 @@
       "path": "ai-chat-backend/cognition/router.py",
       "bytes": 9749,
       "sha256": "e0836f952bfce68f9e2723aa453bafab0e85fc05bcfd92d8517c7aab62fe9a38",
-      "comparison": "updated"
+      "comparison": "unchanged"
     },
     {
       "path": "ai-chat-backend/cognition/self_reflection_cognition.py",
@@ -2047,7 +2047,7 @@
       "path": "ai-chat-backend/cognition/unread.py",
       "bytes": 1273,
       "sha256": "58e7a16e7def6a8aec72e1aa51a3c7ff7a738521f5197022a3be354c91746c8e",
-      "comparison": "updated"
+      "comparison": "unchanged"
     },
     {
       "path": "ai-chat-backend/cognition/wander_candidates.py",
@@ -2179,7 +2179,7 @@
       "path": "ai-chat-backend/context_builder/builder.py",
       "bytes": 95949,
       "sha256": "d3363dd456610d3b80775d02dba6fba189fca901f3b3ba5f87971905ca7c373e",
-      "comparison": "updated"
+      "comparison": "unchanged"
     },
     {
       "path": "ai-chat-backend/context_builder/calendar_brief.py",
@@ -2257,7 +2257,7 @@
       "path": "ai-chat-backend/context_builder/ingredients.py",
       "bytes": 66535,
       "sha256": "387366de2193a1fc298481ee1cca309704aedd7777cb56382f2b565288649a9c",
-      "comparison": "updated"
+      "comparison": "unchanged"
     },
     {
       "path": "ai-chat-backend/context_builder/inspection.py",
@@ -2293,7 +2293,7 @@
       "path": "ai-chat-backend/context_builder/provider_event_humanizer.py",
       "bytes": 21387,
       "sha256": "32cc574b95479c82c8d87a0d76e4c15de6d22aa6e6ee23812146613568f7cdc2",
-      "comparison": "updated"
+      "comparison": "unchanged"
     },
     {
       "path": "ai-chat-backend/context_builder/provider_presentation.py",
@@ -2347,19 +2347,19 @@
       "path": "ai-chat-backend/context_builder/text_utils.py",
       "bytes": 11930,
       "sha256": "05482559f8c6eaf3147bee0b56e469047d7e8e5ca900472fa5ec4e4ba796b8fc",
-      "comparison": "updated"
+      "comparison": "unchanged"
     },
     {
       "path": "ai-chat-backend/context_builder/tool_event_projection.py",
       "bytes": 9996,
       "sha256": "1db91b953cf38e6f991c85743017fe2f049def43b11a5c6c976a77fe7a65f7bd",
-      "comparison": "updated"
+      "comparison": "unchanged"
     },
     {
       "path": "ai-chat-backend/context_builder/wander_event_projection.py",
       "bytes": 22787,
       "sha256": "74a108539fcd121a049cb9b8d1a54c697fa28def08c28615c65b15f3f22d24f9",
-      "comparison": "updated"
+      "comparison": "unchanged"
     },
     {
       "path": "ai-chat-backend/context_builder/wander_narration.py",
@@ -2479,13 +2479,13 @@
       "path": "ai-chat-backend/day_end_issue_retry.py",
       "bytes": 11712,
       "sha256": "ec1b6deaf564bf0c82f1de16c507f575b8413a5124713e622529588cfc39f488",
-      "comparison": "updated"
+      "comparison": "unchanged"
     },
     {
       "path": "ai-chat-backend/day_end_issues.py",
       "bytes": 23693,
       "sha256": "066bfa71ba393c34ff36c5cefce217c9bf2d9191edd6039a7ff6c126d0ff0dee",
-      "comparison": "updated"
+      "comparison": "unchanged"
     },
     {
       "path": "ai-chat-backend/day_end_scheduling.py",
@@ -2515,7 +2515,7 @@
       "path": "ai-chat-backend/event_chronicle.py",
       "bytes": 108457,
       "sha256": "9191d3dfffa4a3ff446e6dbb5bd09309884e84a40cf9baa85ab5ba8992fe8fb4",
-      "comparison": "updated"
+      "comparison": "unchanged"
     },
     {
       "path": "ai-chat-backend/event_suggestion.py",
@@ -2563,7 +2563,7 @@
       "path": "ai-chat-backend/habit_radar/diagnostics.py",
       "bytes": 2627,
       "sha256": "60f028096bd4ca22ef29b54f2995fa3114b07ab8d53f73ec5386e0ff940b843e",
-      "comparison": "updated"
+      "comparison": "unchanged"
     },
     {
       "path": "ai-chat-backend/habit_radar/extraction.py",
@@ -2581,7 +2581,7 @@
       "path": "ai-chat-backend/habit_radar/frequency.py",
       "bytes": 13716,
       "sha256": "a875451f71df91d71c5316b0390cc02834413d27b50a84a60ddb8338606c5b43",
-      "comparison": "updated"
+      "comparison": "unchanged"
     },
     {
       "path": "ai-chat-backend/habit_radar/model_preview.py",
@@ -2731,7 +2731,7 @@
       "path": "ai-chat-backend/llm_client.py",
       "bytes": 65558,
       "sha256": "554c23b00d6e650ec5452cb0228cfebf6e0211d630c52791daabf871e65cab8a",
-      "comparison": "updated"
+      "comparison": "unchanged"
     },
     {
       "path": "ai-chat-backend/llm_usage.py",
@@ -2779,13 +2779,13 @@
       "path": "ai-chat-backend/main.py",
       "bytes": 252703,
       "sha256": "81c8a0551153d58335bbd9a11616678a33ba03672605ee6e7e4cf2fdb3eb0ba0",
-      "comparison": "updated"
+      "comparison": "unchanged"
     },
     {
       "path": "ai-chat-backend/main_model_profiles.py",
       "bytes": 17564,
       "sha256": "13ac6b1a9be8956aab63172acb94e96d67cfb786b887ebd7e58ac5807e0aed6f",
-      "comparison": "updated"
+      "comparison": "unchanged"
     },
     {
       "path": "ai-chat-backend/management_origin.py",
@@ -2911,7 +2911,7 @@
       "path": "ai-chat-backend/memory_v2/context_shadow.py",
       "bytes": 91148,
       "sha256": "7228fb5a21e2897e371cca759746a82d128e6abcb3aeb2effa562e92086040e9",
-      "comparison": "updated"
+      "comparison": "unchanged"
     },
     {
       "path": "ai-chat-backend/memory_v2/continuation_content.py",
@@ -3025,7 +3025,7 @@
       "path": "ai-chat-backend/memory_v2/conversational_cues.py",
       "bytes": 34226,
       "sha256": "79ac26464d020609f52d9bb380d757ceca5b3a1be4ef2e1fae9e0b0f42ce72b6",
-      "comparison": "updated"
+      "comparison": "unchanged"
     },
     {
       "path": "ai-chat-backend/memory_v2/dated_box_detail.py",
@@ -3037,7 +3037,7 @@
       "path": "ai-chat-backend/memory_v2/dated_day_fallback.py",
       "bytes": 12407,
       "sha256": "dd3137fe60555cbe6c85ac8c1f91a2b27639df3032fd680d6104ee11a307a006",
-      "comparison": "added"
+      "comparison": "unchanged"
     },
     {
       "path": "ai-chat-backend/memory_v2/dated_dialogue.py",
@@ -3211,7 +3211,7 @@
       "path": "ai-chat-backend/memory_v2/event_rerank.py",
       "bytes": 26151,
       "sha256": "44a774e502c7d2959967abaf35068473d9106646e1c792b525d31de1a0573f70",
-      "comparison": "updated"
+      "comparison": "unchanged"
     },
     {
       "path": "ai-chat-backend/memory_v2/experience_contract.py",
@@ -3367,19 +3367,19 @@
       "path": "ai-chat-backend/memory_v2/habit_evolution.py",
       "bytes": 14991,
       "sha256": "b0fd3e13dba22db12aeafb856e137e49a82f69b9e4ee7e4bebbcbcfc179fdb26",
-      "comparison": "added"
+      "comparison": "unchanged"
     },
     {
       "path": "ai-chat-backend/memory_v2/half_day_context.py",
       "bytes": 11704,
       "sha256": "07033b4f8e45315e87576aec7cc8674d43b0ae4eba5df6ce9040d5341c4d4eb3",
-      "comparison": "updated"
+      "comparison": "unchanged"
     },
     {
       "path": "ai-chat-backend/memory_v2/legacy_archive.py",
       "bytes": 6458,
       "sha256": "700b0fffc975ab9400412e53330cde265df34271ad232d8aabcda4f7426925de",
-      "comparison": "updated"
+      "comparison": "unchanged"
     },
     {
       "path": "ai-chat-backend/memory_v2/legacy_recall.py",
@@ -3391,7 +3391,7 @@
       "path": "ai-chat-backend/memory_v2/library.py",
       "bytes": 10462,
       "sha256": "d3481b5f84ebd709e0b91b9284dedd7d11d24e7c1d6534672b57f26d7cd34cd3",
-      "comparison": "updated"
+      "comparison": "unchanged"
     },
     {
       "path": "ai-chat-backend/memory_v2/linking.py",
@@ -3409,13 +3409,13 @@
       "path": "ai-chat-backend/memory_v2/material_recall.py",
       "bytes": 52468,
       "sha256": "5b280660f81d3965f33d28c88734430d5c61e9e5b5f800886f60945629d91060",
-      "comparison": "updated"
+      "comparison": "unchanged"
     },
     {
       "path": "ai-chat-backend/memory_v2/material_routing.py",
       "bytes": 24717,
       "sha256": "baded4850c52dbc234833fdf595a3c4eb959907894b71b9d2c377a542fbf48bb",
-      "comparison": "updated"
+      "comparison": "unchanged"
     },
     {
       "path": "ai-chat-backend/memory_v2/materialized_continuation.py",
@@ -3433,13 +3433,13 @@
       "path": "ai-chat-backend/memory_v2/multi_question_recall.py",
       "bytes": 28451,
       "sha256": "920f3607ac2e1f0257a861bb31d6bb0f71fe39d23db5cd5ba08c0b6c2cc2ce52",
-      "comparison": "added"
+      "comparison": "unchanged"
     },
     {
       "path": "ai-chat-backend/memory_v2/multi_source_recall.py",
       "bytes": 50812,
       "sha256": "d87da7b1e5ed45c54f425b0a7b6cc3ce97669b0cd3af33fe3518800a32cf01f9",
-      "comparison": "updated"
+      "comparison": "unchanged"
     },
     {
       "path": "ai-chat-backend/memory_v2/online_ingest.py",
@@ -3529,13 +3529,13 @@
       "path": "ai-chat-backend/memory_v2/recall.py",
       "bytes": 57699,
       "sha256": "9f1c077ab7edb72fa96acff5ead1467ac33f98dce1053c7874462c833bbbb84d",
-      "comparison": "updated"
+      "comparison": "unchanged"
     },
     {
       "path": "ai-chat-backend/memory_v2/recall_admission.py",
       "bytes": 18917,
       "sha256": "abb9623de19549e1f35862072a334eed1622c4d2d93bde500f2f84dc86ca6329",
-      "comparison": "updated"
+      "comparison": "unchanged"
     },
     {
       "path": "ai-chat-backend/memory_v2/recall_affect.py",
@@ -3553,19 +3553,19 @@
       "path": "ai-chat-backend/memory_v2/recall_candidates.py",
       "bytes": 18478,
       "sha256": "4b24a033cf051d1b2809f51fd4c08f789ca5c5517779ffe0091b819504303d54",
-      "comparison": "updated"
+      "comparison": "unchanged"
     },
     {
       "path": "ai-chat-backend/memory_v2/recall_context.py",
       "bytes": 32655,
       "sha256": "20f1d8f5f1b3649d0ff9cc907ce66410454895dd2ba48a8a5b2c6e13895dddcb",
-      "comparison": "updated"
+      "comparison": "unchanged"
     },
     {
       "path": "ai-chat-backend/memory_v2/recall_evidence.py",
       "bytes": 23439,
       "sha256": "829e62c638397bec32e04ef7c6a3733ac36938cc950c0b42c3fa998578d23924",
-      "comparison": "updated"
+      "comparison": "unchanged"
     },
     {
       "path": "ai-chat-backend/memory_v2/recall_excerpt.py",
@@ -3601,19 +3601,19 @@
       "path": "ai-chat-backend/memory_v2/recall_query.py",
       "bytes": 28236,
       "sha256": "4c3004f1072d414ab3ce31af65a81ba0b44124f1593d6fdb236be5c4dce890c7",
-      "comparison": "updated"
+      "comparison": "unchanged"
     },
     {
       "path": "ai-chat-backend/memory_v2/recall_ranking.py",
       "bytes": 19843,
       "sha256": "f32f915f5319fccd81d9417da2d6332e385bb4c8de5f4273af5464a05ccfd75d",
-      "comparison": "updated"
+      "comparison": "unchanged"
     },
     {
       "path": "ai-chat-backend/memory_v2/recall_routing.py",
       "bytes": 24237,
       "sha256": "d24082f514fac15877e4026ae2c8e6a931524c995dcf0cd47016695ed01cd4aa",
-      "comparison": "updated"
+      "comparison": "unchanged"
     },
     {
       "path": "ai-chat-backend/memory_v2/recall_service.py",
@@ -3811,7 +3811,7 @@
       "path": "ai-chat-backend/memory_v2/schema.py",
       "bytes": 47362,
       "sha256": "08c2effdbe98b63e9382f3614ba8515ba465713a11298422178fbab800bbe474",
-      "comparison": "updated"
+      "comparison": "unchanged"
     },
     {
       "path": "ai-chat-backend/memory_v2/semantic_candidates.py",
@@ -3829,7 +3829,7 @@
       "path": "ai-chat-backend/memory_v2/semantic_text.py",
       "bytes": 9208,
       "sha256": "d1aa9b034e80cab49ff5010f73c4a7420542d424481aa7ba2916cb3af70a21bc",
-      "comparison": "updated"
+      "comparison": "unchanged"
     },
     {
       "path": "ai-chat-backend/memory_v2/settlement_candidate_pool.py",
@@ -4033,7 +4033,7 @@
       "path": "ai-chat-backend/message_search.py",
       "bytes": 12984,
       "sha256": "a22c8c8e855bf8244fda31b6bb9ac1c000c598dc6eb5e8e92bb8fb5171206f16",
-      "comparison": "updated"
+      "comparison": "unchanged"
     },
     {
       "path": "ai-chat-backend/miband/__init__.py",
@@ -4123,7 +4123,7 @@
       "path": "ai-chat-backend/music_cochlea/analyze_song.py",
       "bytes": 4260,
       "sha256": "674b2191f73ff593f2210c459e7bc6f921b7c009c988bd44414ae6ebaa41e7da",
-      "comparison": "updated"
+      "comparison": "unchanged"
     },
     {
       "path": "ai-chat-backend/music_cochlea/cache.py",
@@ -4153,7 +4153,7 @@
       "path": "ai-chat-backend/music_cochlea/enricher.py",
       "bytes": 9974,
       "sha256": "1a0f67470cc8c0878b7892a869ddb21f5f864f040d233086d21d330fcb9e681c",
-      "comparison": "updated"
+      "comparison": "unchanged"
     },
     {
       "path": "ai-chat-backend/music_cochlea/identifier.py",
@@ -4171,7 +4171,7 @@
       "path": "ai-chat-backend/music_cochlea/structure_analyzer.py",
       "bytes": 11424,
       "sha256": "6cc8316177b3603e8f85071ee8ec5ed1b618541498028234df924d46c4b61d07",
-      "comparison": "added"
+      "comparison": "unchanged"
     },
     {
       "path": "ai-chat-backend/music_mcp/.gitignore",
@@ -4291,7 +4291,7 @@
       "path": "ai-chat-backend/music_system/materials.py",
       "bytes": 7559,
       "sha256": "9e9974614acb8e9a452d81793738522fec699b516e48b1279cb3adcccaf1367a",
-      "comparison": "updated"
+      "comparison": "unchanged"
     },
     {
       "path": "ai-chat-backend/music_system/projection_date.py",
@@ -4303,13 +4303,13 @@
       "path": "ai-chat-backend/music_system/provider.py",
       "bytes": 16898,
       "sha256": "a75e615a91ed9fa02126f4814f947b0a94c72b0d2cffa60cbd12a32d10890df7",
-      "comparison": "updated"
+      "comparison": "unchanged"
     },
     {
       "path": "ai-chat-backend/music_system/router.py",
       "bytes": 11023,
       "sha256": "93bdd6e90be33245bfe3279123d53d55952cdab71b62707ca88ae2e043ed2641",
-      "comparison": "updated"
+      "comparison": "unchanged"
     },
     {
       "path": "ai-chat-backend/music_system/selection_catalog.py",
@@ -4381,7 +4381,7 @@
       "path": "ai-chat-backend/open_loops/manager.py",
       "bytes": 26298,
       "sha256": "5dc9d3b1cb3c70155e09a9fea9720327df9937173c473ec6ab7a52baa46027ce",
-      "comparison": "updated"
+      "comparison": "unchanged"
     },
     {
       "path": "ai-chat-backend/open_loops/presentation.py",
@@ -4399,7 +4399,7 @@
       "path": "ai-chat-backend/open_loops/sidecar.py",
       "bytes": 11324,
       "sha256": "12be9c7ab66fb3524968842d04d836e04968546f0fc7f5127e313b152791c642",
-      "comparison": "updated"
+      "comparison": "unchanged"
     },
     {
       "path": "ai-chat-backend/persona_evolution.py",
@@ -4513,7 +4513,7 @@
       "path": "ai-chat-backend/production_data_mcp/code_access.py",
       "bytes": 16768,
       "sha256": "f07b611de0bdb99fe2d5fc74c2ecf386a297a181c9e645bf1c7e31bb15d9868c",
-      "comparison": "updated"
+      "comparison": "unchanged"
     },
     {
       "path": "ai-chat-backend/production_data_mcp/config.py",
@@ -4583,9 +4583,9 @@
     },
     {
       "path": "ai-chat-backend/requirements-core.txt",
-      "bytes": 902,
-      "sha256": "e24a5d2c39cea1b049dc5531e318df705d6b6b224865366c338652a7c5f9fb44",
-      "comparison": "added"
+      "bytes": 1312,
+      "sha256": "600052eed50146893e38ad9dec15aee2aea0340582beb259f925e6b6bd8e9726",
+      "comparison": "updated"
     },
     {
       "path": "ai-chat-backend/requirements-optional.txt",
@@ -4597,7 +4597,7 @@
       "path": "ai-chat-backend/requirements.txt",
       "bytes": 1451,
       "sha256": "bda7d4037c51ded94b5507969cbc5f3f78d8287325034dfe8de7275b177753e9",
-      "comparison": "updated"
+      "comparison": "unchanged"
     },
     {
       "path": "ai-chat-backend/rift_archive/__init__.py",
@@ -4633,7 +4633,7 @@
       "path": "ai-chat-backend/routers/affect_router.py",
       "bytes": 17670,
       "sha256": "9c5aad6d1769806de07d9ec986de1516c55e4f474a0f2b0457209681ad4f3845",
-      "comparison": "updated"
+      "comparison": "unchanged"
     },
     {
       "path": "ai-chat-backend/routers/bookmark_router.py",
@@ -4759,13 +4759,13 @@
       "path": "ai-chat-backend/routers/session_router.py",
       "bytes": 24702,
       "sha256": "d3501a1b3e3a581677f87b56c23360cef0ff404df79e550c39dbafae0f95b333",
-      "comparison": "updated"
+      "comparison": "unchanged"
     },
     {
       "path": "ai-chat-backend/routers/setup_router.py",
       "bytes": 9364,
       "sha256": "faaaafe193ce029e1c4b4a852e3bf18c1d796d3a2e4170bfb5c76aca67f8e247",
-      "comparison": "added"
+      "comparison": "unchanged"
     },
     {
       "path": "ai-chat-backend/routers/shared_models.py",
@@ -4777,7 +4777,7 @@
       "path": "ai-chat-backend/routers/social_feed_router.py",
       "bytes": 15155,
       "sha256": "efe123e0b0f96c7810b62c1be519463e5d4aa2b7cb2efe55fbb7ab48c4e0836e",
-      "comparison": "updated"
+      "comparison": "unchanged"
     },
     {
       "path": "ai-chat-backend/routers/social_inbox_router.py",
@@ -4795,7 +4795,7 @@
       "path": "ai-chat-backend/routers/system_router.py",
       "bytes": 25591,
       "sha256": "a6d55cb0dab5226dc1dcfd8628f4a7c0a3057abfb42e58a94fddf93a63db06d3",
-      "comparison": "updated"
+      "comparison": "unchanged"
     },
     {
       "path": "ai-chat-backend/routers/topic_router.py",
@@ -4807,13 +4807,13 @@
       "path": "ai-chat-backend/routers/voice_router.py",
       "bytes": 4567,
       "sha256": "8b93705000485ce98152a13632c0be52dc32138558ee282b4200c2066904b98c",
-      "comparison": "updated"
+      "comparison": "unchanged"
     },
     {
       "path": "ai-chat-backend/routers/wander_router.py",
       "bytes": 22722,
       "sha256": "3e8425d4f047d05f2e612cea2540e81b753fafc7bf3e1e40eb6394422a3ccf0e",
-      "comparison": "updated"
+      "comparison": "unchanged"
     },
     {
       "path": "ai-chat-backend/routers/world_book_router.py",
@@ -4855,7 +4855,7 @@
       "path": "ai-chat-backend/scripts/memory_maintenance_compact.py",
       "bytes": 7068,
       "sha256": "c9e293fca1eea264969c1e4f1dcd7da56388d495892dd0c4122bd83b9b91cdaa",
-      "comparison": "added"
+      "comparison": "unchanged"
     },
     {
       "path": "ai-chat-backend/segmentation.py",
@@ -4903,7 +4903,7 @@
       "path": "ai-chat-backend/setup_wizard.py",
       "bytes": 9685,
       "sha256": "a17d52d7f0965c6de1b2354a8a7ec1ddad3e5ec06d49a576f9679ead79ead8f6",
-      "comparison": "added"
+      "comparison": "unchanged"
     },
     {
       "path": "ai-chat-backend/shared_state.py",
@@ -5129,9 +5129,9 @@
     },
     {
       "path": "ai-chat-backend/silicon_perception/collection/raw_input_origin.py",
-      "bytes": 30139,
-      "sha256": "446726b690da0f6cb70cba1f2760cd39eea1ef814c7f4b9da4620a688e7f1245",
-      "comparison": "unchanged"
+      "bytes": 30362,
+      "sha256": "edf851a181a5258d3362867fc5bfc9ff2612e658c6481ac3fb302b6367246711",
+      "comparison": "updated"
     },
     {
       "path": "ai-chat-backend/silicon_perception/collection/remote_session.py",
@@ -5257,7 +5257,7 @@
       "path": "ai-chat-backend/silicon_perception/sentinel.py",
       "bytes": 106637,
       "sha256": "c981a1a464fc09696089a5ef2e4bc41416516e430ff921d3a61f01b27bfe8791",
-      "comparison": "updated"
+      "comparison": "unchanged"
     },
     {
       "path": "ai-chat-backend/silicon_perception/state/__init__.py",
@@ -5575,7 +5575,7 @@
       "path": "ai-chat-backend/social_feed/human_inbox.py",
       "bytes": 3563,
       "sha256": "0beb35d6984c7bf34a409f2b281e1ea13a39c239da8f4e4f6dd527c281f9878d",
-      "comparison": "updated"
+      "comparison": "unchanged"
     },
     {
       "path": "ai-chat-backend/social_feed/hybrid_store.py",
@@ -5731,13 +5731,13 @@
       "path": "ai-chat-backend/social_feed/remote_client.py",
       "bytes": 8840,
       "sha256": "a0153c8f504e9836830f8fee4452ac3014359d5d1c15b3613e9dfb29cb8bb213",
-      "comparison": "updated"
+      "comparison": "unchanged"
     },
     {
       "path": "ai-chat-backend/social_feed/remote_sites.py",
       "bytes": 7172,
       "sha256": "9b146576026f63630d7bcde99c7dad4bd98589f9d89903b4dbd9cb7d413c9e81",
-      "comparison": "updated"
+      "comparison": "unchanged"
     },
     {
       "path": "ai-chat-backend/social_feed/remote_visit_store.py",
@@ -5851,13 +5851,13 @@
       "path": "ai-chat-backend/task_scheduler/database.py",
       "bytes": 26345,
       "sha256": "e5264f85ace2e6871c0d6b74c91b12d1ce5a76f3a460d74ea22e1d942ce64050",
-      "comparison": "updated"
+      "comparison": "unchanged"
     },
     {
       "path": "ai-chat-backend/task_scheduler/manager.py",
       "bytes": 60657,
       "sha256": "e9dd5f7271f2a27a108bb304b257818de9e0c71f16dd52eb30972f7cac12f1db",
-      "comparison": "updated"
+      "comparison": "unchanged"
     },
     {
       "path": "ai-chat-backend/task_scheduler/mobile_event_bridge.py",
@@ -5953,61 +5953,61 @@
       "path": "ai-chat-backend/tests/test_async_voice_input.py",
       "bytes": 11425,
       "sha256": "bfc5857dd5d1672f26d6517d86a147aed2426927e9288849023bb258ef4fed40",
-      "comparison": "added"
+      "comparison": "unchanged"
     },
     {
       "path": "ai-chat-backend/tests/test_audio_perception.py",
       "bytes": 4395,
       "sha256": "4efb5d873cbe6d815836f3534b1e91564d379c2f31c8cca09f2d5f30445f10bf",
-      "comparison": "added"
+      "comparison": "unchanged"
     },
     {
       "path": "ai-chat-backend/tests/test_binaural_voice.py",
       "bytes": 4459,
       "sha256": "834e85b530610cddd367209d1c140be90e3ac465ec6ef3169252523cc60666e8",
-      "comparison": "added"
+      "comparison": "unchanged"
     },
     {
       "path": "ai-chat-backend/tests/test_day_end_issue_retry.py",
       "bytes": 17973,
       "sha256": "ac75bfc29f7b24fec8cb65cb1586da2f0a70f3171956df4cc2d2e0f58428d3d9",
-      "comparison": "added"
+      "comparison": "unchanged"
     },
     {
       "path": "ai-chat-backend/tests/test_diary_structured.py",
       "bytes": 7319,
       "sha256": "8c779bc1e02291eb0f0e568feacaf5b9b1a36f900dfb2e58426b688ac7a076a1",
-      "comparison": "added"
+      "comparison": "unchanged"
     },
     {
       "path": "ai-chat-backend/tests/test_elevenlabs_tts.py",
       "bytes": 7523,
       "sha256": "601d2ec62e35e5b66572e4980585edbef47616f5c5d5cec1c5503b50c4c5a638",
-      "comparison": "added"
+      "comparison": "unchanged"
     },
     {
       "path": "ai-chat-backend/tests/test_main_chat_latency.py",
       "bytes": 4854,
       "sha256": "7fd2f2e9dcede2c166014aa9b41a6198e80cca14d1ee34a4b01e9dcdf273e846",
-      "comparison": "added"
+      "comparison": "unchanged"
     },
     {
       "path": "ai-chat-backend/tests/test_message_search_types.py",
       "bytes": 13580,
       "sha256": "4d5aae685bc14e082e7c10ab93f443905288dfefe25ddb099ae626cda9b3fdaf",
-      "comparison": "added"
+      "comparison": "unchanged"
     },
     {
       "path": "ai-chat-backend/tests/test_native_audio_input.py",
       "bytes": 8724,
       "sha256": "ed0a1f5d578b3b1caf240b2db778a8495825323fbb88b4601b98614cfc37e656",
-      "comparison": "added"
+      "comparison": "unchanged"
     },
     {
       "path": "ai-chat-backend/tests/test_public_202612_sync.py",
-      "bytes": 7381,
-      "sha256": "956cc028eeee7ef47c6ded16d46e862d5b611e2db1e3195436ef9de2dcfb538f",
-      "comparison": "unchanged"
+      "bytes": 10530,
+      "sha256": "44daab4343ec7444c9bcc5bf4b6c6f29e3e2ea886776c896c6de9e40fb88a2ad",
+      "comparison": "updated"
     },
     {
       "path": "ai-chat-backend/tests/test_public_astra_regressions.py",
@@ -6079,13 +6079,13 @@
       "path": "ai-chat-backend/tests/test_recall_original_turns.py",
       "bytes": 5970,
       "sha256": "936688ef3cfb7e465372d04255f3bc5647bdffa7ee1d21a96e51c8ba791596be",
-      "comparison": "added"
+      "comparison": "unchanged"
     },
     {
       "path": "ai-chat-backend/tests/test_tool_protocol_layout.py",
       "bytes": 5611,
       "sha256": "643326a0f0ff007b6a6e3001700f2141c57f5d135bad49da94417925c36dc4b1",
-      "comparison": "added"
+      "comparison": "unchanged"
     },
     {
       "path": "ai-chat-backend/time_utils.py",
@@ -6103,7 +6103,7 @@
       "path": "ai-chat-backend/tool_action_protocol.py",
       "bytes": 15292,
       "sha256": "bafae09f01bf016d3cb9d1bdfdebc0c8935425468960f55cf15c938f6e9d9f1d",
-      "comparison": "updated"
+      "comparison": "unchanged"
     },
     {
       "path": "ai-chat-backend/tool_call_utils.py",
@@ -6113,9 +6113,9 @@
     },
     {
       "path": "ai-chat-backend/topic_end_maintenance.py",
-      "bytes": 5841,
-      "sha256": "6fb1527fc80380f3ad67cfc1343603167a1baceb7950021ede71efb824fcbda4",
-      "comparison": "unchanged"
+      "bytes": 5857,
+      "sha256": "096ab0cd82f902c00ff857dd7bcc926f30b28361ff2f65b4170ba9d57adf9841",
+      "comparison": "updated"
     },
     {
       "path": "ai-chat-backend/topic_end_social_feed.py",
@@ -6289,25 +6289,25 @@
       "path": "ai-chat-backend/voice_manager/acoustic_card.py",
       "bytes": 9108,
       "sha256": "1e2b413f7efee977dc0931e469dc7ce8150bf8a048e4dd9da05c867fa0cc5c67",
-      "comparison": "added"
+      "comparison": "unchanged"
     },
     {
       "path": "ai-chat-backend/voice_manager/auditory_cortex.py",
       "bytes": 18537,
       "sha256": "25aab5890e11fe5ce46f1bdef517a974c6005a3facfec017dd6c699277a6560f",
-      "comparison": "updated"
+      "comparison": "unchanged"
     },
     {
       "path": "ai-chat-backend/voice_manager/binaural.py",
       "bytes": 6673,
       "sha256": "e7624cc61fd42e16cdd8aff06cb8174ec3dc3ceae0d1fe0cc3fc06144ce164e7",
-      "comparison": "added"
+      "comparison": "unchanged"
     },
     {
       "path": "ai-chat-backend/voice_manager/elevenlabs_tts.py",
       "bytes": 7807,
       "sha256": "8afcd42faf88ac0380ca7b50d28f079dc1d935c26bcae04b21f030207b2b9c66",
-      "comparison": "updated"
+      "comparison": "unchanged"
     },
     {
       "path": "ai-chat-backend/voice_manager/extract_audio.py",
@@ -6385,7 +6385,7 @@
       "path": "ai-chat-backend/voice_manager/tts_pipeline.py",
       "bytes": 6403,
       "sha256": "e31eac2adc8dcd225428eb134d6c9e4770e4678d64bf9bf8fc7eba60c05ebe25",
-      "comparison": "updated"
+      "comparison": "unchanged"
     },
     {
       "path": "ai-chat-backend/voice_manager/voice_cochlea.py",
@@ -6571,7 +6571,7 @@
       "path": "ai-chat-backend/wander_manager/event_handlers.py",
       "bytes": 126934,
       "sha256": "ab2e8bed00408d23c4f7913ef7d60e9fcb0a604fed02b406573b73ab4fd52aa8",
-      "comparison": "updated"
+      "comparison": "unchanged"
     },
     {
       "path": "ai-chat-backend/wander_manager/event_projection_recovery.py",
@@ -6589,13 +6589,13 @@
       "path": "ai-chat-backend/wander_manager/experience_presentation.py",
       "bytes": 10026,
       "sha256": "52411051f3d3aa325b281ac45f4583561e06af00956d11a1005f64ec55f7686e",
-      "comparison": "updated"
+      "comparison": "unchanged"
     },
     {
       "path": "ai-chat-backend/wander_manager/flash_structured.py",
       "bytes": 17998,
       "sha256": "9b93b86a5a762cd65de0f5c4b1ae6b12601b483ffa0a570da6189a207db71ba6",
-      "comparison": "updated"
+      "comparison": "unchanged"
     },
     {
       "path": "ai-chat-backend/wander_manager/game_chat_gate.py",
@@ -6619,13 +6619,13 @@
       "path": "ai-chat-backend/wander_manager/game_handler.py",
       "bytes": 31608,
       "sha256": "a255a5df073be776bb6a72bd0127d5b258c600bb209741bf25111f7bde19d481",
-      "comparison": "updated"
+      "comparison": "unchanged"
     },
     {
       "path": "ai-chat-backend/wander_manager/game_invitation.py",
       "bytes": 12405,
       "sha256": "ca9a7bbf06a479f629fe767d10b82b59fe54f6b89bd1d4fdd02f862aa1ceaa42",
-      "comparison": "updated"
+      "comparison": "unchanged"
     },
     {
       "path": "ai-chat-backend/wander_manager/game_results.py",
@@ -6661,7 +6661,7 @@
       "path": "ai-chat-backend/wander_manager/manager.py",
       "bytes": 17642,
       "sha256": "7783a8ba1c30d63720981489405ad54aa6eae541b6b6e3311b1641a719a189d5",
-      "comparison": "updated"
+      "comparison": "unchanged"
     },
     {
       "path": "ai-chat-backend/wander_manager/memory_fetch_result.py",
@@ -6715,7 +6715,7 @@
       "path": "ai-chat-backend/wander_manager/node_execution_adapter.py",
       "bytes": 49542,
       "sha256": "7f9d651e882b04a9d8493dc89a8911435abe2a8a47da8a859d355230a60998af",
-      "comparison": "updated"
+      "comparison": "unchanged"
     },
     {
       "path": "ai-chat-backend/wander_manager/node_retry.py",
@@ -6787,7 +6787,7 @@
       "path": "ai-chat-backend/wander_manager/runtime_share_adapter.py",
       "bytes": 36472,
       "sha256": "ec0a8ae8677fdb1ae029fbd578231729c4ac33406575bf19a5cc29f8907dcd19",
-      "comparison": "updated"
+      "comparison": "unchanged"
     },
     {
       "path": "ai-chat-backend/wander_manager/runtime_state_readings.py",
@@ -6799,7 +6799,7 @@
       "path": "ai-chat-backend/wander_manager/runtime_store.py",
       "bytes": 102725,
       "sha256": "009310d832c45bc6c5ad7917eaff716fc6f350a2fc64e91e0b8133c7d19b67f0",
-      "comparison": "updated"
+      "comparison": "unchanged"
     },
     {
       "path": "ai-chat-backend/wander_manager/self_reflection_adapter.py",
@@ -6811,7 +6811,7 @@
       "path": "ai-chat-backend/wander_manager/settlement_outcome.py",
       "bytes": 3107,
       "sha256": "57690937d1d4b1312d45b8d60df34d5a957eb38f7aff3abccdd849c2f8b93ff0",
-      "comparison": "updated"
+      "comparison": "unchanged"
     },
     {
       "path": "ai-chat-backend/wander_manager/share_checkup_reply.py",
@@ -6841,7 +6841,7 @@
       "path": "ai-chat-backend/wander_manager/stop_reason.py",
       "bytes": 13892,
       "sha256": "d0aaa37e182f0e8063b1fd2f9d42cc24680a98b675d771c8470735706513e15b",
-      "comparison": "updated"
+      "comparison": "unchanged"
     },
     {
       "path": "ai-chat-backend/wander_manager/timing_policy.py",
@@ -7009,13 +7009,13 @@
       "path": "ai-chat-backend/workshop/action_feedback.py",
       "bytes": 7288,
       "sha256": "79f357bf804db41136b04ff776c6233df72140cf6a0dc4c5fc46b7d6e8d5fb68",
-      "comparison": "updated"
+      "comparison": "unchanged"
     },
     {
       "path": "ai-chat-backend/workshop/api.py",
       "bytes": 18908,
       "sha256": "d962bcd482f16370bb9d32e4967d3233e81ac7d58ac89e6320a92199f51a8190",
-      "comparison": "updated"
+      "comparison": "unchanged"
     },
     {
       "path": "ai-chat-backend/workshop/artifact_sources.py",
@@ -7027,19 +7027,19 @@
       "path": "ai-chat-backend/workshop/artifact_storage.py",
       "bytes": 2027,
       "sha256": "5522a7332b68315cdb49998c2689b17867476bf14e02323d1f2ad8980d6c40ca",
-      "comparison": "added"
+      "comparison": "unchanged"
     },
     {
       "path": "ai-chat-backend/workshop/autonomy.py",
       "bytes": 29042,
       "sha256": "91ad58c6424869a5f99a463351f597177420efea1295f4e6962182ce3755f6e4",
-      "comparison": "updated"
+      "comparison": "unchanged"
     },
     {
       "path": "ai-chat-backend/workshop/browser.py",
       "bytes": 11074,
       "sha256": "9baa2161ff716586717d8f3e990176babcb4be9ccf166f109f63b84f02715493",
-      "comparison": "updated"
+      "comparison": "unchanged"
     },
     {
       "path": "ai-chat-backend/workshop/budget.py",
@@ -7087,7 +7087,7 @@
       "path": "ai-chat-backend/workshop/completion.py",
       "bytes": 3422,
       "sha256": "b30ae8d251b3312e676dfa1d48913c30d7deb27b8e801d3e85e3693c495f7e52",
-      "comparison": "updated"
+      "comparison": "unchanged"
     },
     {
       "path": "ai-chat-backend/workshop/context.py",
@@ -7111,13 +7111,13 @@
       "path": "ai-chat-backend/workshop/crafting.py",
       "bytes": 7384,
       "sha256": "67db79e840560a084d86fd83eba1ffe908b90b78c3f41f6749bc8e2284357d60",
-      "comparison": "updated"
+      "comparison": "unchanged"
     },
     {
       "path": "ai-chat-backend/workshop/creative_templates.py",
       "bytes": 6884,
       "sha256": "ec3ffa8cf37ad821a22de2b345e304c4bf0001f57d084c0cf0dc396d3e4529bd",
-      "comparison": "updated"
+      "comparison": "unchanged"
     },
     {
       "path": "ai-chat-backend/workshop/decisions.py",
@@ -7213,7 +7213,7 @@
       "path": "ai-chat-backend/workshop/main_brain_craft.py",
       "bytes": 17926,
       "sha256": "bea6deb8eedb6cc7eb506074ded1774612e1ed696a89ddb155b8f46a997344b3",
-      "comparison": "added"
+      "comparison": "unchanged"
     },
     {
       "path": "ai-chat-backend/workshop/mcp_stdio.py",
@@ -7255,7 +7255,7 @@
       "path": "ai-chat-backend/workshop/privacy.py",
       "bytes": 12746,
       "sha256": "ba3ce0d67dba9c6af37f2c4c0bb6a4a49be8c88428785766a3bd295bc650500a",
-      "comparison": "updated"
+      "comparison": "unchanged"
     },
     {
       "path": "ai-chat-backend/workshop/progress.py",
@@ -7303,7 +7303,7 @@
       "path": "ai-chat-backend/workshop/requirements.py",
       "bytes": 4207,
       "sha256": "a7ab0f4a83ec8c49bd6120939d2c29e45d5604cddf4b456a41e59f737de2839b",
-      "comparison": "updated"
+      "comparison": "unchanged"
     },
     {
       "path": "ai-chat-backend/workshop/residency.py",
@@ -7327,19 +7327,19 @@
       "path": "ai-chat-backend/workshop/runner.py",
       "bytes": 38465,
       "sha256": "4442a1d18f0c2b4d290a7840d9bbfbf6fda8ed2edd0c8101b95c7b057cbf5250",
-      "comparison": "updated"
+      "comparison": "unchanged"
     },
     {
       "path": "ai-chat-backend/workshop/runtime.py",
       "bytes": 1698,
       "sha256": "6b94df9cd5050972457f39f05e1597a2dfdfc8c613733a0645d86ee35b7f9bc8",
-      "comparison": "updated"
+      "comparison": "unchanged"
     },
     {
       "path": "ai-chat-backend/workshop/service.py",
       "bytes": 40161,
       "sha256": "05c4b665e73ff005f3d657650d7bcb7be662d8fe900e6b95ecfc3f6b0cd3df72",
-      "comparison": "updated"
+      "comparison": "unchanged"
     },
     {
       "path": "ai-chat-backend/workshop/sharing.py",
@@ -7357,13 +7357,13 @@
       "path": "ai-chat-backend/workshop/source_access.py",
       "bytes": 4645,
       "sha256": "c931fce13534c5be368d05dbbfd0c95eb73b607a6b9a82ea1538652adc2b1aea",
-      "comparison": "updated"
+      "comparison": "unchanged"
     },
     {
       "path": "ai-chat-backend/workshop/store.py",
       "bytes": 18487,
       "sha256": "04dad26e5d4472fbc873435f95b52ca7795b31c19aaadbeac229108230b89ca8",
-      "comparison": "updated"
+      "comparison": "unchanged"
     },
     {
       "path": "ai-chat-backend/workshop/ui_action.py",
@@ -7387,7 +7387,7 @@
       "path": "ai-chat-backend/workshop/viewer.py",
       "bytes": 5823,
       "sha256": "1ccd2ede6ade3d883ed90f2a16c51701b3d696b0bd66ce96ff8fd3eaabf5a0d4",
-      "comparison": "updated"
+      "comparison": "unchanged"
     },
     {
       "path": "ai-chat-backend/workshop/visit_material.py",
@@ -7411,7 +7411,7 @@
       "path": "ai-chat-backend/workshop/wander_entries.py",
       "bytes": 4840,
       "sha256": "ce8ea37717984983009e26d732ce311a4e931e305b52bdda0d08dca6266e0adc",
-      "comparison": "updated"
+      "comparison": "unchanged"
     },
     {
       "path": "ai-chat-backend/world_book/__init__.py",
@@ -7753,7 +7753,7 @@
       "path": "ai-chat-frontend/android/app/build.gradle",
       "bytes": 3455,
       "sha256": "cf8199b55e1d72a915b085c54565cc46004beff745e1551f6d5302824d4651b2",
-      "comparison": "updated"
+      "comparison": "unchanged"
     },
     {
       "path": "ai-chat-frontend/android/app/capacitor.build.gradle",
@@ -7777,7 +7777,7 @@
       "path": "ai-chat-frontend/android/app/src/main/AndroidManifest.xml",
       "bytes": 12067,
       "sha256": "79378636a24a8816521b0cf496eccd8226ef9fba01d10469c89ee63d1de7ddf3",
-      "comparison": "updated"
+      "comparison": "unchanged"
     },
     {
       "path": "ai-chat-frontend/android/app/src/main/java/com/mirrow/app/AmbientAudioController.java",
@@ -7879,13 +7879,13 @@
       "path": "ai-chat-frontend/android/app/src/main/java/com/mirrow/app/IncomingSharePolicy.java",
       "bytes": 7274,
       "sha256": "79e89b526352c8fb292c84c46dd0f2a4e6b6c9c5df440d0f1988dd4fafc4cc8e",
-      "comparison": "added"
+      "comparison": "unchanged"
     },
     {
       "path": "ai-chat-frontend/android/app/src/main/java/com/mirrow/app/MainActivity.java",
       "bytes": 10766,
       "sha256": "f86bed511370836623d28b73a5cf0dae38dd6594da1cfe7298f72c3fd352a8fb",
-      "comparison": "updated"
+      "comparison": "unchanged"
     },
     {
       "path": "ai-chat-frontend/android/app/src/main/java/com/mirrow/app/MainApplication.java",
@@ -7909,7 +7909,7 @@
       "path": "ai-chat-frontend/android/app/src/main/java/com/mirrow/app/MirrowRelayService.java",
       "bytes": 129372,
       "sha256": "075a1ad68a4977ceb7d7a3f265f9d4c79f2f96730cc32e96d9c7b1768be7f78d",
-      "comparison": "updated"
+      "comparison": "unchanged"
     },
     {
       "path": "ai-chat-frontend/android/app/src/main/java/com/mirrow/app/NeteaseMusicController.java",
@@ -8041,13 +8041,13 @@
       "path": "ai-chat-frontend/android/app/src/main/java/com/mirrow/app/network/AutoRoutePolicy.java",
       "bytes": 4558,
       "sha256": "054db336dc5fbe338f4bccfe19909b46e54bb46c614fbd408a748b3dfec76ff4",
-      "comparison": "added"
+      "comparison": "unchanged"
     },
     {
       "path": "ai-chat-frontend/android/app/src/main/java/com/mirrow/app/network/BackendEndpointPool.java",
       "bytes": 5184,
       "sha256": "c6b0c35f8ee531f3aca0f3507885388965bb81259fd2a806b2e44fbcb663521d",
-      "comparison": "updated"
+      "comparison": "unchanged"
     },
     {
       "path": "ai-chat-frontend/android/app/src/main/java/com/mirrow/app/plugins/MiBandPlugin.java",
@@ -8059,7 +8059,7 @@
       "path": "ai-chat-frontend/android/app/src/main/java/com/mirrow/app/plugins/MobileToolPlugin.java",
       "bytes": 118564,
       "sha256": "948f848c0365df89e65a95c878ab36aed1eccf0fd484f2d32fc427a93aca4456",
-      "comparison": "updated"
+      "comparison": "unchanged"
     },
     {
       "path": "ai-chat-frontend/android/app/src/main/java/com/mirrow/app/relay/RelayObservabilityStore.java",
@@ -8821,13 +8821,13 @@
       "path": "ai-chat-frontend/src/App.css",
       "bytes": 300528,
       "sha256": "ea3d23c64251a59706b987acbd3e9cc4a8eec821a2c27d1cd83998add790f248",
-      "comparison": "updated"
+      "comparison": "unchanged"
     },
     {
       "path": "ai-chat-frontend/src/App.tsx",
       "bytes": 208657,
       "sha256": "49be557b65c43ac5ca634b37d1f96b38aad902336cba3248d2c201829e2a6aeb",
-      "comparison": "updated"
+      "comparison": "unchanged"
     },
     {
       "path": "ai-chat-frontend/src/Calendar.tsx",
@@ -8845,7 +8845,7 @@
       "path": "ai-chat-frontend/src/components/AffectBoard.tsx",
       "bytes": 59531,
       "sha256": "276077baf2891fae77edfda212393fde815746c7fb94c705616729223e3a0637",
-      "comparison": "updated"
+      "comparison": "unchanged"
     },
     {
       "path": "ai-chat-frontend/src/components/AffectMonitorPanel.css",
@@ -8863,7 +8863,7 @@
       "path": "ai-chat-frontend/src/components/ApiSettingsTab.tsx",
       "bytes": 21215,
       "sha256": "4110fd2e9e1a8e4b024fc6486c275138252fe7f8769de39220f993b8c8267fa4",
-      "comparison": "updated"
+      "comparison": "unchanged"
     },
     {
       "path": "ai-chat-frontend/src/components/AutoSleepDayEndSettings.tsx",
@@ -8923,7 +8923,7 @@
       "path": "ai-chat-frontend/src/components/CalendarPanel.tsx",
       "bytes": 22670,
       "sha256": "3457ef821562c08a9ad5acf80a04284df344140ad259317dd8dd7536848f8da3",
-      "comparison": "updated"
+      "comparison": "unchanged"
     },
     {
       "path": "ai-chat-frontend/src/components/ChatActivityStatus.css",
@@ -8941,7 +8941,7 @@
       "path": "ai-chat-frontend/src/components/ChatInput.tsx",
       "bytes": 25155,
       "sha256": "49e703a3f0e071a78e29f9367bb3ddbc1544cbe1103a8efc7b98927b2af494e1",
-      "comparison": "updated"
+      "comparison": "unchanged"
     },
     {
       "path": "ai-chat-frontend/src/components/ChatMarkdown.css",
@@ -8989,7 +8989,7 @@
       "path": "ai-chat-frontend/src/components/CognitionMaintenance.tsx",
       "bytes": 14331,
       "sha256": "60c8a84ce92ad9fe2d920a74e05a1c8c4e7f3b6dca9c388442c89e582e874e01",
-      "comparison": "updated"
+      "comparison": "unchanged"
     },
     {
       "path": "ai-chat-frontend/src/components/CognitionMenu.tsx",
@@ -9031,7 +9031,7 @@
       "path": "ai-chat-frontend/src/components/CognitionReader.tsx",
       "bytes": 13954,
       "sha256": "e78fe3ac3950451fceefa33d53e33dfd0e363134260a69ef588f3716ae814b3a",
-      "comparison": "updated"
+      "comparison": "unchanged"
     },
     {
       "path": "ai-chat-frontend/src/components/CognitionReadingBody.tsx",
@@ -9079,13 +9079,13 @@
       "path": "ai-chat-frontend/src/components/ConfirmDialog.css",
       "bytes": 4655,
       "sha256": "e0a5dc085e8ddcfee1af9b39e45d5ec8adf9971616bca496b383b8b672877827",
-      "comparison": "added"
+      "comparison": "unchanged"
     },
     {
       "path": "ai-chat-frontend/src/components/ConfirmDialog.tsx",
       "bytes": 7158,
       "sha256": "832346a1569c480ff7feaeb28aedb3afb08c181c1df1e1f0af984d340face3fa",
-      "comparison": "added"
+      "comparison": "unchanged"
     },
     {
       "path": "ai-chat-frontend/src/components/ContextRecipePanel.tsx",
@@ -9109,13 +9109,13 @@
       "path": "ai-chat-frontend/src/components/DayEndIssues.css",
       "bytes": 5815,
       "sha256": "75a9bf4871ee560d67d18a7864c9b657439f053b07837213f6c1ec4393dab727",
-      "comparison": "updated"
+      "comparison": "unchanged"
     },
     {
       "path": "ai-chat-frontend/src/components/DayEndIssues.tsx",
       "bytes": 8555,
       "sha256": "937c0d444e60850173a1396a4a32a99ef24b9cf7590bf8c934e8c7cb06cf09da",
-      "comparison": "updated"
+      "comparison": "unchanged"
     },
     {
       "path": "ai-chat-frontend/src/components/DeviationTimeline.tsx",
@@ -9145,19 +9145,19 @@
       "path": "ai-chat-frontend/src/components/EmptyChatOnboarding.css",
       "bytes": 3413,
       "sha256": "73c6ba6c2d31677060b85516a8e06cb0384db04132608218ff093f0fcba21e98",
-      "comparison": "added"
+      "comparison": "unchanged"
     },
     {
       "path": "ai-chat-frontend/src/components/EmptyChatOnboarding.tsx",
       "bytes": 4013,
       "sha256": "566885ef6ca89d9a7ee6212fce4e0a1930f422142db0960ebd57d018a400618c",
-      "comparison": "added"
+      "comparison": "unchanged"
     },
     {
       "path": "ai-chat-frontend/src/components/EntityNamesEditor.tsx",
       "bytes": 4919,
       "sha256": "c5445673186b9b0634921cfe4fe335570af86eac12e3cc9f0bd1fa348d1569ac",
-      "comparison": "updated"
+      "comparison": "unchanged"
     },
     {
       "path": "ai-chat-frontend/src/components/EssayCard.css",
@@ -9259,13 +9259,13 @@
       "path": "ai-chat-frontend/src/components/MainModelQuickBadge.css",
       "bytes": 6447,
       "sha256": "ba4a6b15b073853211d77650789a3cb413b4a683d0c95288046b5021936891c4",
-      "comparison": "added"
+      "comparison": "unchanged"
     },
     {
       "path": "ai-chat-frontend/src/components/MainModelQuickBadge.tsx",
       "bytes": 9096,
       "sha256": "bac0d5e84e66f9a8d1577a706ab1ded69c6ab6e690b7b6de033977e5c6c0196c",
-      "comparison": "added"
+      "comparison": "unchanged"
     },
     {
       "path": "ai-chat-frontend/src/components/MemoryBoxesPanel.css",
@@ -9313,7 +9313,7 @@
       "path": "ai-chat-frontend/src/components/MemoryView.tsx",
       "bytes": 5623,
       "sha256": "cf7bdeaaa5c33df9c83bf4cf3c4c0e8431c7d1e421930f8b587c9de699094875",
-      "comparison": "updated"
+      "comparison": "unchanged"
     },
     {
       "path": "ai-chat-frontend/src/components/MessageEditArea.tsx",
@@ -9331,19 +9331,19 @@
       "path": "ai-chat-frontend/src/components/MessageRow.tsx",
       "bytes": 68896,
       "sha256": "5b997701a0c6300e3dbdd95fa02120f06e6d12c3b8589c789d016cec09a24ac2",
-      "comparison": "updated"
+      "comparison": "unchanged"
     },
     {
       "path": "ai-chat-frontend/src/components/MessageSearchPanel.css",
       "bytes": 2538,
       "sha256": "d5c5e2c738b3daf8381811abe720d31186b2ca05490d4c0eee03b4b5e5a33798",
-      "comparison": "updated"
+      "comparison": "unchanged"
     },
     {
       "path": "ai-chat-frontend/src/components/MessageSearchPanel.tsx",
       "bytes": 11339,
       "sha256": "7dd7ce26c75c68fa0c3bc7496f482697e2062224e6908d095b40daa59815b4ea",
-      "comparison": "updated"
+      "comparison": "unchanged"
     },
     {
       "path": "ai-chat-frontend/src/components/MessageSourceFrame.tsx",
@@ -9469,31 +9469,31 @@
       "path": "ai-chat-frontend/src/components/PersonaPage.tsx",
       "bytes": 9110,
       "sha256": "4e31d62a340f327167fc21ed084711bbf7ad1c50ff9e97ce69330b93f276dd39",
-      "comparison": "updated"
+      "comparison": "unchanged"
     },
     {
       "path": "ai-chat-frontend/src/components/PowerManagementSettings.css",
       "bytes": 3641,
       "sha256": "da43b0d22b2c2fb8ad3959143144e2e5a545898b721511cf65aa6f9a7f38c9e8",
-      "comparison": "updated"
+      "comparison": "unchanged"
     },
     {
       "path": "ai-chat-frontend/src/components/PowerManagementSettings.tsx",
       "bytes": 23174,
       "sha256": "b3c01ee6209e6e6d3366c5187f59456226965450c2e5b36cf9cf20582b65a796",
-      "comparison": "updated"
+      "comparison": "unchanged"
     },
     {
       "path": "ai-chat-frontend/src/components/QuickSetupWizard.css",
       "bytes": 7891,
       "sha256": "12680a285f5c46554bf1599388791aa0bf7b12da3a0189bbdee140e09015f198",
-      "comparison": "added"
+      "comparison": "unchanged"
     },
     {
       "path": "ai-chat-frontend/src/components/QuickSetupWizard.tsx",
-      "bytes": 15999,
-      "sha256": "8ac35b1512b7d776f61e81880bac4e06351f4ccb38618984e63f896f2a054a90",
-      "comparison": "added"
+      "bytes": 16390,
+      "sha256": "f72ec80b09ea05cb588e83c6e3fab2f6506394373e248391a174dd133fcce31b",
+      "comparison": "updated"
     },
     {
       "path": "ai-chat-frontend/src/components/ReadableReceiptValue.tsx",
@@ -9541,7 +9541,7 @@
       "path": "ai-chat-frontend/src/components/SettingsGeneralTab.tsx",
       "bytes": 4996,
       "sha256": "6ca3b0d9b7a4126dc411655a74676cc0d445aa16fff1924cab7db0b4961a932a",
-      "comparison": "updated"
+      "comparison": "unchanged"
     },
     {
       "path": "ai-chat-frontend/src/components/SettingsInteractionTab.tsx",
@@ -9565,13 +9565,13 @@
       "path": "ai-chat-frontend/src/components/SetupModulesHub.css",
       "bytes": 4397,
       "sha256": "7d5b0d7bdde1b5ef3bcd457e5728816c937718e60ec1aa01a404e514b4298171",
-      "comparison": "added"
+      "comparison": "unchanged"
     },
     {
       "path": "ai-chat-frontend/src/components/SetupModulesHub.tsx",
       "bytes": 8674,
       "sha256": "fd13e83f8453a6cf7b1ae0e212f1c5437823a09500ad07a671caf50751aa4b68",
-      "comparison": "added"
+      "comparison": "unchanged"
     },
     {
       "path": "ai-chat-frontend/src/components/SocialAvatarDialog.tsx",
@@ -9679,7 +9679,7 @@
       "path": "ai-chat-frontend/src/components/SocialTimelineCard.tsx",
       "bytes": 10943,
       "sha256": "93f5762b1ef95947bfdb2691ea8b7b94a07cab0be7c13a0e61ccb4ca1d34ba81",
-      "comparison": "updated"
+      "comparison": "unchanged"
     },
     {
       "path": "ai-chat-frontend/src/components/SuggestionReview.tsx",
@@ -9691,7 +9691,7 @@
       "path": "ai-chat-frontend/src/components/TaskItemRow.tsx",
       "bytes": 4731,
       "sha256": "e1b9176ec9be1505fbde56d0ad5c261822b18f76cc83ef854cfff58b846f8fac",
-      "comparison": "updated"
+      "comparison": "unchanged"
     },
     {
       "path": "ai-chat-frontend/src/components/TaskProgressPanel.css",
@@ -9733,7 +9733,7 @@
       "path": "ai-chat-frontend/src/components/TruncationSettings.tsx",
       "bytes": 13332,
       "sha256": "d3c3437bc3392b38ac475de3297ef86d1a57ed95cf0df33f3ce7d41192e0d875",
-      "comparison": "updated"
+      "comparison": "unchanged"
     },
     {
       "path": "ai-chat-frontend/src/components/UserStatusPanel.tsx",
@@ -9745,7 +9745,7 @@
       "path": "ai-chat-frontend/src/components/UserStatusSettings.tsx",
       "bytes": 4923,
       "sha256": "bf97e017055ed79a44c846829ca3800a7db0aba0f57953cba4458e7eccc71c97",
-      "comparison": "updated"
+      "comparison": "unchanged"
     },
     {
       "path": "ai-chat-frontend/src/components/UserVoiceMessage.tsx",
@@ -9757,7 +9757,7 @@
       "path": "ai-chat-frontend/src/components/VoiceIdentityEnrollment.tsx",
       "bytes": 8802,
       "sha256": "fcfb7f84e88f6374ec75a82c753ddba97fa73edf773e023c4382f5c67c22b0e6",
-      "comparison": "updated"
+      "comparison": "unchanged"
     },
     {
       "path": "ai-chat-frontend/src/components/VoicePlayer.tsx",
@@ -9781,7 +9781,7 @@
       "path": "ai-chat-frontend/src/components/WanderLogPanel.tsx",
       "bytes": 13044,
       "sha256": "a1f6f699e1f26beac06c0aabe794aed9ad18f9b874325dcc564f459449ba0611",
-      "comparison": "updated"
+      "comparison": "unchanged"
     },
     {
       "path": "ai-chat-frontend/src/components/WanderMusicReceipt.tsx",
@@ -9805,13 +9805,13 @@
       "path": "ai-chat-frontend/src/components/WishBoardModal.tsx",
       "bytes": 16807,
       "sha256": "7d80345d19e592c13afbfe7c1770d02c732e7f2f45ff29ad92d93b3a05e996a5",
-      "comparison": "updated"
+      "comparison": "unchanged"
     },
     {
       "path": "ai-chat-frontend/src/components/WorkshopEventCard.tsx",
       "bytes": 11325,
       "sha256": "738c4002d41f565513e79fcc2b20f865752038da334a72ce31fa7010d7794a48",
-      "comparison": "updated"
+      "comparison": "unchanged"
     },
     {
       "path": "ai-chat-frontend/src/components/WorldBookPending.tsx",
@@ -9823,7 +9823,7 @@
       "path": "ai-chat-frontend/src/components/XhsDirectMessages.tsx",
       "bytes": 6414,
       "sha256": "5f49285f0676e70b585ef7b4f81c05d203c72de70f0e43fce3f7ca8e3701de24",
-      "comparison": "updated"
+      "comparison": "unchanged"
     },
     {
       "path": "ai-chat-frontend/src/components/XhsPostCard.css",
@@ -9835,19 +9835,19 @@
       "path": "ai-chat-frontend/src/components/XhsPostCard.tsx",
       "bytes": 4151,
       "sha256": "3e3b720468a4b16b1fdb44182fdd6874f764051db5796a39efb8e945aac683ba",
-      "comparison": "updated"
+      "comparison": "unchanged"
     },
     {
       "path": "ai-chat-frontend/src/components/XhsSavedPosts.tsx",
       "bytes": 4710,
       "sha256": "b742ef73d3417e88467fd2498b2c451255e6edfdac7ce5cedff014a057721410",
-      "comparison": "updated"
+      "comparison": "unchanged"
     },
     {
       "path": "ai-chat-frontend/src/components/api-sources/ApiSources.css",
       "bytes": 18322,
       "sha256": "7e773950d76a326736442cbaba90570931f05b2451482b69d4de7e6f5272fcc0",
-      "comparison": "updated"
+      "comparison": "unchanged"
     },
     {
       "path": "ai-chat-frontend/src/components/api-sources/ExpressionModelSettings.tsx",
@@ -10147,13 +10147,13 @@
       "path": "ai-chat-frontend/src/config.ts",
       "bytes": 7674,
       "sha256": "c67b38d91265b618db835d4535ad390c1d2b3365a2e199c0af949757e7ec7173",
-      "comparison": "updated"
+      "comparison": "unchanged"
     },
     {
       "path": "ai-chat-frontend/src/context/chat.tsx",
       "bytes": 16323,
       "sha256": "8ba7f878e1cd50d4ab442e5ce5b1558184f83178dd659a4e94899581582da708",
-      "comparison": "updated"
+      "comparison": "unchanged"
     },
     {
       "path": "ai-chat-frontend/src/data/china-cities.ts",
@@ -10165,7 +10165,7 @@
       "path": "ai-chat-frontend/src/desktop.css",
       "bytes": 10456,
       "sha256": "a0ef7f35bef6879e17f0b18c11e8ad0e31abadc26c92b5fc2189929d42266920",
-      "comparison": "updated"
+      "comparison": "unchanged"
     },
     {
       "path": "ai-chat-frontend/src/hooks/useBookmark.ts",
@@ -10177,7 +10177,7 @@
       "path": "ai-chat-frontend/src/hooks/useCalendar.ts",
       "bytes": 24765,
       "sha256": "9acf1b331679f0bf5daef6ccc5ce8770649defa514ee7fdef0ed96cb2fae4dfc",
-      "comparison": "updated"
+      "comparison": "unchanged"
     },
     {
       "path": "ai-chat-frontend/src/hooks/useCognitionUnread.ts",
@@ -10201,7 +10201,7 @@
       "path": "ai-chat-frontend/src/hooks/useImport.ts",
       "bytes": 4861,
       "sha256": "20e477aa9d8f76b511b9f36c3a51767a321f710d5b2d2f7fd092d03e880f8c48",
-      "comparison": "updated"
+      "comparison": "unchanged"
     },
     {
       "path": "ai-chat-frontend/src/hooks/useLedger.ts",
@@ -10279,7 +10279,7 @@
       "path": "ai-chat-frontend/src/lib/autoRoutePolicy.ts",
       "bytes": 1707,
       "sha256": "9326ba9ff38c4d83365c7344147a6479151df31a5447b3db16b2ea280e30c776",
-      "comparison": "added"
+      "comparison": "unchanged"
     },
     {
       "path": "ai-chat-frontend/src/lib/avatarImage.ts",
@@ -10303,7 +10303,7 @@
       "path": "ai-chat-frontend/src/lib/chatReceipts.ts",
       "bytes": 16020,
       "sha256": "f0a1d4ca703f2c1251b9782a41640684af7fbb87705889c6d35c0c6052e2231d",
-      "comparison": "updated"
+      "comparison": "unchanged"
     },
     {
       "path": "ai-chat-frontend/src/lib/chatTurnFeedback.ts",
@@ -10339,13 +10339,13 @@
       "path": "ai-chat-frontend/src/lib/incomingShare.ts",
       "bytes": 3488,
       "sha256": "d179ec782b4a93863c2e509ce88ea0a305079ebdf8cc152f3de38171d037736c",
-      "comparison": "added"
+      "comparison": "unchanged"
     },
     {
       "path": "ai-chat-frontend/src/lib/launchOverlayBypass.ts",
       "bytes": 1158,
       "sha256": "245744e59c339dfe26224d9f0a18bd35a1d0f2e5e3ff9e69a699be2a248f5137",
-      "comparison": "added"
+      "comparison": "unchanged"
     },
     {
       "path": "ai-chat-frontend/src/lib/messageBubbles.ts",
@@ -10387,7 +10387,7 @@
       "path": "ai-chat-frontend/src/lib/notifyToast.ts",
       "bytes": 625,
       "sha256": "39e8d6c7567311b80e6480dffd6a24561481e0c6a48a94c0fb505687ec3b8d0e",
-      "comparison": "added"
+      "comparison": "unchanged"
     },
     {
       "path": "ai-chat-frontend/src/lib/outgoingMessage.ts",
@@ -10447,7 +10447,7 @@
       "path": "ai-chat-frontend/src/lib/wanderDisplay.ts",
       "bytes": 3600,
       "sha256": "581a31fa5f675888afa84e6c890ba52ee42f5d2382161bdbcdc156e3c1848839",
-      "comparison": "updated"
+      "comparison": "unchanged"
     },
     {
       "path": "ai-chat-frontend/src/lib/wanderReceipt.ts",
@@ -10459,7 +10459,7 @@
       "path": "ai-chat-frontend/src/main.tsx",
       "bytes": 1197,
       "sha256": "49875f9c10934312e8ced97bb645c71b2fe4a4a96d07260f44a09216740a046c",
-      "comparison": "updated"
+      "comparison": "unchanged"
     },
     {
       "path": "ai-chat-frontend/src/mobile.css",
@@ -10477,7 +10477,7 @@
       "path": "ai-chat-frontend/src/pages/CognitionPage.tsx",
       "bytes": 6262,
       "sha256": "6ebbdbfad1ddab6fca25478c167ba1f21894bb24bddd90361de1b35ebb91249a",
-      "comparison": "updated"
+      "comparison": "unchanged"
     },
     {
       "path": "ai-chat-frontend/src/pages/CognitionReading.css",
@@ -10507,7 +10507,7 @@
       "path": "ai-chat-frontend/src/pages/EventChroniclePage.tsx",
       "bytes": 18202,
       "sha256": "41c142aaf5e008d41c9287e73f3cd75ce9b80c2c389b6834a9c8ac904f69b6cd",
-      "comparison": "updated"
+      "comparison": "unchanged"
     },
     {
       "path": "ai-chat-frontend/src/pages/GamePlaythrough.tsx",
@@ -10567,7 +10567,7 @@
       "path": "ai-chat-frontend/src/pages/SocialFeedPage.tsx",
       "bytes": 36990,
       "sha256": "ef1a84ba28341e76cf159e52e73b65e904fb18e8ed852f085f5903de8b476632",
-      "comparison": "updated"
+      "comparison": "unchanged"
     },
     {
       "path": "ai-chat-frontend/src/pages/SocialFeedVisibility.css",
@@ -10585,7 +10585,7 @@
       "path": "ai-chat-frontend/src/pages/SocialRemoteFeed.tsx",
       "bytes": 25477,
       "sha256": "3e333b2614a5cf98cfd4beca95c4bbeb9cdf9f3859c66e8c61d6ca4055d1af32",
-      "comparison": "updated"
+      "comparison": "unchanged"
     },
     {
       "path": "ai-chat-frontend/src/pages/SocialTimelinePage.tsx",
@@ -10621,7 +10621,7 @@
       "path": "ai-chat-frontend/src/sessionApi.ts",
       "bytes": 15261,
       "sha256": "0071d9096ff29c0df2c950d0ae8c6193533759ae98b58f75bc25115d93197470",
-      "comparison": "updated"
+      "comparison": "unchanged"
     },
     {
       "path": "ai-chat-frontend/src/social/acknowledgeInbox.ts",
@@ -10693,19 +10693,19 @@
       "path": "ai-chat-frontend/src/theme/eventVisuals.ts",
       "bytes": 3426,
       "sha256": "058a0de4de2299ff64c0aabc8525b3cad30574104c1ca50e810c0b2dc881b855",
-      "comparison": "updated"
+      "comparison": "unchanged"
     },
     {
       "path": "ai-chat-frontend/src/theme/mirrorshadow.css",
       "bytes": 55313,
       "sha256": "b498e28cccf9876184124dd8889443d8ea7e4c158a6d0de6e1451613d5d0a555",
-      "comparison": "updated"
+      "comparison": "unchanged"
     },
     {
       "path": "ai-chat-frontend/src/theme/overlays.css",
       "bytes": 63733,
       "sha256": "14b54491c0e0b7fb18729a62e736dc9c3a57172938d31a743e6739c430408bb8",
-      "comparison": "updated"
+      "comparison": "unchanged"
     },
     {
       "path": "ai-chat-frontend/src/theme/pages.css",
@@ -10759,7 +10759,7 @@
       "path": "ai-chat-frontend/src/workshop/WorkshopArtifactFrame.tsx",
       "bytes": 6406,
       "sha256": "d44436a707605800589408e66afd25ad3af77049bec45f0ba0e8e05c83b52eea",
-      "comparison": "updated"
+      "comparison": "unchanged"
     },
     {
       "path": "ai-chat-frontend/src/workshop/WorkshopBudget.tsx",
@@ -10807,7 +10807,7 @@
       "path": "ai-chat-frontend/src/workshop/WorkshopFlow.tsx",
       "bytes": 12314,
       "sha256": "6985276a99cebc6e56212680bef222bb8d4136e4922b961767a0fdffed5b102b",
-      "comparison": "updated"
+      "comparison": "unchanged"
     },
     {
       "path": "ai-chat-frontend/src/workshop/WorkshopGiftCard.css",
@@ -10963,7 +10963,7 @@
       "path": "ai-chat-frontend/tests/backend-platform.test.mjs",
       "bytes": 2774,
       "sha256": "2762debe0b83823b0741537a51be930904e5b58708e07438fb836c9a2bcf8332",
-      "comparison": "added"
+      "comparison": "unchanged"
     },
     {
       "path": "ai-chat-frontend/tests/message-source-label.test.mjs",
@@ -10975,7 +10975,7 @@
       "path": "ai-chat-frontend/tests/mobile-route-stability.test.mjs",
       "bytes": 5445,
       "sha256": "af94ebacd5acdfdf1963b68aba7a20541b39d4662a795ee17cd22bc2b9854b01",
-      "comparison": "added"
+      "comparison": "unchanged"
     },
     {
       "path": "ai-chat-frontend/tests/public-scope.test.mjs",
@@ -10993,13 +10993,13 @@
       "path": "ai-chat-frontend/tests/wander-display.test.mjs",
       "bytes": 3899,
       "sha256": "d043d4ac40707fa1d40704638e97e5fbc73b031e7bc2c4ff6e911fa2d21dfe0d",
-      "comparison": "updated"
+      "comparison": "unchanged"
     },
     {
       "path": "ai-chat-frontend/tests/workshop-event-group-card.test.mjs",
       "bytes": 4647,
       "sha256": "a072cea73b8d231aaf7d690093ddf1fde746ede76433430e41545702c20a02f1",
-      "comparison": "added"
+      "comparison": "unchanged"
     },
     {
       "path": "ai-chat-frontend/tsconfig.app.json",
@@ -11137,7 +11137,7 @@
       "path": "docs/ARCHITECTURE_BASELINE.md",
       "bytes": 10018,
       "sha256": "52504b1b7d4a67c4309d20e5679670b897c1c403de264f6ccef2bbeb757820fa",
-      "comparison": "updated"
+      "comparison": "unchanged"
     },
     {
       "path": "docs/DEPLOYMENT.md",
@@ -11189,21 +11189,21 @@
     },
     {
       "path": "docs/VERIFICATION.md",
-      "bytes": 22159,
-      "sha256": "002e91156c37707c5fccca93c7f16555fc6353cbfd2d6c2e3498a1040276e9c5",
+      "bytes": 23518,
+      "sha256": "ae7f5b49dbcb92c1467c89e5e59dbbe8053610815d4259d12e39051aa13d94af",
       "comparison": "updated"
     },
     {
       "path": "install-and-start.bat",
-      "bytes": 2392,
-      "sha256": "2680a7661dc6eaea3fc9583517b14b14e49a5f289c33b31f74851158bc8d4153",
-      "comparison": "added"
+      "bytes": 2479,
+      "sha256": "9daf80b78c8fe47dfcf3e3e6ca3fa2f9f27d9d4d08ad03c74cfcaeff519663c0",
+      "comparison": "updated"
     },
     {
       "path": "start-mirrow.sh",
-      "bytes": 1685,
-      "sha256": "884623e5f7112bd73c9d6e7944a8f44abee3592928f6fc6fcf99a648b780f914",
-      "comparison": "added"
+      "bytes": 1772,
+      "sha256": "261c539723bfd5394626a67b26878d0be98a23f0a3e1d8823bccaa58b642c25d",
+      "comparison": "updated"
     },
     {
       "path": "windows_power_mcp/.gitignore",

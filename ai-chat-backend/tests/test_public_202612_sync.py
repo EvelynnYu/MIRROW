@@ -3,10 +3,16 @@
 from __future__ import annotations
 
 import ast
+import asyncio
+import os
+import re
 import sqlite3
+import subprocess
+import sys
 import tempfile
 import unittest
 from pathlib import Path
+from types import SimpleNamespace
 from unittest.mock import patch
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -164,6 +170,77 @@ class Public202612SyncTests(unittest.TestCase):
             finally:
                 for c in opened:
                     c.close()
+
+    def test_raw_input_origin_imports_cleanly_on_non_windows(self):
+        script = (
+            "import ctypes, sys\n"
+            "sys.platform = 'linux'\n"
+            "if hasattr(ctypes, 'WINFUNCTYPE'):\n"
+            "    delattr(ctypes, 'WINFUNCTYPE')\n"
+            "from silicon_perception.collection import raw_input_origin as rio\n"
+            "assert rio._windows_available() is False\n"
+            "assert rio._WNDPROC is None\n"
+            "tracker = rio.RawInputOriginTracker()\n"
+            "assert tracker.start(wait_seconds=0.1) is False\n"
+            "assert tracker.available is False\n"
+            "assert tracker.startup_complete is True\n"
+        )
+        res = subprocess.run(
+            [sys.executable, "-B", "-c", script],
+            cwd=str(ROOT),
+            capture_output=True,
+            text=True,
+            env={**os.environ, "PYTHONDONTWRITEBYTECODE": "1"},
+        )
+        self.assertEqual(res.returncode, 0, res.stderr or res.stdout)
+
+    def test_topic_end_backfill_missing_diaries_imports_asyncio(self):
+        import topic_end_maintenance
+
+        chronicle = SimpleNamespace(get_diary_entry_by_date=lambda _d: None)
+        seen_dates: list[str] = []
+
+        async def fake_ensure_diary(date_str, *_args, **_kwargs):
+            seen_dates.append(date_str)
+            return None, False
+
+        async def noop_generate(*_args, **_kwargs):
+            return None
+
+        with patch("daily_close.ensure_diary", side_effect=fake_ensure_diary):
+            generated = asyncio.run(
+                topic_end_maintenance.backfill_missing_diaries(
+                    chronicle=chronicle,
+                    generate_diary=noop_generate,
+                    flash_llm_func=noop_generate,
+                    max_days=30,
+                )
+            )
+        self.assertEqual(generated, 0)
+        self.assertEqual(len(seen_dates), 30)
+
+    def test_requirements_core_includes_semantic_memory_and_lunar(self):
+        def pkg_names(path: Path) -> set[str]:
+            names: set[str] = set()
+            for raw in path.read_text(encoding="utf-8").splitlines():
+                line = raw.split("#", 1)[0].strip()
+                if not line:
+                    continue
+                req = line.split(";", 1)[0].strip()
+                name = re.split(r"[<>=!~\[\s]", req, maxsplit=1)[0].strip().lower()
+                if name:
+                    names.add(name)
+            return names
+
+        core = pkg_names(ROOT / "requirements-core.txt")
+        full = pkg_names(ROOT / "requirements.txt")
+        for required in ("sentence-transformers", "numpy", "scikit-learn", "faiss-cpu", "lunar-python"):
+            self.assertIn(required, core)
+            self.assertIn(required, full)
+        self.assertTrue(core <= full, f"Missing in requirements.txt: {sorted(core - full)}")
+        for optional_hw in ("bleak", "sounddevice", "faster-whisper", "sherpa-onnx", "playwright", "pygame"):
+            self.assertNotIn(optional_hw, core)
+            self.assertIn(optional_hw, full)
 
 
 if __name__ == "__main__":

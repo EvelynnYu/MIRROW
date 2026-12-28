@@ -130,5 +130,9 @@
   - Android 源码（`AndroidManifest.xml`、网络路由与分享接收 Java 类）已完成差异与范围核对；本轮未执行 Android Gradle 构建或真机验证。
 - 隐私与增量扫描：针对 `3ba76d67a36644fdfd66da26178854aa46b55cd9..HEAD` 全部新增源码变更执行正则扫描，PII、SCP、未公开模块标识与宿主机路径均零泄漏（`workshop/privacy.py` 仅保留对既有历史记录的兼容脱敏匹配，对外输出统一为 `'AI 的保密工单'`）。
 - 首次安装脚本加固：将 `install-and-start.bat` 内 `where`、`.venv` 创建、`pip install` 与 `npm install` 错误码检查统一改为即时 `if errorlevel 1`（避免 Windows 未开启延迟变量展开导致 `!NPM_RC!` 误判及括号块内 `%ERRORLEVEL%` 读取旧值），将 `install-and-start.bat`、`start-mirrow.sh` 与 `README.md` 环境要求统一更新为 Python 3.11+、Node.js 22.12+，并在 Git 索引为 `start-mirrow.sh` 赋予 `100755` 可执行权限同时明确说明 `bash start-mirrow.sh` 启动方式；随后已重生成 `docs/SOURCE_MANIFEST.json` 并按最新提交重建干净下载验证目录。
+- 实测与依赖复核增补（基线 `c87b64630704c334037ac929f95626861d4866c1`）：
+  - `silicon_perception/collection/raw_input_origin.py` 改为仅在 `_windows_available()` 为真且存在 `ctypes.WINFUNCTYPE` 时构建 `_WNDPROC`（非 Windows 下置 `None` 并安全返回不可用），`_create_message_window()` 同步保护 `_WNDPROC` 判空；`topic_end_maintenance.py` 补回 `import asyncio`。
+  - `ai-chat-backend/requirements-core.txt` 恢复默认全核心功能依赖，补入 `sentence-transformers>=2.2.0`、`scikit-learn>=1.3.0`、`faiss-cpu>=1.7.0` 与 `lunar-python>=1.5.0`（保留 `numpy>=1.24.0`），并将硬件、本地麦/声纹、Playwright 与 Windows 媒体控制留在按需选装清单 `requirements.txt`；同步更新 `install-and-start.bat`、`start-mirrow.sh`、`README.md` 与 `QuickSetupWizard.tsx` 的安装范围提示，并在 `tests/test_public_202612_sync.py` 增补非 Windows 导入、30 天日记补全与依赖契约测试。
+  - 在隔离目录重跑全量 `1,219` 份 Python AST 解析（0 错误）、子进程模拟 Linux 导入与 30 天日记补全、隔离 `pytest`（`207 passed, 43 subtests passed`）、`node --test tests/*.test.mjs`（26 项全通）、`npx tsc -b`（0 错误）与 `npx vite build`（601 个模块），随后重生成 `docs/SOURCE_MANIFEST.json` 并重建下载验证目录。
 
 

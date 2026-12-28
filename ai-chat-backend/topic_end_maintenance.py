@@ -4,6 +4,7 @@
 继续膨胀，也避免失败被 fire-and-forget 包装误记为成功。
 """
 from __future__ import annotations
+import asyncio
 from datetime import datetime, timedelta, timezone
 from typing import Awaitable, Callable, Optional
 

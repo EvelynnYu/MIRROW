@@ -19,7 +19,7 @@ if [ ! -x "$BACKEND_DIR/.venv/bin/python" ]; then
   python3 -m venv "$BACKEND_DIR/.venv"
 fi
 
-echo "[2/4] Installing core backend dependencies (requirements-core.txt)..."
+echo "[2/4] Installing full core backend dependencies (including local semantic memory retrieval via requirements-core.txt; first run may take several minutes)..."
 "$BACKEND_DIR/.venv/bin/python" -m pip install -r "$BACKEND_DIR/requirements-core.txt"
 
 if [ ! -f "$BACKEND_DIR/.env" ]; then

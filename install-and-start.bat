@@ -40,7 +40,7 @@ if not exist "%VENV_PYTHON%" (
     )
 )
 
-echo [2/4] Installing core backend dependencies ^(requirements-core.txt^)...
+echo [2/4] Installing full core backend dependencies ^(including local semantic memory retrieval via requirements-core.txt; first run may take several minutes^)...
 "%VENV_PYTHON%" -m pip install -r "%BACKEND_DIR%\requirements-core.txt"
 if errorlevel 1 (
     echo [ERROR] Failed to install backend core dependencies.
