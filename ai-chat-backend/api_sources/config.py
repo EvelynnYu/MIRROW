@@ -285,7 +285,7 @@ def public_config(path: Path = ENV_PATH) -> dict:
     for route in NODE_LABELS:
         if route not in EXPRESSION_ROUTES:
             continue
-        sources, _ = _resolve_loaded_chain(route, config, env, revision, now=None)
+        sources, _ = _resolve_loaded_chain(route, config, env, revision, now=None, profiles=profiles)
         first = next(iter(sources), None)
         expressions.append({"id": route, "label": NODE_LABELS[route],
             "description": NODE_DETAILS.get(route, ('', ''))[1],
@@ -294,7 +294,7 @@ def public_config(path: Path = ENV_PATH) -> dict:
             "source_name": first['station']['name'] if first else None})
     return {**result, "revision": revision, "expression_nodes": expressions, "groups": public_groups(), "categories": public_categories(config), "profiles": PROFILES,
             "stable_sources": {"expression": "direct_flash", "internal": "direct_flash"},
-            "persona_expression_catalog": public_catalog(config, env, revision),
+            "persona_expression_catalog": public_catalog(config, env, revision, profiles=profiles),
             "trusted_media_catalog": public_trusted_media_catalog(config, env, profiles=profiles)}
 
 
@@ -420,7 +420,7 @@ def resolve_tier_sources(category: str, route: str, config, env: dict[str, str],
 
 def _resolve_loaded_chain(route, config, env, revision, *, now, preferred_source=None, profiles=None):
     if is_covered(config, route):
-        return resolve_persona_chain(route, config, env, revision, now=now, preferred_source=preferred_source)
+        return resolve_persona_chain(route, config, env, revision, now=now, preferred_source=preferred_source, profiles=profiles)
     chain, selection = select_ids(config, route, now)
     managed = selection["inherited"] or (selection["period"] == "override" and
         (selection["category"] in config.policies or route_role(route) == "expression"))

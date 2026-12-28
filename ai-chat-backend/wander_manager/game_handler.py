@@ -266,7 +266,7 @@ class GameNodeHandler:
              + json.dumps(_visible(evidence), ensure_ascii=False)[:14000]),
         ]
         result = await self.model(messages=messages, temperature=0.0,
-                                  max_tokens=1800, route_label="wander_game_move", result_validator=result_validator)
+                                  max_tokens=8192, route_label="wander_game_move", result_validator=result_validator)
         if getattr(result, "status", "") != "ok" or not isinstance(getattr(result, "parsed", None), dict):
             raise CedarToyError("game_decision_unavailable")
         return result.parsed

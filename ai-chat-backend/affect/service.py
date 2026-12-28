@@ -766,7 +766,7 @@ class AffectService:
         return matching_component(self._v2_components(owner, include_expired=True), incoming,
             normalize_label=self._normalized_component_label, parse_time=self._v2_now)
 
-    def _valid_component(self, component: dict[str, Any]) -> bool:
+    def _valid_component(self, component: dict[str, Any], *, revision_lookup=None) -> bool:
         if str(component.get("status") or "") not in {"active", "provisional"}:
             return False
         refs = component.get("source_refs") or component.get("source_refs_json") or []
@@ -780,15 +780,34 @@ class AffectService:
         # Corroborating evidence may disappear without invalidating an entire
         # component; causal/self-report roots are a hard projection guard.
         roots = [ref for ref in refs if isinstance(ref, dict) and str(ref.get("relation", "causal")) in {"causal", "self_report"}]
+        lookup = revision_lookup or self.store.get_source_revision
         if component.get("owner") == "human_resonance":
             try:
-                validate_resonance_roots(refs, self.store.get_source_revision)
+                validate_resonance_roots(refs, lookup)
             except AffectValidationError:
                 return False
-        return bool(roots) and all(self.store.source_ref_valid(ref) for ref in roots)
+        if not roots:
+            return False
+        if revision_lookup is None:
+            return all(self.store.source_ref_valid(ref) for ref in roots)
+        for ref in roots:
+            source_type = str(ref.get("source_type") or ref.get("type") or "conversation_message")
+            source_id = str(ref.get("source_id") or "")
+            try:
+                revision = int(ref.get("source_revision", 1) or 1)
+            except (TypeError, ValueError):
+                return False
+            if not source_id:
+                return False
+            row = revision_lookup(source_type, source_id, revision)
+            if not (row and row.get("status") == "active"):
+                return False
+        return True
 
     def _v2_components(self, owner: str, *, now: str = "", include_expired: bool = False, coalesce: bool = True) -> list[dict[str, Any]]:
-        result: list[dict[str, Any]] = []
+        candidates: list[dict[str, Any]] = []
+        now_dt = self._v2_now(now)
+        max_age = 64800 * math.log2(1 / ACTIVE_CUTOFF)
         with self.store._connect() as report_db:
             for component in self.store.list_components(owner=owner, include_inactive=coalesce):
                 if component.get("status") not in {"active", "provisional", "resolved"}:
@@ -797,21 +816,46 @@ class AffectService:
                     continue
                 # Even the longest valid report at strength 1 falls below the
                 # cutoff after this age. Avoid source reads for inert history.
-                age = max(0, (self._v2_now(now) - self._v2_now(str(component.get("last_reinforced_at") or ""))).total_seconds())
-                if not include_expired and age > 64800 * math.log2(1 / ACTIVE_CUTOFF):
+                age = max(0, (now_dt - self._v2_now(str(component.get("last_reinforced_at") or ""))).total_seconds())
+                if not include_expired and age > max_age:
                     continue
                 item = reported_state(report_db, self.store.db_path.parent, component,
                     normalize_label=self._normalized_component_label, parse_time=self._v2_now)
                 if item.get("reason") == "经仍有效的独立证据延续":
                     item["reason"] = "未知原因"
-                effective = self._effective_intensity(item, now)
-                # A resolved newest record also supersedes older duplicates.
-                validation_item = dict(item, status="active") if item.get("status") == "resolved" else item
-                if not self._valid_component(validation_item):
-                    continue
-                item["effective_intensity"] = effective
-                item["decay_fraction"] = round(max(0.0, 1.0 - (effective / max(.0001, float(item.get("initial_intensity") or .0001)))), 4)
-                result.append(item)
+                candidates.append(item)
+        batch_keys: list[tuple[str, str, int]] = []
+        for item in candidates:
+            refs = item.get("source_refs") or item.get("source_refs_json") or []
+            if isinstance(refs, str):
+                try:
+                    refs = json.loads(refs)
+                except (TypeError, ValueError):
+                    refs = []
+            if isinstance(refs, list):
+                for ref in refs:
+                    if not isinstance(ref, dict) or not ref.get("source_id"):
+                        continue
+                    stype = str(ref.get("source_type") or ref.get("type") or "conversation_message")
+                    sid = str(ref.get("source_id") or "")
+                    try:
+                        rev = int(ref.get("source_revision", 1) or 1)
+                    except (TypeError, ValueError):
+                        continue
+                    batch_keys.append((stype, sid, rev))
+                    batch_keys.append((stype, sid, 0))
+        revisions = self.store.get_source_revisions_batch(batch_keys)
+        revision_lookup = lambda stype, sid, rev=0: revisions.get((str(stype or "conversation_message"), str(sid or ""), int(rev or 0)))
+        result: list[dict[str, Any]] = []
+        for item in candidates:
+            effective = self._effective_intensity(item, now)
+            # A resolved newest record also supersedes older duplicates.
+            validation_item = dict(item, status="active") if item.get("status") == "resolved" else item
+            if not self._valid_component(validation_item, revision_lookup=revision_lookup):
+                continue
+            item["effective_intensity"] = effective
+            item["decay_fraction"] = round(max(0.0, 1.0 - (effective / max(.0001, float(item.get("initial_intensity") or .0001)))), 4)
+            result.append(item)
         if coalesce:
             result = latest_by_identity(result, normalize_label=self._normalized_component_label, parse_time=self._v2_now)
         result = [item for item in result if item.get("status") in {"active", "provisional"}

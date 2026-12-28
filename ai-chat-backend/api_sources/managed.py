@@ -10,14 +10,14 @@ from .scope import routing_scope, phase_status
 async def call_managed(route: str, messages: list, *, enable_thinking=False, temperature=None,
                        max_tokens=None, json_mode=False, request_timeout=None,
                        response_format=None, max_attempts=None, result_validator=None, request_projector=None,
-                       inspect_provider=False, retry_on_refusal=False, image_batch=None):
+                       inspect_provider=False, retry_on_refusal=False, image_batch=None, preferred_source=None):
     from .config import load_config, resolve_chain
     from .persona_expression import is_covered
     from .scope import current_snapshot
     config, _, _ = current_snapshot() or await asyncio.to_thread(load_config)
     if not is_covered(config, route) and category_for(route, config.assignments, config.policies) not in config.policies and route not in config.overrides:
         return None
-    sources, timeout = await asyncio.to_thread(resolve_chain, route)
+    sources, timeout = await asyncio.to_thread(resolve_chain, route, preferred_source=preferred_source)
     sources = copy.deepcopy(sources)
     # The node owns its thinking contract. Binding an old structural Flash
     # source must not silently disable final expression or schema-review thought.
@@ -42,6 +42,8 @@ def flash_route(usage_tag: str) -> str:
     if usage_metadata().get('cognition_stage') == 'brief_review':
         return 'cognition_brief_review'
     tag = (usage_tag or "").casefold()
+    if tag == 'event_suggestion_score':
+        return tag
     if "sentinel_activity_summary" in tag:
         return "sentinel_activity_summary"
     if any(word in tag for word in ("group_reply", "self_task_executor", "alarm_closure", "reading_followup")):

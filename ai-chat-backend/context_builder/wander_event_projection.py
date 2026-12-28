@@ -15,11 +15,11 @@ NORMAL_FULL_SECONDS = 2 * 60 * 60
 
 _DAILY_STATE_LABELS = {
     "completed": "完成", "settled": "本次已结束", "failed": "失败",
-    "interrupted": "中断", "stopped": "停止", "canceled": "取消",
+    "interrupted": "中断", "aborted": "已中止", "stopped": "停止", "canceled": "取消",
 }
 _DAILY_STATUS_LABELS = {
     "succeeded": "成功", "failed": "失败", "skipped": "跳过",
-    "rejected": "拒绝", "blocked": "阻止", "unknown": "未知",
+    "rejected": "拒绝", "blocked": "阻止", "running": "执行中", "unknown": "未知",
 }
 
 
@@ -38,11 +38,12 @@ def _daily_progress(overview: Any, *, include_counts: bool = True) -> str:
     state = str(overview.get("state") or "").strip()
     if state and state not in {"completed", "settled"}:
         parts.append("活动状态：" + _DAILY_STATE_LABELS.get(state, state))
-    if overview.get('stop_reason'):
-        parts.append(str(overview['stop_reason']))
+    stop_reason = str(overview.get('stop_reason') or '').strip()
+    if stop_reason:
+        parts.append(stop_reason)
     parts.extend(str(item) for item in overview.get('memory_lookup_attempts') or [])
     counts = overview.get("execution_status_counts")
-    if include_counts and isinstance(counts, dict):
+    if include_counts and not stop_reason and isinstance(counts, dict):
         abnormal = {key: value for key, value in counts.items()
                     if value and str(key) != "succeeded"}
         if abnormal:
@@ -233,10 +234,14 @@ def _daily_projection(summary: str, extra: Any, result: str,
                       timestamp: str = "", *, reading_in_action=False) -> str:
     """Daily-entry view: event, progress, feeling and references."""
     lines = [result]
-    progress = _daily_progress(extra.get("execution_overview"))
+    overview = extra.get("execution_overview")
+    stop_reason = overview.get("stop_reason") if isinstance(overview, dict) else ""
+    progress = _daily_progress(overview)
     if progress:
         lines.append(progress)
     thought = str(summary or "").strip()
+    if _same_text(thought, stop_reason):
+        thought = ""
     frozen = extra.get("memory_experience")
     interactions = (isinstance(frozen, dict) and any(
         item.get('kind') == 'xhs_interactions' for item in frozen.get('materials') or []))
@@ -278,10 +283,14 @@ def _brief_projection(summary: str, extra: dict, result: str) -> str:
         if material.get('kind') == 'game':
             lines.extend(result_text(fact, titles_only=True)
                          for fact in key_results(material.get('results')))
-    progress = _daily_progress(extra.get("execution_overview"))
+    overview = extra.get("execution_overview")
+    stop_reason = overview.get("stop_reason") if isinstance(overview, dict) else ""
+    progress = _daily_progress(overview)
     if progress:
         lines.append(progress)
     feeling = str(summary or "").strip()
+    if _same_text(feeling, stop_reason):
+        feeling = ""
     if not feeling:
         frozen = extra.get("memory_experience") if isinstance(extra.get("memory_experience"), dict) else {}
         retained = extra.get("retained_experience") if isinstance(extra.get("retained_experience"), dict) else {}
@@ -340,14 +349,14 @@ def format_wander_activity_event(summary: str, tool_calls: Any, message_id: str 
         progress = _daily_progress(overview)
         review = ''
         partial = include_completed_review and state == 'aborted' and first.get('status') == 'partial'
-        if ((include_interrupted_review and state == 'interrupted')
-                or (include_completed_review and state in {'completed', 'settled'}) or partial):
+        if (include_interrupted_review and state == 'interrupted') or partial:
             frozen = extra.get('memory_experience')
             review = thought or (str(frozen.get('settlement_reflection') or '').strip()
                                  if isinstance(frozen, dict) else '')
             if review and state == 'interrupted':
                 progress = _daily_progress(overview, include_counts=False)
-        if _same_text(review, description) or _same_text(review, result):
+        stop_reason = overview.get('stop_reason') if isinstance(overview, dict) else ''
+        if _same_text(review, description) or _same_text(review, result) or _same_text(review, stop_reason):
             review = ''
         from wander_manager.game_results import key_results, result_text
         frozen = extra.get('memory_experience') or {}
@@ -376,7 +385,7 @@ def format_wander_activity_event(summary: str, tool_calls: Any, message_id: str 
     impression = str(retained.get("impression") or "").strip() if isinstance(retained, dict) else ""
     if level == "experience":
         if impression:
-            return result + f"\nK 当时选择留下的感受：{impression}"
+            return result + f"\nAI 当时选择留下的感受：{impression}"
         # Legacy non-game events had only a settlement thought. Preserve its
         # continuity; old game recaps are often whole chapter transcripts.
         if retained is None and not game and not str(first.get("tool") or "").strip().endswith("自己听歌") and thought:
@@ -403,16 +412,16 @@ def format_wander_activity_event(summary: str, tool_calls: Any, message_id: str 
     if thought:
         result += ("\n" if game else "") + f"当时的结算感受：{thought}"
     if impression:
-        result += f"\nK 当时选择留下的感受：{impression}"
+        result += f"\nAI 当时选择留下的感受：{impression}"
     return result
 
 
 def format_wander_communication(message: dict[str, Any]) -> str:
     """A sent utterance is evidence of communication, separate from execution."""
-    return "历史通信记录（K 当时发给人类伙伴的原话；行动状态由对应活动回执记录）：\n" + json.dumps({
+    return "历史通信记录（AI 当时发给人类伙伴的原话；行动状态由对应活动回执记录）：\n" + json.dumps({
         "message_id": message.get("_message_id") or "",
         "sent_at": message.get("_ts") or "",
-        "speaker": "K",
+        "speaker": "AI",
         "sent_wording": message.get("_spoken_content", message.get("content", "")),
     }, ensure_ascii=False)
 

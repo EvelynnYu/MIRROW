@@ -232,7 +232,11 @@ async def _extract_melody_data(data: dict, identity: SongIdentity, flash_llm_fun
     key = data.get("key", "")
     segments = data.get("segments", [])
     result = {"bpm": bpm, "key": key, "energy_segments": segments}
+    for extra_key in ("key_confidence", "climax_sec", "climax_ratio", "structure", "texture", "structure_summary"):
+        if data.get(extra_key) not in (None, "", []):
+            result[extra_key] = data[extra_key]
 
+    structure_note = str(data.get("structure_summary") or "").strip()
     if flash_llm_func:
         seg_text = ", ".join(
             f"{s['start']:.0f}s-{s['end']:.0f}s E={s['avgEnergy']:.2f}"
@@ -241,12 +245,15 @@ async def _extract_melody_data(data: dict, identity: SongIdentity, flash_llm_fun
         prompt = (
             f"《{identity.title}》- {identity.artist} 的音频分析结果：\n"
             f"BPM: {bpm or '?'} | 调性: {key or '?'}\n"
+            + (f"结构分析: {structure_note}\n" if structure_note else "")
             + (f"能量曲线: {seg_text}\n" if seg_text else "")
-            + f"请用1-2句话描述这首歌的旋律特征和情绪氛围。"
+            + "请用1-2句话描述这首歌的旋律特征和情绪氛围。"
         )
         try:
             summary = await flash_llm_func(prompt)
-            result["melody_summary"] = summary.strip() if summary else ""
+            result["melody_summary"] = summary.strip() if summary else (structure_note[:500] if structure_note else "")
         except Exception:
-            result["melody_summary"] = ""
+            result["melody_summary"] = structure_note[:500] if structure_note else ""
+    elif data.get("structure_summary"):
+        result["melody_summary"] = str(data["structure_summary"])[:500]
     return result

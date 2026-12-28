@@ -50,7 +50,7 @@ class SourceAccess:
             raise ValueError('invalid_source_uri')
         start = int(query.get('start', ['1'])[0])
         end = int(query.get('end', [str(start + 199)])[0])
-        return await self.reader.read(parsed.netloc, unquote(parsed.path).lstrip('/'), start, end)
+        return await self.reader.read(parsed.netloc, unquote(parsed.path).lstrip('/'), start, end, timeout=5.0)
 
 
 async def execution_evidence():

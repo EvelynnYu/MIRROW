@@ -14,6 +14,8 @@ import android.util.Log;
 
 import org.json.JSONObject;
 
+import com.mirrow.app.plugins.MobileToolPlugin;
+import com.mirrow.app.network.AutoRoutePolicy;
 import com.mirrow.app.network.BackendEndpointPool;
 import com.mirrow.app.relay.RelayObservabilityStore;
 import com.mirrow.app.relay.RelayWatchdogController;
@@ -2493,10 +2495,12 @@ public class MirrowRelayService extends Service {
                 } catch (Exception e) {
                     Log.w(TAG, "WiFi 检测失败: " + e.getMessage());
                 }
+                evaluateNetworkRoute(cm, "network_available");
             }
 
             @Override
             public void onCapabilitiesChanged(Network network, NetworkCapabilities caps) {
+                evaluateNetworkRoute(cm, "capabilities_changed");
                 if (caps != null && caps.hasTransport(NetworkCapabilities.TRANSPORT_WIFI)) {
                     reconcileWifiState();
                 }
@@ -2512,6 +2516,7 @@ public class MirrowRelayService extends Service {
                 try {
                     ConnectivityManager cm2 = (ConnectivityManager) getSystemService(Context.CONNECTIVITY_SERVICE);
                     if (cm2 != null) {
+                        evaluateNetworkRoute(cm2, "network_lost");
                         Network current = cm2.getActiveNetwork();
                         if (current == null) {
                             mainHandler.post(() -> onWifiDisconnected());
@@ -2530,6 +2535,65 @@ public class MirrowRelayService extends Service {
         NetworkRequest req = new NetworkRequest.Builder()
             .addCapability(NetworkCapabilities.NET_CAPABILITY_INTERNET).build();
         cm.registerNetworkCallback(req, networkCallback);
+    }
+
+    private void evaluateNetworkRoute(ConnectivityManager cm, String trigger) {
+        if (cm == null) return;
+        boolean hasWifi = false;
+        boolean hasCellular = false;
+        boolean hasVpn = false;
+        try {
+            Network active = cm.getActiveNetwork();
+            if (active != null) {
+                NetworkCapabilities activeCaps = cm.getNetworkCapabilities(active);
+                if (activeCaps != null) {
+                    hasWifi = activeCaps.hasTransport(NetworkCapabilities.TRANSPORT_WIFI);
+                    hasCellular = activeCaps.hasTransport(NetworkCapabilities.TRANSPORT_CELLULAR);
+                    hasVpn = activeCaps.hasTransport(NetworkCapabilities.TRANSPORT_VPN);
+                }
+            }
+            for (Network net : cm.getAllNetworks()) {
+                NetworkCapabilities caps = cm.getNetworkCapabilities(net);
+                if (caps == null) continue;
+                if (caps.hasTransport(NetworkCapabilities.TRANSPORT_WIFI)
+                        && caps.hasCapability(NetworkCapabilities.NET_CAPABILITY_INTERNET)) {
+                    hasWifi = true;
+                }
+                if (caps.hasTransport(NetworkCapabilities.TRANSPORT_CELLULAR)
+                        && caps.hasCapability(NetworkCapabilities.NET_CAPABILITY_INTERNET)) {
+                    hasCellular = true;
+                }
+                if (caps.hasTransport(NetworkCapabilities.TRANSPORT_VPN)) {
+                    hasVpn = true;
+                }
+            }
+        } catch (Exception e) {
+            Log.w(TAG, "网络能力探测失败: " + e.getMessage());
+            return;
+        }
+
+        String preferred = BackendEndpointPool.selectForNetwork(
+            MirrowRelayService.this, serverUrl, hasWifi, hasCellular, hasVpn
+        );
+        String reason = AutoRoutePolicy.routeReason(hasWifi, hasCellular, hasVpn, preferred);
+        MobileToolPlugin.notifyNetworkRouteChanged(hasWifi, hasCellular, hasVpn, preferred, reason);
+
+        if (!preferred.isEmpty() && !preferred.equals(serverUrl)) {
+            boolean switchingAwayFromDeadLan = !hasWifi
+                && AutoRoutePolicy.classify(serverUrl) == AutoRoutePolicy.EndpointKind.LAN;
+            serverUrl = preferred;
+            wsUrl = null;
+            reconnectDelay = BASE_RECONNECT_DELAY;
+            recordRelayDiagnostic("route_switch", trigger + ":" + reason);
+            if (shouldRun) {
+                if (switchingAwayFromDeadLan && wsConnected.get()) {
+                    disconnectWebSocket();
+                    scheduleReconnect("route_switch_" + reason, 0);
+                } else if (!wsConnected.get()) {
+                    scheduleReconnect("route_switch_" + reason, 0);
+                }
+            }
+        }
     }
 
     private void unregisterNetworkCallback() {

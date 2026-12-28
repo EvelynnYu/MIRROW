@@ -205,7 +205,11 @@ class WanderRuntimeStore:
                 updated_at TEXT NOT NULL
             );
             CREATE INDEX IF NOT EXISTS idx_wander_activity_run ON wander_activities(run_id);
+            CREATE INDEX IF NOT EXISTS idx_wander_activity_type ON wander_activities(activity_type);
+            CREATE INDEX IF NOT EXISTS idx_wander_activity_created ON wander_activities(created_at DESC);
+            CREATE INDEX IF NOT EXISTS idx_wander_runs_ended_at ON wander_runs(ended_at);
             CREATE INDEX IF NOT EXISTS idx_wander_node_activity ON wander_nodes(activity_id);
+            CREATE INDEX IF NOT EXISTS idx_wander_node_activity_status ON wander_nodes(activity_id, execution_status);
             CREATE INDEX IF NOT EXISTS idx_wander_decision_run ON wander_decisions(run_id);
             CREATE INDEX IF NOT EXISTS idx_wander_delivery_activity ON wander_deliveries(activity_id);
             CREATE INDEX IF NOT EXISTS idx_wander_self_candidate_status
@@ -750,44 +754,13 @@ class WanderRuntimeStore:
                 "WHERE n.node_id=? AND r.trigger_reason='chat_tool'", (node_id,)
             ).fetchone()
             if run:
-                from .xhs_request import material_for_ai
+                from .xhs_request import material_for_k
                 snapshot = _load_json(run['context_snapshot'])
                 saved_post = next((p for p in snapshot.get('chat_receipt', {}).get('posts', [])
                                    if p.get('node_id') == node_id), None)
                 if saved_post is None:
                     raise ValueError('gallery_reading_source_mismatch')
-                saved_post.update(material=material_for_ai(payload), summary=payload['content_summary'])
-                refs = _load_json(row['side_effect_refs'])
-                refs['xhs_material_received'] = True
-                conn.execute('UPDATE wander_nodes SET side_effect_refs=? WHERE node_id=?', (_json(refs), node_id))
-                conn.execute('UPDATE wander_runs SET context_snapshot=? WHERE run_id=?',
-                             (_json(snapshot), run['run_id']))
-
-    def record_xhs_page_reading(self, node_id, observations):
-        with self._connection() as conn:
-            conn.execute('BEGIN IMMEDIATE')
-            row = conn.execute('SELECT source_payload, side_effect_refs FROM wander_nodes WHERE node_id=?',
-                               (node_id,)).fetchone()
-            payload = _load_json(row['source_payload']) if row else {}
-            if not observations or payload.get('gallery_labels') != [r['page'] for r in observations]:
-                raise ValueError('gallery_reading_source_mismatch')
-            payload['image_observations'] = observations
-            payload['coverage']['image_analysis'] = 'all_captured_pages_read'
-            payload['content_summary'] = '\n'.join(r['observation'] for r in observations)[:2000]
-            conn.execute('UPDATE wander_nodes SET source_payload=? WHERE node_id=?',(_json(payload),node_id))
-            run = conn.execute(
-                "SELECT r.run_id, r.context_snapshot FROM wander_runs r "
-                "JOIN wander_activities a ON a.run_id=r.run_id JOIN wander_nodes n ON n.activity_id=a.activity_id "
-                "WHERE n.node_id=? AND r.trigger_reason='chat_tool'", (node_id,)
-            ).fetchone()
-            if run:
-                from .xhs_request import material_for_ai
-                snapshot = _load_json(run['context_snapshot'])
-                saved_post = next((p for p in snapshot.get('chat_receipt', {}).get('posts', [])
-                                   if p.get('node_id') == node_id), None)
-                if saved_post is None:
-                    raise ValueError('gallery_reading_source_mismatch')
-                saved_post.update(material=material_for_ai(payload), summary=payload['content_summary'])
+                saved_post.update(material=material_for_k(payload), summary=payload['content_summary'])
                 refs = _load_json(row['side_effect_refs'])
                 refs['xhs_material_received'] = True
                 conn.execute('UPDATE wander_nodes SET side_effect_refs=? WHERE node_id=?', (_json(refs), node_id))
@@ -1065,17 +1038,28 @@ class WanderRuntimeStore:
                     continue
         return latest
 
+    def game_history_signature(self) -> tuple[int, int, str]:
+        """Lightweight cache key reflecting new or updated succeeded game nodes."""
+        with self._connection() as conn:
+            row = conn.execute(
+                """SELECT COUNT(*), COALESCE(MAX(n.rowid), 0), COALESCE(MAX(a.updated_at), '')
+                   FROM wander_nodes n JOIN wander_activities a ON n.activity_id=a.activity_id
+                   WHERE a.activity_type='play_game' AND n.execution_status='succeeded'"""
+            ).fetchone()
+        return (int(row[0]), int(row[1]), str(row[2])) if row else (0, 0, '')
+
     def list_game_history(self) -> list[dict[str, Any]]:
         """Append-only game experience projection; no remote save or old run is rewritten."""
         with self._connection() as conn:
-            rows = conn.execute("""SELECT n.*, a.summary AS activity_summary,
+            rows = conn.execute("""SELECT n.rowid AS _node_rowid, n.*, a.summary AS activity_summary,
                        a.state AS activity_state, a.created_at AS activity_created_at
                 FROM wander_nodes n JOIN wander_activities a ON n.activity_id=a.activity_id
-                WHERE a.activity_type='play_game' AND n.execution_status='succeeded'
-                ORDER BY n.created_at, n.rowid""").fetchall()
+                WHERE a.activity_type='play_game' AND n.execution_status='succeeded'""").fetchall()
+        rows.sort(key=lambda row: (row["created_at"] or "", row["_node_rowid"]))
         result = []
         for row in rows:
             item = self._decode_node(row)
+            item.pop("_node_rowid", None)
             item["activity_summary"] = row["activity_summary"]
             item["activity_state"] = row["activity_state"]
             item["activity_created_at"] = row["activity_created_at"]
@@ -1424,15 +1408,13 @@ class WanderRuntimeStore:
             if cursor.rowcount != 1:
                 raise ValueError("delivery not found")
 
-    def list_activity_logs(
-        self,
+    @staticmethod
+    def _activity_log_filters(
         *,
-        limit: int = 50,
         pushed: Optional[bool] = None,
         hours: int = 24,
         date: str = "",
-    ) -> list[dict[str, Any]]:
-        """Only autonomous runs belong in the Wander journal."""
+    ) -> tuple[str, list[Any]]:
         clauses = ["r.trigger_reason NOT IN ('chat_tool', 'manual') AND r.trigger_reason NOT GLOB 'ui_action:*'"]
         params: list[Any] = []
         if date:
@@ -1447,6 +1429,18 @@ class WanderRuntimeStore:
                 + " (SELECT 1 FROM wander_deliveries d2 WHERE d2.activity_id=a.activity_id AND d2.status='sent')"
             )
         where = f"WHERE {' AND '.join(clauses)}" if clauses else ""
+        return where, params
+
+    def list_activity_logs(
+        self,
+        *,
+        limit: int = 50,
+        pushed: Optional[bool] = None,
+        hours: int = 24,
+        date: str = "",
+    ) -> list[dict[str, Any]]:
+        """Only autonomous runs belong in the Wander journal."""
+        where, params = self._activity_log_filters(pushed=pushed, hours=hours, date=date)
         # ``limit=0`` is the explicit full-result mode used by the daily log
         # view.  Positive limits remain bounded by the caller's requested
         # value; no arbitrary 500-row ceiling should silently hide today's
@@ -1816,25 +1810,37 @@ class WanderRuntimeStore:
         date: str = "",
         last_viewed_at: str = "",
     ) -> dict[str, Any]:
-        logs = self.list_activity_logs(limit=0, pushed=pushed, hours=hours, date=date)
+        where, params = self._activity_log_filters(pushed=pushed, hours=hours, date=date)
+        with self._connection() as conn:
+            rows = conn.execute(
+                f"""SELECT a.activity_type, a.created_at,
+                    EXISTS(SELECT 1 FROM wander_deliveries d WHERE d.activity_id=a.activity_id AND d.status='sent') AS pushed
+                    FROM wander_activities a
+                    JOIN wander_runs r ON r.run_id=a.run_id
+                    {where}""",
+                tuple(params),
+            ).fetchall()
         type_counts: dict[str, int] = {}
-        for item in logs:
-            event_type = item["event_type"]
+        pushed_count = 0
+        for row in rows:
+            event_type = row["activity_type"]
             type_counts[event_type] = type_counts.get(event_type, 0) + 1
+            if row["pushed"]:
+                pushed_count += 1
         new_since = 0
         if last_viewed_at:
             try:
                 viewed = datetime.fromisoformat(last_viewed_at).replace(tzinfo=None)
                 new_since = sum(
-                    1 for item in logs
-                    if datetime.fromisoformat(item["timestamp"]).replace(tzinfo=None) > viewed
+                    1 for row in rows
+                    if datetime.fromisoformat(row["created_at"]).replace(tzinfo=None) > viewed
                 )
             except ValueError:
                 pass
         return {
-            "total_entries": len(logs),
+            "total_entries": len(rows),
             "type_counts": type_counts,
-            "pushed_count": sum(1 for item in logs if item["pushed"]),
+            "pushed_count": pushed_count,
             "retention_hours": hours,
             "persistence_enabled": True,
             "new_since_last_viewed": new_since,

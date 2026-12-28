@@ -20,7 +20,11 @@ def decorate(entries):
 
 
 def counts():
-    return {domain: sum(e['unread'] for e in decorate(books.catalog(domain))) for domain in books.DOMAINS}
+    seen = cursors()
+    return {
+        domain: sum(bool(e['updated_at']) and seen.get(key(e)) != e['revision'] for e in books.unread_meta(domain))
+        for domain in books.DOMAINS
+    }
 
 
 def mark(domain, name, revision):

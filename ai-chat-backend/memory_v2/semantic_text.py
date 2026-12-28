@@ -171,10 +171,21 @@ class FullTextEmbedder:
         return tuple(deduped) if deduped else self.windows(text, prefix=prefix)
 
     def windows(self, text, *, prefix=''):
+        import logging
+
         self.embedder._ensure_model_loaded()
         tokenizer = self.embedder.model.tokenizer
         limit = int(self.embedder.model.max_seq_length)
+        hf_logger = logging.getLogger('transformers.tokenization_utils_base')
+        old_level = hf_logger.level
+        if old_level == logging.NOTSET or old_level < logging.ERROR:
+            hf_logger.setLevel(logging.ERROR)
+        try:
+            return self._compute_windows(text, prefix, tokenizer, limit)
+        finally:
+            hf_logger.setLevel(old_level)
 
+    def _compute_windows(self, text, prefix, tokenizer, limit):
         def fits(value):
             return len(tokenizer.encode(prefix + value, add_special_tokens=True,
                                          truncation=False)) <= limit

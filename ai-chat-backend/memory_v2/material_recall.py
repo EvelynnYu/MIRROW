@@ -19,6 +19,10 @@ from .recall_service import ShadowRecallExecution, run_shadow_recall
 from .source_time import instant
 
 log = logging.getLogger(__name__)
+_VERBATIM_REQUEST_RE = re.compile(
+    r"原话|原文|逐字|原句|前半句|上半句|后半句|下半句|下一句|上一句|前面那句|后面那句|"
+    r"接(?:什么|啥)|(?:前面|后面)(?:(?:接|说|写|是)了?)?(?:什么|啥|怎么说)|怎么说的|「[^」]{2,120}」|“[^”]{2,120}”"
+)
 _GENERIC_DATED_RE = re.compile(
     r"我们|咱们|你们|他们|到底|究竟|发生|聊了|聊聊|说了|做了|干了|干嘛|什么|啥|哪些事|事情|过吗|了吗|[吗呢呀啊吧的了\s\W_]+"
 )
@@ -43,7 +47,7 @@ def _outside_date_window(doc, q_from: str, q_to: str) -> bool:
     )
 
 
-def _merge(projection, materials):
+def _merge(projection, materials, *, max_hits: int | None = None):
     base_docs = list(projection.rendered_documents)
     base_layers = list(projection.rendered_layers)
     mids = list(projection.rendered_source_message_ids)
@@ -60,6 +64,7 @@ def _merge(projection, materials):
     seen_docs = set(base_docs)
     base_chars = len(projection.text)
     added_chars = 0
+    current_hits = projection.rendered_hit_count
     truncated = projection.truncated
 
     def _current_len(extra_len):
@@ -79,12 +84,24 @@ def _merge(projection, materials):
             if item.layer == 'original' and item.key not in anchors:
                 anchors.append(item.key)
             continue
+        is_companion = (
+            item.layer == 'original'
+            and (
+                bool(item.event_ids and set(item.event_ids).intersection(events))
+                or bool(item.message_ids and set(item.message_ids).intersection(mids))
+            )
+        )
+        if not is_companion and max_hits is not None and current_hits >= max_hits:
+            truncated = True
+            continue
         body = item.detail if item.detail and set(item.event_ids).intersection(events) else item.text
         if _current_len(len(body)) > projection.hard_char_limit:
             truncated = True
             continue
         seen_docs.add(identity)
         added_chars += len(body)
+        if not is_companion:
+            current_hits += 1
         if item.layer == 'episode_node':
             lead_blocks.append(body)
             lead_layers.append(item.layer)
@@ -104,7 +121,7 @@ def _merge(projection, materials):
     docs = [*lead_docs, *base_docs, *tail_docs]
     layers = [*lead_layers, *base_layers, *tail_layers]
     return replace(projection, text='\n\n'.join(blocks), rendered_documents=tuple(docs),
-        rendered_layers=tuple(layers), rendered_hit_count=projection.rendered_hit_count + len(visible),
+        rendered_layers=tuple(layers), rendered_hit_count=current_hits,
         rendered_source_message_ids=tuple(dict.fromkeys(mids)), rendered_event_ids=tuple(dict.fromkeys(events)),
         rendered_anchor_message_ids=tuple(dict.fromkeys(anchors)),
         routed_materials=projection.routed_materials + tuple(visible),
@@ -112,7 +129,21 @@ def _merge(projection, materials):
         truncated=truncated)
 
 
-def automatic_projection(service, query, envelope, reference_date, anchor, limit, policy, force_detail, recent, *, relax_required_hours: bool = False):
+def automatic_projection(
+    service,
+    query,
+    envelope,
+    reference_date,
+    anchor,
+    limit,
+    policy,
+    force_detail,
+    recent,
+    *,
+    relax_required_hours: bool = False,
+    _allow_multi_split: bool = True,
+    _allow_present_passage_recall: bool = False,
+):
     private_dialogue = bool(policy and policy.private_dialogue)
     last_day = (service.source.chat.previous_dialogue_day(anchor.session_id, anchor.active_date)
                 if private_dialogue and anchor and LAST_DIALOGUE.search(query.text) else '')
@@ -120,6 +151,37 @@ def automatic_projection(service, query, envelope, reference_date, anchor, limit
                             last_dialogue_day=last_day, private_dialogue=private_dialogue,
                             anchor_day=anchor.active_date if anchor else '')
     lanes = plan.lanes
+    if _allow_present_passage_recall and lanes == ("present",):
+        lanes = ("event",)
+        plan = replace(plan, lanes=("event",), ambiguous=True)
+    if (
+        _allow_multi_split
+        and not plan.second_event
+        and not getattr(envelope, "referent_resolved_query", "")
+        and not getattr(envelope, "is_turn_correction", False)
+        and lanes not in (("closing",), ("address",))
+    ):
+        from .multi_question_recall import build_recall_query_views, run_multi_view_automatic_projection
+
+        views, coverage_ratio = build_recall_query_views(
+            query.text,
+            has_second_event=bool(plan.second_event),
+        )
+        if len(views) >= 2:
+            return run_multi_view_automatic_projection(
+                service,
+                query,
+                envelope,
+                reference_date,
+                anchor,
+                limit,
+                policy,
+                force_detail,
+                recent,
+                views=views,
+                coverage_ratio=coverage_ratio,
+                relax_required_hours=relax_required_hours,
+            )
     address = None
     exact_scene = False
     if plan.past_clause and lanes == ('event',) and not plan.second_event:
@@ -191,10 +253,10 @@ def automatic_projection(service, query, envelope, reference_date, anchor, limit
         try:
             if lane == 'address':
                 from .conversational_cues import address_memories
-                items = address_memories(service.source.chat, anchor, address, excluded, min(limit, policy.max_hits))
+                items = [] if anchor is None else address_memories(service.source.chat, anchor, address, excluded, min(limit, policy.max_hits))
             elif lane == 'closing':
                 from .conversational_cues import closing_memories
-                items = closing_memories(service.source.chat, anchor, query.text, excluded, min(limit, policy.max_hits))
+                items = [] if anchor is None else closing_memories(service.source.chat, anchor, query.text, excluded, min(limit, policy.max_hits))
             elif lane in ('original', 'photo'):
                 items = read_original(service, (plan.day_original or query.text) if lane == 'original' else query.text,
                                       anchor, plan, excluded, images_only=lane == 'photo',
@@ -287,7 +349,7 @@ def automatic_projection(service, query, envelope, reference_date, anchor, limit
                                     else (period_match[1] if period_match else ()))
                     if period_hours:
                         query = replace(query, requested_hours=period_hours)
-                        if ((focus and focus.hours) or is_night_period) and not query.located_box_id and not APPROXIMATE.search(query.text):
+                        if not query.located_box_id and not APPROXIMATE.search(query.text):
                             query = replace(query, required_report_hours=period_hours)
                     if (lanes == ('dated_event',) and period_hours and not query.located_box_id
                             and not APPROXIMATE.search(query.text) and plan.date_to < today):
@@ -305,13 +367,37 @@ def automatic_projection(service, query, envelope, reference_date, anchor, limit
             query = replace(query, proximity_date=reference_date.isoformat())
         if (private_dialogue and lanes in (('event',), ('dated_event',)) and
                 (past_question or (not plan.date_from and plan.asks_detail))):
-            query = replace(query, compare_box_passages=True)
-        detail = force_detail if force_detail is not None else 'original' in fallback or 'detail' in lanes
-        evidence_policy = (RecallEvidencePolicy(max_anchors_per_hit=2, before=2, after=2,
-                           max_message_chars=500, max_block_chars=2400, paired_speakers=True)
-                           if 'detail' in lanes or 'original' in fallback else None)
+            skip_passage_ids = frozenset()
+            from .episode_node_reading import episode_node_recall_enabled, load_episode_node_read_model
+            if episode_node_recall_enabled():
+                node_model = load_episode_node_read_model(service)
+                if node_model.has_nodes and node_model.nodes_by_box:
+                    skip_passage_ids = frozenset(node_model.nodes_by_box)
+            query = replace(query, compare_box_passages=True, skip_passage_event_ids=skip_passage_ids)
+        wants_verbatim = bool(
+            (plan.routing and plan.routing.needs_source_detail and _VERBATIM_REQUEST_RE.search(query.text))
+            or _VERBATIM_REQUEST_RE.search(query.text)
+        )
+        detail = (
+            force_detail
+            if force_detail is not None
+            else ('original' in fallback or 'detail' in lanes or wants_verbatim)
+        )
+        evidence_policy = (
+            RecallEvidencePolicy(
+                max_hits=2 if wants_verbatim else 1,
+                max_anchors_per_hit=2,
+                before=2,
+                after=2,
+                max_message_chars=600 if wants_verbatim else 500,
+                max_block_chars=2400,
+                paired_speakers=True,
+            )
+            if ('detail' in lanes or 'original' in fallback or wants_verbatim)
+            else None
+        )
         execution = run_shadow_recall(service.index, service.source, query, reference_date=reference_date,
-            limit=limit, force_source_detail=detail if service.semantic_index else force_detail,
+            limit=limit, force_source_detail=(detail if (service.semantic_index or wants_verbatim) else force_detail),
             evidence_policy=evidence_policy, query_envelope=envelope, routing=plan.routing,
             single_occasion=plan.single_occasion and (exact_scene or bool(plan.second_event))
                             and lanes == ('event',), second_event=plan.second_event)
@@ -322,6 +408,79 @@ def automatic_projection(service, query, envelope, reference_date, anchor, limit
             # If no verified original survived, show only boxes that retain it.
             result = replace(result, hits=tuple(h for h in result.hits
                              if _term_matches(focus.term, h.document.semantic_text)))
+        corr_old = getattr(envelope, "corrected_old_entity", "")
+        corr_new = getattr(envelope, "corrected_new_entity", "")
+        if corr_old and corr_new and any(corr_new in h.document.search_text for h in result.hits):
+            result = replace(
+                result,
+                hits=tuple(
+                    h for h in result.hits
+                    if corr_new in h.document.search_text or corr_old not in h.document.search_text
+                ),
+            )
+        raw_original = str(getattr(envelope, "original_text", "") or "").strip()
+        if (
+            private_dialogue
+            and not getattr(envelope, "topic_reset_query", "")
+            and not corr_old
+            and raw_original
+            and raw_original != query.text
+            and getattr(envelope, "referent_resolved_query", "")
+        ):
+            from .recall_admission import has_recall_support
+            from .recall_query import raw_followup_modifier_chars
+
+            mod_chars = raw_followup_modifier_chars(raw_original)
+            raw_substantive = len(re.sub(r"[\s\W_]+", "", raw_original))
+            if mod_chars or (not result.hits and raw_substantive >= 4):
+                raw_query = replace(
+                    query,
+                    text=raw_original,
+                    variants=(),
+                    context_text="",
+                    support_text="",
+                    reply_reference=False,
+                    comparison_text="",
+                    speaker_comparison_text="",
+                )
+                try:
+                    raw_exec = run_shadow_recall(
+                        service.index,
+                        service.source,
+                        raw_query,
+                        reference_date=reference_date,
+                        limit=min(int(limit), 3),
+                        force_source_detail=False,
+                        evidence_policy=None,
+                        query_envelope=envelope,
+                        routing=plan.routing,
+                    )
+                    raw_hits = [
+                        h for h in raw_exec.result.hits
+                        if has_recall_support(h)
+                        and (mod_chars and mod_chars in h.document.search_text or h.direct_match or (h.semantic_score or 0.0) >= 0.55)
+                    ]
+                except (OSError, sqlite3.Error, ValueError, RuntimeError) as exc:
+                    log.info("Raw followup companion search unavailable (%s)", type(exc).__name__)
+                    raw_hits = []
+                if raw_hits:
+                    mod_novel = bool(mod_chars and mod_chars not in str(getattr(envelope, "inherited_referent", "") or ""))
+                    seen_ids = {(h.document.source_layer, h.document.document_id) for h in result.hits}
+                    seen_eids = {eid for h in result.hits for eid in h.document.event_ids}
+                    novel_raw = [
+                        h for h in raw_hits
+                        if (h.document.source_layer, h.document.document_id) not in seen_ids
+                        and not (h.document.event_ids and seen_eids.intersection(h.document.event_ids))
+                    ]
+                    if novel_raw:
+                        prioritized_raw = [
+                            h for h in novel_raw
+                            if mod_novel and mod_chars in h.document.search_text
+                        ]
+                        other_raw = [h for h in novel_raw if h not in prioritized_raw]
+                        merged_hits = tuple(prioritized_raw + list(result.hits) + other_raw)[:int(limit)]
+                        result = replace(result, hits=merged_hits)
+                        execution = replace(execution, result=result)
         if (
             private_dialogue
             and not relax_required_hours
@@ -339,6 +498,26 @@ def automatic_projection(service, query, envelope, reference_date, anchor, limit
                 time_expressions=plan.routing.time_expressions if plan.routing else None,
             )[0]
             if _substantive_dated_content(comparison_clause):
+                from .recall_admission import has_recall_support
+
+                q_from = query.date_from
+                q_to = query.date_to or query.date_from
+                seen_doc_ids = {h.document.document_id for h in result.hits}
+                seen_event_ids = {eid for h in result.hits for eid in h.document.event_ids}
+                excluded_dates = list(query.exclude_active_dates)
+                try:
+                    win_from = date.fromisoformat(q_from)
+                    win_to = date.fromisoformat(q_to)
+                except ValueError:
+                    win_from = win_to = None
+                if win_from is not None and win_to is not None and 0 <= (win_to - win_from).days <= 35:
+                    existing_dates = set(excluded_dates)
+                    for offset in range((win_to - win_from).days + 1):
+                        day_str = (win_from + timedelta(days=offset)).isoformat()
+                        if day_str not in existing_dates:
+                            excluded_dates.append(day_str)
+                            existing_dates.add(day_str)
+                excluded_docs = tuple(dict.fromkeys((*query.exclude_document_ids, *seen_doc_ids)))
                 relaxed_query = replace(
                     query,
                     text=comparison_clause,
@@ -349,6 +528,8 @@ def automatic_projection(service, query, envelope, reference_date, anchor, limit
                     requested_hours=(),
                     required_report_hours=(),
                     use_event_dates=False,
+                    exclude_document_ids=excluded_docs,
+                    exclude_active_dates=tuple(excluded_dates),
                     comparison_text="",
                     speaker_comparison_text="",
                     located_box_id="",
@@ -358,17 +539,13 @@ def automatic_projection(service, query, envelope, reference_date, anchor, limit
                     relaxed_result = search_reading(
                         service.index,
                         relaxed_query,
-                        limit=min(limit, 8),
+                        limit=max(limit, 24),
                         source=service.source,
                     )
                 except (OSError, sqlite3.Error, ValueError, RuntimeError) as exc:
                     log.info("Dual-track recall unavailable (%s)", type(exc).__name__)
                     relaxed_result = None
                 if relaxed_result and relaxed_result.hits:
-                    q_from = query.date_from
-                    q_to = query.date_to or query.date_from
-                    seen_doc_ids = {h.document.document_id for h in result.hits}
-                    seen_event_ids = {eid for h in result.hits for eid in h.document.event_ids}
                     track_b_hits = []
                     for hit in relaxed_result.hits:
                         doc = hit.document
@@ -378,13 +555,7 @@ def automatic_projection(service, query, envelope, reference_date, anchor, limit
                             continue
                         if not _outside_date_window(doc, q_from, q_to):
                             continue
-                        strong_match = (
-                            hit.direct_match
-                            or (hit.semantic_score is not None and hit.semantic_score >= 0.58)
-                            or (hit.semantic_score is not None and hit.semantic_score >= 0.55 and hit.lexical_score >= 0.08)
-                            or (getattr(hit, "keyword_score", 0.0) >= 1.0 and hit.lexical_score >= 0.25)
-                        )
-                        if not strong_match:
+                        if not has_recall_support(hit):
                             continue
                         seen_doc_ids.add(doc.document_id)
                         seen_event_ids.update(doc.event_ids)
@@ -397,7 +568,24 @@ def automatic_projection(service, query, envelope, reference_date, anchor, limit
                         if len(track_b_hits) >= 3:
                             break
                     if track_b_hits:
-                        result = replace(result, hits=(*result.hits, *track_b_hits))
+                        merge_cap = min(limit, (policy or RecallContextPolicy()).max_hits)
+                        non_event_hits = [h for h in result.hits if h.document.source_layer != "event"]
+                        event_hits = [h for h in result.hits if h.document.source_layer == "event"]
+                        event_cap = max(len(track_b_hits), merge_cap - len(non_event_hits))
+                        kept_track_a = (
+                            event_hits[: max(0, event_cap - len(track_b_hits))]
+                            if len(event_hits) + len(track_b_hits) > event_cap
+                            else event_hits
+                        )
+                        ranked_events = sorted(
+                            [
+                                *((0, idx, h) for idx, h in enumerate(kept_track_a)),
+                                *((1, idx, h) for idx, h in enumerate(track_b_hits)),
+                            ],
+                            key=lambda item: (-item[2].score, item[0], item[1]),
+                        )
+                        merged_events = tuple(item[2] for item in ranked_events)
+                        result = replace(result, hits=(*merged_events, *non_event_hits))
                         execution = replace(execution, result=result)
         from .clock_reading import CLOCK_QUESTION, read_clock_answer
         clock_only = not material and len(lanes) == 1 and lanes[0] in ('original', 'event', 'detail', 'dated_event')
@@ -412,8 +600,10 @@ def automatic_projection(service, query, envelope, reference_date, anchor, limit
                 answer = None
             if answer:
                 empty = build_recall_context(replace(result, hits=()), execution.evidence, policy=policy)
-                return replace(execution, material_lanes=lanes if plan.day_original else ('original',)), _merge(empty, [*material, answer])
+                cap = min(int(limit), (policy or RecallContextPolicy()).max_hits)
+                return replace(execution, material_lanes=lanes if plan.day_original else ('original',)), _merge(empty, [*material, answer], max_hits=cap)
         if (plan.lanes == ('event',) and plan.ambiguous and not query.date_from and recent
+                and not getattr(envelope, "referent_resolved_query", "")
                 and not plan.past_clause and not plan.scene_clues and result.semantic_available):
             from behavior_scheduler.bookshelf_search import sanitize_archive_text
             current = [sanitize_archive_text(row.content, limit=650) for row in recent
@@ -535,6 +725,184 @@ def automatic_projection(service, query, envelope, reference_date, anchor, limit
                 lanes = tuple(dict.fromkeys(item.layer for item in details))
         except (OSError, sqlite3.Error, ValueError, RuntimeError) as exc:
             log.info("Dated box details unavailable (%s)", type(exc).__name__)
+    if (
+        plan.date_from
+        and plan.date_from == plan.date_to
+        and plan.date_to < today
+        and plan.date_from not in query.exclude_active_dates
+        and plan.asks_detail
+        and not APPROXIMATE.search(query.text)
+        and not (plan.routing and plan.routing.time_precision == "fuzzy")
+        and not (focus and focus.present)
+        and not query.located_box_id
+        and not set(lanes).issubset({"closing", "address", "diary", "photo"})
+        and (
+            lanes != ("present",)
+            or (plan.routing and plan.routing.time_precision == "explicit")
+        )
+    ):
+        from .dated_day_fallback import read_dated_day_fallback
+        from .material_routing import matches_active_period
+
+        period_hours = tuple(getattr(query, "requested_hours", ()) or (period_match[1] if period_match else ()))
+        is_night_period = bool(period_match and period_match[0] == "night")
+        by_dialogue = bool(
+            last_day
+            or is_night_period
+            or re.search(r"(?:那|昨|前)(?:晚|夜|天(?:晚上)?)(?:我们|咱们)?聊", query.text)
+        )
+        zone = ZoneInfo(TIMEZONE)
+
+        def _hit_covers_query(hit) -> bool:
+            if hit.contextual_reason == "date_mismatch_candidate":
+                return False
+            doc = hit.document
+            doc_from = doc.active_date_from if by_dialogue else doc.date_from
+            doc_to = doc.active_date_to if by_dialogue else doc.date_to
+            if (doc_from and doc_from > plan.date_from) or (doc_to and doc_to < plan.date_from):
+                return False
+            strong = hit.direct_match or hit.lexical_score >= 0.25 or (hit.semantic_score or 0.0) >= 0.55
+            if not strong:
+                return False
+            if not period_hours:
+                return True
+            ts_list = [
+                ts
+                for node in hit.document.event_nodes
+                for ts in (node.occurred_at, node.reported_at)
+                if ts
+            ]
+            if not ts_list and hit.document.source_message_ids:
+                ts_list = [r.timestamp for r in service.source.read_message_ids(hit.document.source_message_ids) if r.timestamp]
+            if by_dialogue:
+                return any(matches_active_period(ts, plan.date_from, period_hours) for ts in ts_list)
+            for ts in ts_list:
+                try:
+                    local = instant(ts).astimezone(zone)
+                except (TypeError, ValueError):
+                    continue
+                if local.date().isoformat() == plan.date_from and local.hour in period_hours:
+                    return True
+            return False
+
+        already_covered = any(m.layer in ("original", "event", "day") for m in material) or (
+            projection.rendered_hit_count > 0
+            and any(
+                _hit_covers_query(h)
+                for h in execution.result.hits
+                if (h.document.source_layer, h.document.document_id) in projection.rendered_documents
+            )
+        )
+        existing_eids = (*projection.rendered_event_ids, *(eid for m in material for eid in m.event_ids))
+        existing_mids = (*projection.rendered_source_message_ids, *(mid for m in material for mid in m.message_ids))
+        day_items: list[Material] = []
+        if not already_covered:
+            fallback_budget = min(3, max(1, min(limit, full_policy.max_hits) - projection.rendered_hit_count - len(material)))
+            try:
+                day_items = read_dated_day_fallback(
+                    service,
+                    query,
+                    day=plan.date_from,
+                    before=before,
+                    reference_date=reference_date,
+                    anchor=anchor,
+                    period_hours=period_hours,
+                    by_dialogue=by_dialogue,
+                    existing_event_ids=existing_eids,
+                    existing_message_ids=existing_mids,
+                    limit=fallback_budget,
+                )
+                if day_items:
+                    material.extend(day_items)
+            except (OSError, sqlite3.Error, ValueError, RuntimeError) as exc:
+                log.info("Dated day fallback unavailable (%s)", type(exc).__name__)
+        if (
+            not material
+            and not day_items
+            and projection.rendered_hit_count == 1
+            and projection.rendered_event_documents
+        ):
+            from .continuation_content import content_terms
+
+            q_c_terms = [
+                t
+                for t in content_terms(query.comparison_text or query.text)
+                if len(t) >= 2 and t not in {
+                    "什么", "哪些", "时候", "哪里", "怎么", "后来", "最后",
+                    "还有", "以及", "另外", "顺便",
+                    "早上", "上午", "中午", "下午", "晚上", "夜里", "昨晚", "白天",
+                }
+            ]
+            rendered_text = "\n".join(d.search_text for d in projection.rendered_event_documents).casefold()
+            uncovered_day_terms = tuple(t for t in q_c_terms if t.casefold() not in rendered_text)
+            if uncovered_day_terms:
+                try:
+                    extra_day_items = read_dated_day_fallback(
+                        service,
+                        query,
+                        day=plan.date_from,
+                        before=before,
+                        reference_date=reference_date,
+                        anchor=anchor,
+                        period_hours=(),
+                        by_dialogue=by_dialogue,
+                        existing_event_ids=existing_eids,
+                        existing_message_ids=existing_mids,
+                        limit=1,
+                    )
+                    matched_items = [
+                        item for item in extra_day_items
+                        if any(t.casefold() in item.text.casefold() for t in uncovered_day_terms)
+                    ]
+                    if matched_items:
+                        material.extend(matched_items)
+                except (OSError, sqlite3.Error, ValueError, RuntimeError) as exc:
+                    log.info("Uncovered day fallback unavailable (%s)", type(exc).__name__)
+    if _VERBATIM_REQUEST_RE.search(query.text):
+        try:
+            existing_mids = (
+                *projection.rendered_anchor_message_ids,
+                *(mid for m in material if m.layer == "original" for mid in m.message_ids),
+            )
+            frag_items = quote_fragment_materials(
+                service,
+                query.text,
+                anchor,
+                excluded,
+                min(limit, full_policy.max_hits),
+                before=before,
+                date_from=plan.date_from if not (plan.routing and plan.routing.time_precision == "fuzzy") else "",
+                date_to=plan.date_to if not (plan.routing and plan.routing.time_precision == "fuzzy") else "",
+                existing_mids=existing_mids,
+                recent=recent,
+            )
+            if frag_items:
+                material.extend(frag_items)
+        except (OSError, sqlite3.Error, ValueError, RuntimeError) as exc:
+            log.info("Quote fragment recall unavailable (%s)", type(exc).__name__)
+    from .habit_evolution import is_habit_evolution_query, read_habit_evolution_materials
+    if (
+        is_habit_evolution_query(query.text)
+        and projection.rendered_hit_count + len(material) < min(limit, full_policy.max_hits)
+    ):
+        try:
+            habit_budget = min(3, max(1, min(limit, full_policy.max_hits) - projection.rendered_hit_count - len(material)))
+            existing_eids = (*projection.rendered_event_ids, *(eid for m in material for eid in m.event_ids))
+            existing_text = "\n".join(part for part in (projection.text, *(m.text for m in material)) if part)
+            habit_items = read_habit_evolution_materials(
+                service,
+                query,
+                before=before,
+                anchor=anchor,
+                existing_event_ids=existing_eids,
+                existing_doc_ids=projection.rendered_documents,
+                existing_text=existing_text,
+                limit=habit_budget,
+            )
+            if habit_items:
+                material.extend(habit_items)
+        except (OSError, sqlite3.Error, ValueError, RuntimeError) as exc:
+            log.info("Habit evolution recall unavailable (%s)", type(exc).__name__)
     # Open Loop already contributes the current concerns in the chat recipe.
     if service.semantic_index is not None:
         from .episode_node_reading import apply_episode_node_overlay
@@ -560,4 +928,55 @@ def automatic_projection(service, query, envelope, reference_date, anchor, limit
             )
         except (OSError, sqlite3.Error, ValueError, RuntimeError) as exc:
             log.info("Episode node recall unavailable (%s)", type(exc).__name__)
-    return replace(execution, material_lanes=lanes), _merge(projection, material)
+    return replace(execution, material_lanes=lanes), _merge(projection, material, max_hits=min(int(limit), full_policy.max_hits))
+
+
+def quote_fragment_materials(
+    service,
+    query_text: str,
+    anchor,
+    excluded,
+    limit: int,
+    *,
+    before=None,
+    date_from: str = "",
+    date_to: str = "",
+    existing_mids=(),
+    recent=(),
+):
+    """Locate verified unedited original chat turns for verbatim fragment requests."""
+    from .conversational_cues import quote_fragment_memories
+
+    chat = getattr(getattr(service, "source", None), "chat", None)
+    if chat is None or not _VERBATIM_REQUEST_RE.search(str(query_text or "")):
+        return []
+    skip = set(excluded) | set(existing_mids)
+    items = quote_fragment_memories(
+        chat,
+        anchor,
+        query_text,
+        skip,
+        min(limit, 3),
+        before=before,
+        date_from=date_from,
+        date_to=date_to,
+        service=service,
+        recent=recent,
+    )
+    if not items:
+        return []
+    by_mid = getattr(getattr(service, "index", None), "_event_docs_by_mid", None)
+    if by_mid:
+        enriched = []
+        for item in items:
+            eids = tuple(
+                dict.fromkeys(
+                    eid
+                    for mid in item.message_ids
+                    for doc in by_mid.get(mid, ())
+                    for eid in doc.event_ids
+                )
+            )
+            enriched.append(replace(item, event_ids=eids) if eids else item)
+        return enriched
+    return items

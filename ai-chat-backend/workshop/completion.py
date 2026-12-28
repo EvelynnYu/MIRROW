@@ -1,9 +1,23 @@
 """AI's single disposition records acceptance and sharing as separate facts."""
 
 
+def resolve_artifact_id(service, job, provided_id, *, missing_reason='current_artifact_review_required'):
+    if isinstance(provided_id, str) and provided_id.strip():
+        return provided_id.strip()
+    if provided_id is not None and not isinstance(provided_id, str):
+        return provided_id
+    from .presentation import entries
+    from .progress import current_artifacts
+    products = entries(current_artifacts(service.store, job))
+    if len(products) == 1:
+        return products[0]['id']
+    raise ValueError(missing_reason)
+
+
 def accept(service, job, artifact_id):
-    if job['state'] not in ('awaiting_review', 'accepted') or not artifact_id:
+    if job['state'] not in ('awaiting_review', 'accepted'):
         raise ValueError('current_artifact_review_required')
+    artifact_id = resolve_artifact_id(service, job, artifact_id, missing_reason='current_artifact_review_required')
     artifact = service.artifact(artifact_id)
     from .progress import current_artifacts
     if artifact['job_id'] != job['id'] or artifact['revision'] != job['revision'] or artifact_id not in {
@@ -27,12 +41,15 @@ def finish(service, job, args):
         raise ValueError('explicit_completion_disposition_required')
     if disposition == 'keep_private' and job['visibility'] != 'private':
         raise ValueError('published_work_cannot_be_retracted')
+    if job['state'] not in ('awaiting_review', 'accepted'):
+        raise ValueError('current_artifact_review_required')
+    artifact_id = resolve_artifact_id(service, job, args.get('artifact_id'), missing_reason='current_artifact_review_required')
     import hashlib,json
-    key='completion:'+hashlib.sha256(json.dumps([job['id'],job['revision'],args.get('artifact_id'),disposition,args.get('text','')],ensure_ascii=False).encode()).hexdigest()
+    key='completion:'+hashlib.sha256(json.dumps([job['id'],job['revision'],artifact_id,disposition,args.get('text','')],ensure_ascii=False).encode()).hexdigest()
     with service.store.db() as db:
         old=db.execute('SELECT result FROM commands WHERE key=?',(key,)).fetchone()
     if old:return json.loads(old[0])
-    artifact = accept(service, job, args.get('artifact_id'))
+    artifact = accept(service, job, artifact_id)
     result = {'disposition':disposition, 'accepted':True, 'job_id':job['id'], 'revision':job['revision']}
     if disposition == 'share':
         from .sharing import share

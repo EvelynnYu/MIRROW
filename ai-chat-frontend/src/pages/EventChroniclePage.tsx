@@ -1,5 +1,7 @@
 import { useState, useEffect } from 'react';
 import { getApiBase } from '../config';
+import { showToast } from '../components/Toast';
+import { confirmDialog } from '../components/ConfirmDialog';
 import DiarySourceStatus from '../components/DiarySourceStatus';
 import MemoryBoxesPanel from '../components/MemoryBoxesPanel';
 import type { MemoryBox } from '../components/MemoryBoxesPanel';
@@ -139,35 +141,46 @@ export default function EventChroniclePage({ onBack, pendingMemorial, onAcceptMe
       event_text: formText.trim(),
       emotion: formEmotion.trim()
     };
+    const isEditing = Boolean(editingEvent);
     try {
-      if (editingEvent) {
-        const res = await fetch(`${API_BASE}/events/important/${editingEvent.id}`, {
-          method: 'PUT',
-          headers: { 'Content-Type': 'application/json' },
-          body: JSON.stringify(body)
-        });
-        if (res.ok) await fetchEvents();
-      } else {
-        const res = await fetch(`${API_BASE}/events/important`, {
-          method: 'POST',
-          headers: { 'Content-Type': 'application/json' },
-          body: JSON.stringify(body)
-        });
-        if (res.ok) await fetchEvents();
-      }
+      const res = editingEvent
+        ? await fetch(`${API_BASE}/events/important/${editingEvent.id}`, {
+            method: 'PUT',
+            headers: { 'Content-Type': 'application/json' },
+            body: JSON.stringify(body)
+          })
+        : await fetch(`${API_BASE}/events/important`, {
+            method: 'POST',
+            headers: { 'Content-Type': 'application/json' },
+            body: JSON.stringify(body)
+          });
+      if (!res.ok) throw new Error(`HTTP ${res.status}`);
+      await fetchEvents();
       resetForm();
-    } catch (e) { console.error('保存重要事件失败:', e); }
+      showToast('success', isEditing ? '重要事件已更新' : '重要事件已保存');
+    } catch (e) {
+      console.error('保存重要事件失败:', e);
+      showToast('error', '保存重要事件失败，请重试');
+    }
   };
 
   const deleteEvent = async (id: string) => {
-    if (!window.confirm('确定要删除这个重要事件吗？')) return;
+    if (!(await confirmDialog({
+      title: '删除重要事件',
+      message: '确定要删除这个重要事件吗？',
+      confirmText: '删除',
+      danger: true,
+    }))) return;
     try {
       const res = await fetch(`${API_BASE}/events/important/${id}`, { method: 'DELETE' });
-      if (res.ok) {
-        await fetchEvents();
-        setEditingEvent(null);
-      }
-    } catch (e) { console.error('删除重要事件失败:', e); }
+      if (!res.ok) throw new Error(`HTTP ${res.status}`);
+      await fetchEvents();
+      setEditingEvent(null);
+      showToast('success', '重要事件已删除');
+    } catch (e) {
+      console.error('删除重要事件失败:', e);
+      showToast('error', '删除重要事件失败，请重试');
+    }
   };
 
   const editEvent = (ev: ImportantEvent) => {
@@ -228,7 +241,7 @@ export default function EventChroniclePage({ onBack, pendingMemorial, onAcceptMe
                 <h3>日记列表</h3>
                 {loadError && <p role="alert">{loadError}<button onClick={() => void fetchDiaries()}>重试</button></p>}
                 {loading ? <p role="status">正在读取日记…</p> : !loadError && diaries.length === 0 ? (
-                  <p className="events-empty">暂无日记记录</p>
+                  <p className="events-empty">还没有日记记录。完成一天的对话并闭日后，这里会自然长出第一篇日记。</p>
                 ) : (
                   <div className="diary-list">
                     {diaries.map(entry => (
@@ -264,7 +277,7 @@ export default function EventChroniclePage({ onBack, pendingMemorial, onAcceptMe
                 ) : (
                   <div className="events-empty-state">
                     <div className="events-empty-icon">📖</div>
-                    <p>从左侧选择一篇日记查看</p>
+                    <p>{diaries.length === 0 ? '结束今天的话题并完成闭日后，日记会出现在这里' : '从左侧选择一篇日记查看'}</p>
                   </div>
                 )}
               </div>

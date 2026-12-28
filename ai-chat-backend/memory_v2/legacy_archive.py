@@ -8,10 +8,20 @@ from __future__ import annotations
 
 import os
 import stat
+import threading
 from pathlib import Path
 from typing import Any
 
 import frontmatter
+
+_ORIG_PATH_READ_TEXT = Path.read_text
+_FILE_CACHE_LOCK = threading.Lock()
+_FILE_CACHE: dict[str, tuple[int, int, dict[str, Any], str]] = {}
+
+
+def _copy_meta(metadata: dict[str, Any]) -> dict[str, Any]:
+    return {k: (list(v) if isinstance(v, list) else dict(v) if isinstance(v, dict) else v)
+            for k, v in metadata.items()}
 
 
 class LegacyMemoryArchive:
@@ -64,18 +74,36 @@ class LegacyMemoryArchive:
                 continue
             for path in self._markdown_paths(directory):
                 try:
-                    post = frontmatter.loads(path.read_text(encoding="utf-8-sig"))
+                    can_cache = Path.read_text is _ORIG_PATH_READ_TEXT
+                    cache_key = str(path.resolve())
+                    st = path.stat() if can_cache else None
+                    cached = None
+                    if st is not None:
+                        with _FILE_CACHE_LOCK:
+                            entry = _FILE_CACHE.get(cache_key)
+                            if entry is not None and entry[0] == st.st_mtime_ns and entry[1] == st.st_size:
+                                cached = (_copy_meta(entry[2]), entry[3])
+                    if cached is not None:
+                        metadata, content = cached
+                    else:
+                        post = frontmatter.loads(path.read_text(encoding="utf-8-sig"))
+                        metadata = dict(post.metadata)
+                        content = post.content
+                        if st is not None:
+                            with _FILE_CACHE_LOCK:
+                                if len(_FILE_CACHE) > 5000:
+                                    _FILE_CACHE.clear()
+                                _FILE_CACHE[cache_key] = (st.st_mtime_ns, st.st_size, _copy_meta(metadata), content)
                 except Exception as exc:
                     kind = type(exc).__name__
                     self._error(kind)
                     continue
-                metadata = dict(post.metadata)
                 bucket_id = str(metadata.get("id") or path.stem)
                 if bucket_id in seen:
                     continue
                 seen.add(bucket_id)
                 result.append({"id": bucket_id, "metadata": metadata,
-                               "content": post.content, "archive_folder": folder})
+                               "content": content, "archive_folder": folder})
         return result
 
     def get(self, bucket_id: str) -> dict | None:

@@ -26,14 +26,15 @@ OPEN_LOOP_SIDECAR_INSTRUCTION = (
     '⟦MIRROW:OPEN_LOOP⟧[{"action":"hold|revise|release|reinforce|snooze",'
     '"target":"已有原话(hold不填)","content":"具体的话(带明确月日/状态)",'
     '"wake_at":"snooze用ISO时间","reason":"简短缘由"}]⟦/MIRROW:OPEN_LOOP⟧\n'
-    "hold/revise尽量带明确月日或状态；target填原话。标有「隐约有点快忘了」仍挂心可用reinforce留住，否则本轮后自然淡出；只写实际发生的真实变化。"
+    "同一件事直接revise，已了结及时release；hold/revise带明确月日或状态，target填原话。标有「隐约有点快忘了」仍挂心可用reinforce留住，否则本轮后自然淡出；只写真实变化。"
 )
 
 WANDER_OPEN_LOOP_INSTRUCTION = (
     '可选字段 "open_loop_updates"（没有变化时填 [] 或省略）：'
     '每项 {"action":"hold|revise|release|reinforce|snooze","target":"已有条目原话(hold不填)",'
     '"content":"具体明确的话(带上明确月日或客观状态)","wake_at":"snooze用ISO时间","reason":"简短缘由"}；'
-    "可用于记下新形成的许诺约定、待等结果或牵挂，以及改写、强化、暂放或放下已有条目；未变化条目保持不动。"
+    "可用于记下新形成的许诺约定、待等结果或牵挂，以及改写、强化、暂放或放下已有条目；"
+    "同一件事已有条目直接revise，已办妥或确认平安及时release，未变化条目保持不动。"
 )
 
 
@@ -91,8 +92,10 @@ def normalize_open_loop_updates(raw_updates: Any) -> List[Dict[str, Any]]:
         if action not in _VALID_ACTIONS:
             continue
 
+        from .manager import strip_display_suffixes
+
         target = _bounded_text(item.get("target") or item.get("ref") or item.get("loop_id"), 180)
-        content = _bounded_text(item.get("content"), 180)
+        content = _bounded_text(strip_display_suffixes(str(item.get("content") or "")), 180)
         reason = _bounded_text(item.get("reason"), 160)
 
         if action == "hold":

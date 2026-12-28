@@ -47,7 +47,19 @@ class NetEaseProvider:
         self._lock = threading.RLock()
         self._session = None
         self._uid = None
+        self._uid_checked_at = 0.0
+        self._playlists_cache: list[dict[str, Any]] | None = None
+        self._playlists_cached_at = 0.0
         self._qr = None
+
+    def _invalidate_playlists_cache(self) -> None:
+        self._playlists_cache = None
+        self._playlists_cached_at = 0.0
+
+    def _invalidate_account_cache(self) -> None:
+        self._uid = None
+        self._uid_checked_at = 0.0
+        self._invalidate_playlists_cache()
 
     def _ensure_session(self):
         if self._session is None:
@@ -76,14 +88,17 @@ class NetEaseProvider:
             raise MusicNotFound("网易云暂未完成请求，请检查网络或重新授权后重试") from None
 
     def _account(self):
+        if self._uid is not None and self._session.cookies.get("MUSIC_U") and (time.monotonic() - self._uid_checked_at) < 300:
+            return self._uid
         from pyncm.apis import login
         result = login.GetCurrentLoginStatus()
         account = (result.get("data") or result).get("account") or {}
         uid = account.get("id")
         if not uid or not self._session.cookies.get("MUSIC_U"):
-            self._uid = None
+            self._invalidate_account_cache()
             raise AccountRequired("网易云账号尚未授权或已失效，请在音乐中枢扫码登录")
         self._uid = int(uid)
+        self._uid_checked_at = time.monotonic()
         return self._uid
 
     async def search(self, query, limit=12):
@@ -174,7 +189,10 @@ class NetEaseProvider:
                 "track_count": int(raw.get("trackCount") or 0), "privacy": raw.get("privacy"),
                 "link": f"https://music.163.com/playlist?id={pid}"}
 
-    async def playlists(self):
+    async def playlists(self, *, force: bool = False):
+        with self._lock:
+            if not force and self._playlists_cache is not None and (time.monotonic() - self._playlists_cached_at) < 180:
+                return [dict(item) for item in self._playlists_cache]
         def run():
             from pyncm.apis import user
             uid = self._account()
@@ -188,6 +206,8 @@ class NetEaseProvider:
                     items.append({**self._playlist_view(raw), "owned": str(owner or "") == str(uid)})
                 if not result.get("more") or not batch: break
                 offset += len(batch)
+            self._playlists_cache = [dict(item) for item in items]
+            self._playlists_cached_at = time.monotonic()
             return items
         return await self._call(run)
 
@@ -204,6 +224,7 @@ class NetEaseProvider:
             item["owned"] = True
             if privacy and item.get("privacy") != 10:
                 raise MusicNotFound("歌单已创建，但网易云未确认私密属性，请在网易云检查；勿重复新建")
+            self._invalidate_playlists_cache()
             return item
         return await self._call(run)
 
@@ -238,6 +259,7 @@ class NetEaseProvider:
                 raise MusicNotFound("网易云未确认删除歌单")
             if any(str(item.get("id")) == pid for item in account_rows()):
                 raise MusicNotFound("网易云仍返回这张歌单，删除尚未确认")
+            self._invalidate_playlists_cache()
             return {**self._playlist_view(raw), "owned": True}
         return await self._call(run)
 
@@ -260,6 +282,7 @@ class NetEaseProvider:
             item = self._playlist(pid)
             if item.get("name") != clean:
                 raise MusicNotFound("网易云返回的歌单名尚未更新，请刷新核对")
+            self._invalidate_playlists_cache()
             return item
         return await self._call(run)
 
@@ -319,5 +342,6 @@ class NetEaseProvider:
                 from cognition.books import atomic_text
                 atomic_text(self.cookie_path, json.dumps({"cookies": self._session.cookies.get_dict()}, ensure_ascii=False))
                 self._qr = None
+                self._invalidate_account_cache()
             return {"status": status}
         return await self._call(run)

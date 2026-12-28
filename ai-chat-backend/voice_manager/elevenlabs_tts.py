@@ -21,6 +21,7 @@ logger = logging.getLogger(__name__)
 
 _API_BASE = "https://api.elevenlabs.io"
 _DEFAULT_MODEL = "eleven_v4"
+_EXPRESSIVE_MODELS = frozenset({"eleven_v4", "eleven_v3"})
 _DEFAULT_VOICE_SETTINGS = {
     "stability": 0.5,
     "similarity_boost": 0.75,
@@ -50,6 +51,8 @@ def clean_for_speech(text: str) -> str:
     """去掉排版和内部标记，保留可朗读正文与声音标签。"""
     for pattern in _SPEECH_STRIP:
         text = pattern.sub("", text or "")
+    # 将全角方括号里的英文表演标签规范为半角 []，避免影响 v4 演绎
+    text = re.sub(r"[［【]\s*([A-Za-z][A-Za-z0-9 ,.'\-]{0,60})\s*[］】]", r"[\1]", text)
     return text.strip()
 
 
@@ -119,11 +122,13 @@ def split_text(text: str, limit: int = _CHUNK_LIMIT) -> list[str]:
 
 async def _request(chunk: str, output_format: str) -> bytes:
     url = f"{_API_BASE}/v1/text-to-speech/{voice_id()}"
-    payload = {
+    model = model_id()
+    payload: dict = {
         "text": chunk,
-        "model_id": model_id(),
-        "voice_settings": dict(_DEFAULT_VOICE_SETTINGS),
+        "model_id": model,
     }
+    if model not in _EXPRESSIVE_MODELS:
+        payload["voice_settings"] = dict(_DEFAULT_VOICE_SETTINGS)
     headers = {
         "xi-api-key": _api_key(),
         "Content-Type": "application/json",

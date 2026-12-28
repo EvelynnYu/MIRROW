@@ -1,5 +1,7 @@
 import React, { useState, useEffect, useCallback } from 'react';
 import { getApiBase } from '../config';
+import { showToast } from './Toast';
+import { confirmDialog as showConfirmDialog } from './ConfirmDialog';
 
 // ── 类型定义 ──
 
@@ -111,31 +113,46 @@ export default function TruncationSettings() {
       headers: { 'Content-Type': 'application/json' },
       body: JSON.stringify({ key, value }),
     })
-      .then(() => {
+      .then(res => {
+        if (!res.ok) throw new Error(`HTTP ${res.status}`);
         setValues(prev => ({ ...prev, [key]: value }));
         setConfirmDialog(null);
+        showToast('success', `${displayName} 已保存`);
       })
       .catch(err => {
         console.error(`保存截断设置 ${displayName} 失败:`, err);
         setConfirmDialog(null);
+        showToast('error', `保存 ${displayName} 失败，请重试`);
       });
   }, []);
 
   // 全部重置
-  const handleResetAll = useCallback(() => {
-    if (!confirm('确定要将所有截断设置重置为默认值吗？')) return;
-    const promises = configs.map(c =>
-      fetch(`${getApiBase()}/api/settings`, {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ key: c.key, value: c.default }),
-      })
-    );
-    Promise.all(promises).then(() => {
+  const handleResetAll = useCallback(async () => {
+    if (!(await showConfirmDialog({
+      title: '重置截断设置',
+      message: '确定要将所有截断设置重置为默认值吗？',
+      confirmText: '全部重置',
+      danger: true,
+    }))) return;
+    try {
+      const responses = await Promise.all(configs.map(c =>
+        fetch(`${getApiBase()}/api/settings`, {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({ key: c.key, value: c.default }),
+        })
+      ));
+      if (responses.some(res => !res.ok)) {
+        throw new Error('部分截断设置保存失败');
+      }
       const vals: Record<string, number> = {};
       for (const c of configs) vals[c.key] = c.default;
       setValues(vals);
-    }).catch(console.error);
+      showToast('success', '全部截断设置已恢复默认');
+    } catch (err) {
+      console.error('重置截断设置失败:', err);
+      showToast('error', '部分截断设置重置失败，请重试');
+    }
   }, [configs]);
 
   if (loading) return <div className="settings-section"><p>加载截断设置中...</p></div>;

@@ -651,9 +651,6 @@ class ContextBuilder:
                     user_message=str(self._kwargs.get("user_message") or self._kwargs.get("context_query") or ""),
                     mode="enabled",
                     char_budget=int(settings.get("open_loop_char_budget", 3200)),
-                    foreground_limit=int(settings.get("open_loop_foreground_limit", 6)),
-                    related_limit=int(settings.get("open_loop_related_limit", 3)),
-                    due_limit=int(settings.get("open_loop_due_limit", 2)),
                     trace_id=str(self._kwargs.get("trace_id") or ""),
                     turn_id=str(self._kwargs.get("current_message_id") or ""),
                 )

@@ -1,6 +1,6 @@
 """开放线索存储。
 
-活动线索是 K 主动选择继续保留在当前意识里的短句。SQLite 是唯一权威；
+活动线索是 AI 主动选择继续保留在当前意识里的短句。SQLite 是唯一权威；
 resolved 只改变状态，不复制到其他存储。
 """
 
@@ -31,12 +31,24 @@ _QUOTE_PAIRS = (
     ("「", "」"), ("『", "』"), ("《", "》"), ("【", "】"),
 )
 _SUFFIX_PATTERNS = (
-    re.compile(r"\s*\(隐约有点快忘了\)\s*$"),
-    re.compile(r"\s*\(很久没再留意[,，]\s*正慢慢淡出\)\s*$"),
-    re.compile(r"\s*\(之前记下的近况原话已变动或暂不可核对\)\s*$"),
-    re.compile(r"\s*\([^()]*确认进展[:：][^()]*\)\s*$"),
-    re.compile(r"\s*\((?:记于|更新于)[^()]*\)\s*$"),
+    re.compile(r"\s*[(（]隐约有点快忘了[)）]\s*$"),
+    re.compile(r"\s*[(（]很久没再留意[,，]\s*正慢慢淡出[)）]\s*$"),
+    re.compile(r"\s*[(（]之前记下的近况原话已变动或暂不可核对[)）]\s*$"),
+    re.compile(r"\s*[(（][^()（）]*确认进展[:：][^()（）]*[)）]\s*$"),
+    re.compile(r"\s*[(（](?:记于|更新于)[^()（）]*[)）]\s*$"),
 )
+
+
+def strip_display_suffixes(text: str) -> str:
+    """Strip trailing prompt-only anchors/progress/fading suffixes without altering body punctuation."""
+    value = str(text or "").strip()
+    for _ in range(4):
+        prev = value
+        for pattern in _SUFFIX_PATTERNS:
+            value = pattern.sub("", value).strip()
+        if value == prev:
+            break
+    return value
 
 
 def normalize_loop_reference(text: str) -> str:
@@ -57,12 +69,7 @@ def normalize_loop_reference(text: str) -> str:
                 changed = True
         if not changed:
             break
-    for _ in range(4):
-        prev = value
-        for pattern in _SUFFIX_PATTERNS:
-            value = pattern.sub("", value).strip()
-        if value == prev:
-            break
+    value = strip_display_suffixes(value)
     value = re.sub(r"\s+", " ", value).strip()
     return value.rstrip("。！？.!?；;")
 
@@ -171,7 +178,7 @@ class OpenLoopStore:
         )
 
     def hold(self, content: str, *, reason: str = "") -> dict:
-        text = (content or "").strip()
+        text = strip_display_suffixes((content or "").strip())
         if not text:
             raise ValueError("挂念内容不能为空")
         loop_id = f"loop_{uuid.uuid4().hex[:12]}"
@@ -271,7 +278,7 @@ class OpenLoopStore:
         raise ValueError("请用要调整的那条挂念的原句，重名时请带上挂念编号")
 
     def revise(self, loop_id: str, content: str, *, reason: str = "") -> Optional[dict]:
-        text = (content or "").strip()
+        text = strip_display_suffixes((content or "").strip())
         if not text:
             raise ValueError("修改后的挂念内容不能为空")
         now = _now_iso()
@@ -523,7 +530,7 @@ class OpenLoopStore:
             return {**dict(offer), "settled_at": now_value, "outcome": "not_projected"}
 
     def settle_fading_offer(self, turn_id: str, now: str = "") -> Optional[dict]:
-        """Expire an offered concern unless K explicitly touched it this turn."""
+        """Expire an offered concern unless AI explicitly touched it this turn."""
         turn = str(turn_id or "").strip()
         if not turn:
             return None

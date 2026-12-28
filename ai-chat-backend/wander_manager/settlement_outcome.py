@@ -28,8 +28,12 @@ def constrain_unexecuted(decision, activity, nodes, reason):
     decision.summary = ('没有新评论或艾特，本次查看已结束。' if no_new
                         else '本次尚未执行就结束了，没有新增经历。')
     if reason == SettlementReason.EXECUTION_ERROR:
-        from .stop_reason import xhs_inbox_failure
-        decision.summary = xhs_inbox_failure(activity,nodes) or decision.summary
+        from .stop_reason import stop_reason_text, xhs_inbox_failure
+        stop = stop_reason_text(activity, nodes)
+        if stop and stop != '活动执行时出了问题，中断了。':
+            decision.summary = stop
+        elif inbox_msg := xhs_inbox_failure(activity, nodes):
+            decision.summary = inbox_msg
     if activity.get('activity_type') == 'browse_bookmarks' and nodes and reason != SettlementReason.USER_INTERRUPT:
         selection = (nodes[-1].get('source_payload') or {}).get('material_selection') or {}
         if selection.get('reason'):

@@ -100,74 +100,99 @@ such events are the same habit. A later semantic review may refine patterns.
 """
     from .source_lifecycle import _validated_sources
     from .extraction import DIMENSIONS
+    from memory_v2.behavior_evidence import match as match_evidence, VERSION, FORMAL_VERSION
     signals, stale, current = _validated_sources(signals, source)
-    result = []
-    for signal in signals:
-        if signal.dimension not in DIMENSIONS or signal.behavior_subject not in {'', 'human'}:
+    eligible = [s for s in signals if s.dimension in DIMENSIONS and s.behavior_subject in {'', 'human'}]
+    if not eligible:
+        return (), stale
+    digests = {s.source_message_id: current[s.source_message_id].as_batch_source_ref().content_digest
+               for s in eligible}
+    msg_ids = tuple(dict.fromkeys(digests))
+    events_by_msg: dict[str, list[tuple[str, str, str, str, dict, str | None]]] = defaultdict(list)
+    for raw_path in memory_paths:
+        path = Path(raw_path).resolve()
+        if not path.is_file():
             continue
-        matches = defaultdict(set)
-        for raw_path in memory_paths:
-            path = Path(raw_path).resolve()
-            if not path.is_file():
-                continue
-            try:
-                with closing(sqlite3.connect(path.as_uri() + "?mode=ro", uri=True)) as db:
-                    db.row_factory = sqlite3.Row
-                    rows = db.execute("""SELECT e.id,e.subject_id,e.event_type,e.attributes_json,te.thread_id
+        namespace = sha256(str(path).encode('utf8')).hexdigest()[:16]
+        try:
+            with closing(sqlite3.connect(path.as_uri() + "?mode=ro", uri=True)) as db:
+                db.row_factory = sqlite3.Row
+                for start in range(0, len(msg_ids), 400):
+                    chunk = msg_ids[start:start + 400]
+                    placeholders = ",".join("?" for _ in chunk)
+                    rows = db.execute(f"""SELECT s.message_id,bs.content_digest,e.id,e.subject_id,e.event_type,e.attributes_json,te.thread_id
                         FROM events e JOIN event_sources s ON s.event_id=e.id
                         JOIN encoding_batch_sources bs ON bs.batch_id=e.batch_id
                           AND bs.message_id=s.message_id
                         LEFT JOIN thread_events te ON te.event_id=e.id AND COALESCE((SELECT ts.status
                          FROM event_thread_status_log ts WHERE ts.thread_id=te.thread_id
                          ORDER BY ts.created_at DESC,ts.id DESC LIMIT 1),'active')='active'
-                        WHERE s.message_id=? AND bs.content_digest=?
+                        WHERE s.message_id IN ({placeholders})
                         AND COALESCE((SELECT st.status FROM event_status_log st WHERE st.event_id=e.id
                           ORDER BY st.created_at DESC,st.id DESC LIMIT 1),'active')='active'""",
-                        (signal.source_message_id,
-                         current[signal.source_message_id].as_batch_source_ref().content_digest)).fetchall()
-                for row in rows:
-                    attributes = json.loads(row["attributes_json"] or "{}")
-                    from memory_v2.behavior_evidence import match as match_evidence, VERSION, FORMAL_VERSION
-                    formal = attributes.get('behavior_evidence_version') == FORMAL_VERSION
-                    typed = attributes.get('behavior_evidence_version') in {VERSION, FORMAL_VERSION}
-                    status = signal.temporal_status
-                    if typed:
-                        match = match_evidence(signal, attributes, current[signal.source_message_id])
-                        if match is None:
+                        chunk).fetchall()
+                    for row in rows:
+                        mid = row["message_id"]
+                        if row["content_digest"] != digests.get(mid):
                             continue
-                        behavior = (match[0], 'source_bound_behavior')
-                        # Both independent interpretations must support occurrence.
-                        status = match[1] if status in {'occurred', 'recollection'} else status
-                    else:
-                        if row['subject_id'] != 'human':
-                            continue
-                        behavior = matching_behavior(signal, row['event_type'], attributes)
-                    if behavior is None or behavior[0] in {'plan', 'preference', 'request', 'reflection'}:
-                        continue
-                    if not typed and not row["thread_id"] and attributes.get("temporal_basis") == "unresolved":
-                        continue
-                    if (status == "recollection" or signal.temporal_status == "recollection") and (formal or not row["thread_id"]):
-                        continue
-                    namespace = sha256(str(path).encode('utf8')).hexdigest()[:16]
-                    identity = ('thread:' + row['thread_id'] if row['thread_id'] and not formal
-                                else 'event:' + row['id'])
-                    matches[namespace, identity, behavior[0], status].add(behavior[1])
-            except (sqlite3.Error, ValueError, OSError):
+                        events_by_msg[mid].append((
+                            namespace, row["id"], row["subject_id"], row["event_type"],
+                            json.loads(row["attributes_json"] or "{}"), row["thread_id"],
+                        ))
+        except (sqlite3.Error, ValueError, OSError):
+            continue
+    scene_discussions: dict[tuple[str, str, str], str] = {}
+    try:
+        with source._connect() as scene_db:
+            for signal in eligible:
+                key = (signal.source_active_date, signal.source_session_id, signal.source_timestamp)
+                if key in scene_discussions:
+                    continue
+                fallback = signal.source_active_date or signal.source_calendar_date
+                try:
+                    rows = scene_db.execute(
+                        "SELECT id FROM conversation_scenes WHERE active_date=? AND session_id=? "
+                        "AND julianday(start_ts)<=julianday(?) AND julianday(end_ts)>=julianday(?)",
+                        (signal.source_active_date, signal.source_session_id,
+                         signal.source_timestamp, signal.source_timestamp)).fetchall()
+                    scene_discussions[key] = rows[0]["id"] if len(rows) == 1 else fallback
+                except sqlite3.Error:
+                    scene_discussions[key] = fallback
+    except (AttributeError, sqlite3.Error):
+        pass
+    result = []
+    for signal in eligible:
+        matches = defaultdict(set)
+        for namespace, event_id, subject_id, event_type, attributes, thread_id in events_by_msg.get(signal.source_message_id, ()):
+            formal = attributes.get('behavior_evidence_version') == FORMAL_VERSION
+            typed = attributes.get('behavior_evidence_version') in {VERSION, FORMAL_VERSION}
+            status = signal.temporal_status
+            if typed:
+                match = match_evidence(signal, attributes, current[signal.source_message_id])
+                if match is None:
+                    continue
+                behavior = (match[0], 'source_bound_behavior')
+                # Both independent interpretations must support occurrence.
+                status = match[1] if status in {'occurred', 'recollection'} else status
+            else:
+                if subject_id != 'human':
+                    continue
+                behavior = matching_behavior(signal, event_type, attributes)
+            if behavior is None or behavior[0] in {'plan', 'preference', 'request', 'reflection'}:
                 continue
+            if not typed and not thread_id and attributes.get("temporal_basis") == "unresolved":
+                continue
+            if (status == "recollection" or signal.temporal_status == "recollection") and (formal or not thread_id):
+                continue
+            identity = ('thread:' + thread_id if thread_id and not formal else 'event:' + event_id)
+            matches[namespace, identity, behavior[0], status].add(behavior[1])
         anchor = next(iter(matches)) if len(matches) == 1 else None
         # Without an exact scene identity, count one discussion per source day
         # conservatively. Never count each short reply as a new discussion.
-        discussion = signal.source_active_date or signal.source_calendar_date
-        try:
-            with source._connect() as db:
-                rows = db.execute("SELECT id FROM conversation_scenes WHERE active_date=? AND session_id=? "
-                                  "AND julianday(start_ts)<=julianday(?) AND julianday(end_ts)>=julianday(?)",
-                                  (signal.source_active_date, signal.source_session_id,
-                                   signal.source_timestamp, signal.source_timestamp)).fetchall()
-            if len(rows) == 1:
-                discussion = rows[0]["id"]
-        except (AttributeError, sqlite3.Error):
-            pass
+        discussion = scene_discussions.get(
+            (signal.source_active_date, signal.source_session_id, signal.source_timestamp),
+            signal.source_active_date or signal.source_calendar_date,
+        )
         result.append(FrequencyEvidence(
             "human", signal.dimension + ":" + (anchor[2] if anchor else "unresolved"),
             ":".join(anchor[:2]) if anchor else "", str(discussion), signal.source_message_id,

@@ -334,3 +334,63 @@ async def artifact_mood(artifact_id: str):
     except (KeyError, ValueError, OSError, UnicodeError):
         raise HTTPException(404, '作品未接入心情通道') from None
     return Response(json.dumps(project_mood(get_affect_service()), ensure_ascii=False), media_type='application/json', headers={'Cache-Control':'no-store'})
+
+
+def _same_machine_runtime(request):
+    origin = request.headers.get('origin', '')
+    host = request.headers.get('host', '').split(':')[0].lower()
+    origin_host = urlparse(origin).hostname
+    matched = origin_host == host or {origin_host, host} <= {'localhost', '127.0.0.1'}
+    if request.headers.get('x-workshop-runtime') != 'storage' or not origin or not (matched or origin in ('http://localhost', 'https://localhost')):
+        raise HTTPException(403, '作品存档仅允许通过工作坊宿主桥提交')
+
+
+def _require_storage_artifact(artifact_id: str):
+    from .privacy import require_public
+    from .runtime import supports_storage
+    service = get_service()
+    record = service.artifact(artifact_id)
+    require_public(service.store.job(record['job_id']))
+    if not supports_storage(service.artifact_path(record)):
+        raise KeyError(artifact_id)
+    return service, record
+
+
+@router.get('/runtime/{artifact_id}/storage')
+async def get_artifact_storage(artifact_id: str):
+    from .artifact_storage import read
+    try:
+        service, _ = _require_storage_artifact(artifact_id)
+    except (KeyError, ValueError, OSError, UnicodeError):
+        raise HTTPException(404, '作品未接入存档通道') from None
+    return Response(json.dumps(read(service.store, artifact_id), ensure_ascii=False), media_type='application/json', headers={'Cache-Control': 'no-store'})
+
+
+@router.put('/runtime/{artifact_id}/storage')
+async def put_artifact_storage(artifact_id: str, request: Request):
+    from .artifact_storage import write
+    _same_machine_runtime(request)
+    try:
+        service, _ = _require_storage_artifact(artifact_id)
+    except (KeyError, ValueError, OSError, UnicodeError):
+        raise HTTPException(404, '作品未接入存档通道') from None
+    try:
+        body = await request.json()
+        if not isinstance(body, dict) or 'data' not in body:
+            raise ValueError('storage_dict_required')
+        saved = write(service.store, artifact_id, body['data'])
+    except ValueError as exc:
+        detail = '存档超过 64KB 上限' if str(exc) == 'storage_too_large' else '存档数据须为 JSON 对象'
+        raise HTTPException(400, detail) from None
+    return Response(json.dumps(saved, ensure_ascii=False), media_type='application/json', headers={'Cache-Control': 'no-store'})
+
+
+@router.delete('/runtime/{artifact_id}/storage')
+async def delete_artifact_storage(artifact_id: str, request: Request):
+    from .artifact_storage import clear
+    _same_machine_runtime(request)
+    try:
+        service, _ = _require_storage_artifact(artifact_id)
+    except (KeyError, ValueError, OSError, UnicodeError):
+        raise HTTPException(404, '作品未接入存档通道') from None
+    return Response(json.dumps(clear(service.store, artifact_id), ensure_ascii=False), media_type='application/json', headers={'Cache-Control': 'no-store'})

@@ -1,6 +1,7 @@
 import type { ChangeEvent, ChangeEventHandler } from 'react';
 import type { Persona } from '../types';
-import { getApiBase } from '../config';
+import { getApiBase, getPlatform } from '../config';
+import { notifyToast } from '../lib/notifyToast';
 import './PersonaPage.css';
 
 
@@ -44,11 +45,11 @@ export default function PersonaPage({
     event.target.value = '';
     if (!file) return;
     if (!file.type.startsWith('image/')) {
-      alert('请选择图片文件');
+      notifyToast('warning', '请选择图片文件');
       return;
     }
     if (file.size > 20 * 1024 * 1024) {
-      alert('原图不能超过 20MB');
+      notifyToast('warning', '原图不能超过 20MB');
       return;
     }
 
@@ -70,7 +71,7 @@ export default function PersonaPage({
         context.drawImage(image, 0, 0, canvas.width, canvas.height);
         setPersonaField('chatBackground', canvas.toDataURL('image/jpeg', 0.82));
       };
-      image.onerror = () => alert('无法读取这张图片');
+      image.onerror = () => notifyToast('error', '无法读取这张图片');
       image.src = source;
     };
     reader.readAsDataURL(file);
@@ -184,7 +185,7 @@ export default function PersonaPage({
 
           <div className="persona-background-actions">
             <input id="persona-chat-background" type="file" accept="image/png,image/jpeg,image/webp" onChange={handleBackgroundUpload} hidden />
-            <label className="persona-background-button" htmlFor="persona-chat-background">从手机上传</label>
+            <label className="persona-background-button" htmlFor="persona-chat-background">{getPlatform() === 'mobile' ? '从手机上传' : '选择本地图片'}</label>
             
             <button
               type="button"

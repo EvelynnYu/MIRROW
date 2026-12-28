@@ -195,6 +195,11 @@ def _fuzzy_ratio(query: str, text: str) -> float:
         return SequenceMatcher(None, query, window).ratio()
 
 
+_PLAN_STATUSES = frozenset(
+    {"planned", "plan", "proposed", "tentative", "intent", "scheduled", "appointment"}
+)
+
+
 def _iso_date(value: str, field: str) -> str:
     clean = str(value or "").strip()
     if not clean:
@@ -236,16 +241,20 @@ class RecallQuery:
     required_report_hours: tuple[int, ...] = ()
     use_event_dates: bool = False
     compare_box_passages: bool = False
+    skip_passage_event_ids: frozenset[str] = frozenset()
     located_box_id: str = ""
     located_box_reason: str = ""
     source_match_box_ids: tuple[str, ...] = ()
     exact_source_match: bool = False
+    max_date: str = ""
+    max_timestamp: str = ""
 
     def __post_init__(self) -> None:
         if not self.text.strip():
             raise ValueError("recall query text must not be empty")
         start = _iso_date(self.date_from, "date_from")
         end = _iso_date(self.date_to, "date_to")
+        _iso_date(self.max_date, "max_date")
         if start and end and start > end:
             raise ValueError("date_from must not be after date_to")
         if self.date_basis not in {"calendar_date", "active_date"}:
@@ -805,10 +814,64 @@ class EventRecallIndex:
                            matches_active_period(node.reported_at, query.date_from, query.required_report_hours)
                            for node in document.event_nodes):
                     return False
-            elif not any(node.reported_at and
-                         instant(node.reported_at).astimezone(ZoneInfo('Asia/Shanghai')).hour in query.required_report_hours
-                         for node in document.event_nodes):
+            elif not any(
+                node.reported_at
+                and (local := instant(node.reported_at).astimezone(ZoneInfo('Asia/Shanghai'))).hour in query.required_report_hours
+                and (query.date_from != query.date_to or local.date().isoformat() == query.date_from)
+                for node in document.event_nodes
+            ):
                 return False
+        if query.max_date:
+            if document.active_date_from and document.active_date_from > query.max_date:
+                return False
+            if document.date_from and document.date_from > query.max_date:
+                return False
+            if document.event_nodes:
+                from zoneinfo import ZoneInfo
+                from .source_time import instant
+
+                zone = ZoneInfo("Asia/Shanghai")
+
+                def _node_within_date(node: RecallEventNode) -> bool:
+                    reported_day = ""
+                    if node.reported_at:
+                        try:
+                            reported_day = instant(node.reported_at).astimezone(zone).date().isoformat()
+                        except (TypeError, ValueError):
+                            reported_day = ""
+                        if reported_day and reported_day > query.max_date:
+                            return False
+                    status = (node.epistemic_status or "").strip().casefold()
+                    is_plan = status in _PLAN_STATUSES or "plan" in document.event_types
+                    if not is_plan and node.occurred_at:
+                        try:
+                            occ_day = instant(node.occurred_at).astimezone(zone).date().isoformat()
+                        except (TypeError, ValueError):
+                            occ_day = ""
+                        if occ_day and occ_day > query.max_date:
+                            return False
+                    return bool(reported_day or node.occurred_at or not document.date_from or document.date_from <= query.max_date)
+
+                if not any(_node_within_date(node) for node in document.event_nodes):
+                    return False
+        if query.max_timestamp and document.event_nodes:
+            from .source_time import instant
+
+            try:
+                cutoff_inst = instant(query.max_timestamp)
+            except (TypeError, ValueError):
+                cutoff_inst = None
+            if cutoff_inst is not None:
+                reported_times = []
+                for node in document.event_nodes:
+                    if not node.reported_at:
+                        continue
+                    try:
+                        reported_times.append(instant(node.reported_at))
+                    except (TypeError, ValueError):
+                        continue
+                if reported_times and all(ts > cutoff_inst for ts in reported_times):
+                    return False
         return True
 
     def search(self, query: RecallQuery, *, limit: int = 5, _return_ranked_pool: bool = False) -> RecallResult:
@@ -947,7 +1010,7 @@ class EventRecallIndex:
             for variant in query_variants
         }
         variant_rarity_terms = {
-            variant: tuple(dict.fromkeys((*_rarity_terms(variant), *matched_pool_by_variant[variant])))
+            variant: tuple(dict.fromkeys((*_rarity_terms(variant), *_word_query_terms(variant), *matched_pool_by_variant[variant])))
             for variant in query_variants
         }
         entity_rarity_terms = tuple(
@@ -1063,7 +1126,7 @@ class EventRecallIndex:
                 thematic=topic_scores[index])
             score = min(1., score + .025 * best_rarity)
             contextual_reason = ''
-            if query.automatic and document.source_layer == 'event':
+            if query.automatic and document.source_layer in {'event', 'conversation'}:
                 raw_evidence_terms = (
                     t for t in (*matched_keywords, *best_terms)
                     if len(_normalized(t)) >= 2 and _normalized(t) not in _STOP_TERMS
@@ -1081,15 +1144,24 @@ class EventRecallIndex:
                     if dkey and dkey not in document_frequency:
                         document_frequency[dkey] = doc_freq(q_norm)
                     rarity_map[q_norm] = rarity(q_norm)
-                from .recall_ranking import independent_evidence
+                from .recall_ranking import _is_standalone_entity_occurrence, independent_evidence
                 contextual_reason, strength = independent_evidence(
                     document, query, semantic, context_scores[index], evidence_terms,
                     rarity_map,
                     known_keywords=known_kw_set,
                     topic_terms=matched_keywords,
+                    lexical=best_lexical,
                 )
                 if contextual_reason:
                     score = max(score, strength)
+                if any(
+                    len(_normalized(t)) == 2
+                    and rarity_map.get(t, 0.) >= .60
+                    and _is_standalone_entity_occurrence(t, query.text)
+                    and _is_standalone_entity_occurrence(t, document.semantic_text)
+                    for t in best_terms
+                ):
+                    score = min(1., score + .03)
                 if query.proximity_date and document.date_to:
                     distance = abs((date.fromisoformat(query.proximity_date) -
                                     date.fromisoformat(document.date_to)).days)

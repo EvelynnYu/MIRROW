@@ -88,9 +88,9 @@ DEFAULT_SETTINGS: dict[str, Any] = {
     "context_min_confidence": 0.45,
     "emotion_context_char_budget": 1400,
     "open_loop_char_budget": 3200,
-    "open_loop_foreground_limit": 6,
-    "open_loop_related_limit": 3,
-    "open_loop_due_limit": 2,
+    "open_loop_foreground_limit": 0,
+    "open_loop_related_limit": 0,
+    "open_loop_due_limit": 0,
     "prompt_version": "affect-v2-components-9",
     "schema_version": 2,
 }
@@ -379,6 +379,8 @@ class AffectStore:
                 );
                 CREATE INDEX IF NOT EXISTS idx_affect_components_owner_status
                     ON affect_components(owner, status, updated_at DESC);
+                CREATE INDEX IF NOT EXISTS idx_affect_components_owner_reinforced
+                    ON affect_components(owner, last_reinforced_at DESC);
 
                 CREATE TABLE IF NOT EXISTS affect_transitions (
                     transition_id TEXT PRIMARY KEY,
@@ -1365,6 +1367,49 @@ class AffectStore:
                     (source_type, source_id),
                 ).fetchone()
         return self._row_json(row, ("metadata_json",))
+
+    def get_source_revisions_batch(
+        self, keys: Iterable[tuple[str, str, int]]
+    ) -> dict[tuple[str, str, int], dict[str, Any]]:
+        normalized: list[tuple[str, str, int]] = []
+        seen: set[tuple[str, str, int]] = set()
+        for source_type, source_id, source_revision in keys:
+            sid = str(source_id or "")
+            if not sid:
+                continue
+            item = (str(source_type or "conversation_message"), sid, int(source_revision or 0))
+            if item not in seen:
+                seen.add(item)
+                normalized.append(item)
+        if not normalized:
+            return {}
+        unique_ids = list(dict.fromkeys(sid for _, sid, _ in normalized))
+        exact_rows: dict[tuple[str, str, int], dict[str, Any]] = {}
+        latest_rows: dict[tuple[str, str], dict[str, Any]] = {}
+        with self._connect() as conn:
+            for start in range(0, len(unique_ids), 200):
+                chunk = unique_ids[start:start + 200]
+                placeholders = ",".join("?" for _ in chunk)
+                rows = conn.execute(
+                    f"SELECT * FROM affect_source_revisions WHERE source_id IN ({placeholders}) "
+                    "ORDER BY source_revision DESC",
+                    chunk,
+                ).fetchall()
+                for row in rows:
+                    parsed = self._row_json(row, ("metadata_json",))
+                    if not parsed:
+                        continue
+                    stype = str(parsed.get("source_type") or "")
+                    sid = str(parsed.get("source_id") or "")
+                    rev = int(parsed.get("source_revision") or 0)
+                    exact_rows[(stype, sid, rev)] = parsed
+                    latest_rows.setdefault((stype, sid), parsed)
+        result: dict[tuple[str, str, int], dict[str, Any]] = {}
+        for stype, sid, rev in normalized:
+            row = exact_rows.get((stype, sid, rev)) if rev else latest_rows.get((stype, sid))
+            if row is not None:
+                result[(stype, sid, rev)] = row
+        return result
 
     def next_source_revision(self, source_type: str, source_id: str) -> int:
         current = self.get_source_revision(source_type, source_id)

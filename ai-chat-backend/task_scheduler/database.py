@@ -247,20 +247,26 @@ def delete_task(task_id: str) -> bool:
 
 
 def retire_triggered_once(task: ScheduledTask) -> str:
-    """Retire only this claimed version; occurrence/history records are independent."""
+    """Delete any triggered one-shot schedule version; occurrence/history records are independent."""
     if task.trigger_type != 'datetime' or not task.last_triggered_at:
         return 'unchanged'
-    from .task_kind import is_checkup_task
-    delete = task.task_type == 'self_task' and is_checkup_task(task)
     predicate = "id=? AND trigger_type='datetime' AND last_triggered_at=? AND updated_at=?"
     values = (task.id, task.last_triggered_at, task.updated_at)
     with _get_conn() as conn:
-        if delete:
-            cursor = conn.execute('DELETE FROM scheduled_tasks WHERE ' + predicate, values)
-        else:
-            cursor = conn.execute('UPDATE scheduled_tasks SET is_active=0, updated_at=? WHERE ' + predicate,
-                                  (datetime.now().isoformat(), *values))
-        return ('deleted' if delete else 'inactive') if cursor.rowcount else 'unchanged'
+        cursor = conn.execute('DELETE FROM scheduled_tasks WHERE ' + predicate, values)
+        return 'deleted' if cursor.rowcount else 'unchanged'
+
+
+def retire_expired_once(task: ScheduledTask) -> str:
+    """Delete an expired one-shot schedule if it was not edited concurrently."""
+    if task.trigger_type != 'datetime':
+        return 'unchanged'
+    with _get_conn() as conn:
+        cursor = conn.execute(
+            "DELETE FROM scheduled_tasks WHERE id=? AND trigger_type='datetime' AND updated_at=?",
+            (task.id, task.updated_at),
+        )
+        return 'deleted' if cursor.rowcount else 'unchanged'
 
 
 def _trigger_value(kind, config):

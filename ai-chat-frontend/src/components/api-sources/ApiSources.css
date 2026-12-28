@@ -77,3 +77,46 @@
 .api-privacy-radios{display:flex;flex-wrap:wrap;align-items:center;gap:4px 14px;margin-top:10px;font-size:12px;color:var(--text-secondary)}
 .api-privacy-radios .api-check{margin:4px 0}
 @media(max-width:600px){.api-privacy-grid{grid-template-columns:1fr}.api-privacy-toggles{padding-left:0}}
+
+.api-overview-bar {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  flex-wrap: wrap;
+  gap: 10px;
+  padding: 12px 14px;
+  margin: 8px 0 12px;
+  border: 1px solid var(--border-color);
+  border-radius: 12px;
+  background: var(--bg-secondary);
+  font-size: 13px;
+}
+
+.api-overview-copy {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 8px;
+}
+
+.api-overview-pill {
+  font-size: 11px;
+  font-weight: 600;
+  padding: 2px 9px;
+  border-radius: 999px;
+  border: 1px solid var(--border-color);
+  background: var(--bg-primary);
+  color: var(--accent);
+}
+
+.api-simple-stack .api-section:first-child {
+  margin-top: 8px;
+}
+
+.api-simple-policy-footer {
+  margin-top: 8px;
+}
+
+.api-simple-policy-footer button {
+  font-size: 12px;
+}

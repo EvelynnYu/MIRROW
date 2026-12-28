@@ -19,6 +19,7 @@ from behavior_scheduler.bookshelf_search import sanitize_archive_text
 from .conversation_source import ConversationMessage, ConversationSource, digest_text
 from .recall import RecallHit, RecallSourceAnchor
 from .recall_excerpt import source_excerpt
+from .source_time import instant
 
 
 @dataclass(frozen=True)
@@ -277,7 +278,20 @@ def expand_recall_evidence(
             ):
                 missing += 1
                 continue
+            anchor_msg = next(message for message in neighborhood if message.message_id == anchor_id)
+            anchor_ts = None
+            try:
+                if anchor_msg.timestamp:
+                    anchor_ts = instant(anchor_msg.timestamp)
+            except (TypeError, ValueError):
+                anchor_ts = None
             for message in neighborhood:
+                if message.message_id != anchor_id and anchor_ts is not None and message.timestamp:
+                    try:
+                        if abs((instant(message.timestamp) - anchor_ts).total_seconds()) > 7200:
+                            continue
+                    except (TypeError, ValueError):
+                        pass
                 gathered[message.message_id] = reviewed.get(message.message_id, message)
 
         messages: list[RecallEvidenceMessage] = []
@@ -343,7 +357,7 @@ def render_recall_evidence(bundle: RecallEvidenceBundle) -> str:
     if not bundle.expanded:
         return ""
     lines = ["[召回来源原文]"]
-    speaker = {"user": "人类伙伴", "assistant": "K"}
+    speaker = {"user": "人类伙伴", "assistant": "AI"}
     for group in bundle.groups:
         lines.append(
             f"候选{group.rank}：直接摘要命中={'是' if group.direct_match else '否'}；"
@@ -406,8 +420,9 @@ def render_recall_evidence_for_context(
     *,
     perspective: str = "k_second_person",
     source_offsets: list[tuple[str, int, bool]] | None = None,
+    source_spans: list[tuple[str, int, int, int, bool]] | None = None,
 ) -> str:
-    """Render only source material useful to K, without retrieval diagnostics.
+    """Render only source material useful to AI, without retrieval diagnostics.
 
     The structured bundle and ``render_recall_evidence`` retain ranks, anchor
     counts, source kinds and truncation diagnostics for the local inspector.
@@ -423,7 +438,7 @@ def render_recall_evidence_for_context(
     rendered_length = len(lines[0])
     speaker = {
         "user": "人类伙伴",
-        "assistant": "你" if perspective == "k_second_person" else "K",
+        "assistant": "你" if perspective == "k_second_person" else "AI",
     }
     for group in bundle.groups:
         for message in group.messages:
@@ -441,12 +456,16 @@ def render_recall_evidence_for_context(
                 f"- {_context_time_label(message.timestamp)}，"
                 f"{speaker.get(message.role, message.role)}（{relation}）："
             )
-            content_start = rendered_length + 1 + len(prefix)
+            line_start = rendered_length + 1
+            content_start = line_start + len(prefix)
             line = f"{prefix}{message.content}{suffix}"
+            line_end = line_start + len(line)
             lines.append(line)
             rendered_length += 1 + len(line)
             if source_offsets is not None and message.content and content_start < bundle.hard_char_limit:
                 source_offsets.append((message.message_id, content_start, message.is_anchor))
+            if source_spans is not None and message.content and content_start < bundle.hard_char_limit:
+                source_spans.append((message.message_id, line_start, content_start, line_end, message.is_anchor))
     if len(lines) == 1:
         return ""
     rendered = "\n".join(lines)
@@ -467,6 +486,31 @@ def visible_evidence_sources(
         tuple(dict.fromkeys(mid for mid, _ in visible)),
         tuple(dict.fromkeys(mid for mid, anchor in visible if anchor)),
     )
+
+
+def visible_evidence_source_texts(
+    source_spans: Sequence[tuple[str, int, int, int, bool]],
+    visible_text: str,
+) -> tuple[tuple[str, str], ...]:
+    """Return visible (message_id, rendered_text) pairs strictly within visible_text."""
+    if not source_spans or not visible_text:
+        return ()
+    total_len = len(visible_text)
+    end = len(visible_text.rstrip("…"))
+    by_mid: dict[str, list[str]] = {}
+    order: list[str] = []
+    for mid, line_start, content_start, line_end, _anchor in source_spans:
+        if content_start >= end:
+            continue
+        snippet = visible_text[line_start : min(line_end, total_len)].strip()
+        if not snippet:
+            continue
+        if mid not in by_mid:
+            by_mid[mid] = [snippet]
+            order.append(mid)
+        elif snippet not in by_mid[mid]:
+            by_mid[mid].append(snippet)
+    return tuple((mid, "\n".join(by_mid[mid])) for mid in order)
 
 
 DEFAULT_TOP_HIT_EVIDENCE_POLICY = RecallEvidencePolicy(

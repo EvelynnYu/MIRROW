@@ -2,6 +2,8 @@ import { useState, useRef, useEffect } from 'react';
 import { getApiBase, getWsBase } from '../config';
 import { useChat } from '../context/chat';
 import { showToast } from '../components/Toast';
+import { confirmDialog } from '../components/ConfirmDialog';
+import { notifyToast } from '../lib/notifyToast';
 import { mergeReplyMetadata } from '../lib/chatReceipts';
 import type { Message, TaskItem, TaskFormData, NotificationCard, MemorialSuggestion } from '../types';
 import type { CalendarEventData } from '../Calendar';
@@ -112,16 +114,16 @@ export function useCalendar() {
         });
       } else {
         const err = await res.json();
-        alert(`创建失败: ${err.detail || '未知错误'}`);
+        notifyToast('error', `创建失败: ${err.detail || '未知错误'}`);
       }
     } catch (e) {
       console.error('创建定时任务失败:', e);
-      alert('创建定时任务失败');
+      notifyToast('error', '创建定时任务失败');
     }
   };
 
   const deleteTask = async (taskId: string) => {
-    if (!window.confirm('确定要删除此定时任务吗？')) return;
+    if (!(await confirmDialog({ title: '删除定时任务', message: '确定要删除此定时任务吗？', confirmText: '删除', danger: true }))) return;
     try {
       const res = await fetch(`${API_BASE}/api/tasks/${taskId}`, { method: 'DELETE' });
       if (res.ok) {
@@ -139,11 +141,11 @@ export function useCalendar() {
         await fetchTasks();
       } else {
         const err = await res.json().catch(() => ({}));
-        alert(`跳过下一次失败: ${err.detail || '未知错误'}`);
+        notifyToast('error', `跳过下一次失败: ${err.detail || '未知错误'}`);
       }
     } catch (e) {
       console.error('跳过下一次失败:', e);
-      alert('跳过下一次失败');
+      notifyToast('error', '跳过下一次失败');
     }
   };
 

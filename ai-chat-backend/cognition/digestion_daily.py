@@ -8,6 +8,20 @@ from .daily_resume import lane_receipt
 from . import habit_book_materials, habit_book_progress
 
 
+def _habit_partition_reserved_chars(domain, context, packet, source_date):
+    if habit_book_materials.HABIT_BATCH_CHAR_BUDGET < 10_000:
+        return 0
+    base = digestion_materials.prepare(domain, [], [], context['brief'], source_date)
+    withdrawn_chars = len(json.dumps(packet.get('withdrawn_observations', []), ensure_ascii=False))
+    fixed_chars = (
+        len(json.dumps(base['payload'], ensure_ascii=False))
+        + withdrawn_chars
+        + len(habit_writing_task(domain))
+        + 1024
+    )
+    return min(fixed_chars, habit_book_materials.HABIT_BATCH_CHAR_BUDGET // 3)
+
+
 async def run(rows, *, path, rid, source_date, session_id, evidence, other_evidence,
               interest_evidence, source_errors=(), status_cb=None, progress_cb=None,
               llm=None):
@@ -37,11 +51,6 @@ async def run(rows, *, path, rid, source_date, session_id, evidence, other_evide
             recalled = await recall(evidence)
             state['digestion_context'] = {'persona': identity(), 'evidence': all_sources, 'memory': recalled,
                 'brief': digestion_materials.current_brief()}
-            save()
-        if integrated:
-            if 'habit_context' not in state:
-                state['habit_context'] = await asyncio.to_thread(habit_book_materials.prepare, source_date, session_id)
-            habit_book_materials.counts(state)
             save()
         report('preparation', 'completed')
     except BaseException as exc:
@@ -104,8 +113,37 @@ async def run(rows, *, path, rid, source_date, session_id, evidence, other_evide
         if progress_cb:
             progress_cb()
     if integrated:
-        packets = state.get('habit_context', {}).get('packets', [])
-        if not packets:
+        habit_prep_failed = False
+        if 'habit_context' not in state:
+            report('habit', 'running')
+            try:
+                state['habit_context'] = await asyncio.to_thread(habit_book_materials.prepare, source_date, session_id)
+                habit_book_materials.counts(state)
+                save()
+            except asyncio.CancelledError:
+                state.update(status='interrupted'); report('habit', 'interrupted'); raise
+            except Exception as exc:
+                code = getattr(exc, 'code', 'habit_preparation_failed')
+                errors['habit'] = {
+                    'type': type(exc).__name__,
+                    'code': code,
+                    'message': '跨日习惯原料准备失败；当日三书已保留，可单独重试习惯通道',
+                }
+                state['lane_results']['habit'] = {
+                    'status': 'error',
+                    'items': [],
+                    'stage': 'habit_preparation',
+                    'error_code': code,
+                }
+                report('habit', 'error')
+                habit_prep_failed = True
+        else:
+            habit_book_materials.counts(state)
+            save()
+        packets = state.get('habit_context', {}).get('packets', []) if not habit_prep_failed else []
+        if habit_prep_failed:
+            pass
+        elif not packets:
             report('habit', 'not_triggered')
         else:
             report('habit', 'running')
@@ -118,7 +156,8 @@ async def run(rows, *, path, rid, source_date, session_id, evidence, other_evide
                                 habit_items.append(iid)
                     continue
                 if 'batches' not in packet:
-                    packet['batches'] = habit_book_materials.partition_packet(packet)
+                    reserved = _habit_partition_reserved_chars(packet['domain'], context, packet, source_date)
+                    packet['batches'] = habit_book_materials.partition_packet(packet, reserved_chars=reserved)
                     save()
                 domain = packet['domain']
                 if domain not in books.DOMAINS:

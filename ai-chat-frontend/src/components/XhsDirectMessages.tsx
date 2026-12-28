@@ -1,5 +1,6 @@
 import { useCallback, useEffect, useState } from 'react';
 import { getApiBase } from '../config';
+import { confirmDialog } from './ConfirmDialog';
 
 type Pending = {
   session: string;
@@ -139,8 +140,13 @@ export default function XhsDirectMessages() {
               {entities.map(entity => <option key={entity.id} value={entity.id}>{entity.name} · {entity.type}</option>)}
             </select>
           </label>}
-          <button disabled={busy} onClick={() => {
-            if (window.confirm('在 MIRROW 和小红书拉黑「' + (contact.name || contact.profile_id) + '」？')) {
+          <button disabled={busy} onClick={async () => {
+            if (await confirmDialog({
+              title: '拉黑联系人',
+              message: '在 MIRROW 和小红书拉黑「' + (contact.name || contact.profile_id) + '」？',
+              confirmText: '拉黑',
+              danger: true,
+            })) {
               change(path + '/block', 'POST', { name: contact.name });
             }
           }}>拉黑并同步到小红书</button>

@@ -148,9 +148,14 @@ export function WorkshopEventGroupCard({
   const publicTitleCard = [...listCards].reverse().find(c => c.visibility !== 'private' && c.title && !c.title.includes('来访') && c.title !== 'AI 的保密工单');
   const displayTitle = publicTitleCard?.title || headline?.title || '工作坊进展';
   const targetJobCard = [...listCards].reverse().find(c => c.job_id);
+  const hasPrivateCard = listCards.some(c => c.visibility === 'private');
+  const hasPrivateActivity = activityList.some(a => a.privateRedacted);
   const allPrivate = listCards.length > 0 && listCards.every(c => c.visibility === 'private' || !c.job_id);
+  const visibleActivities = (allPrivate || hasPrivateCard)
+    ? []
+    : activityList.filter(a => !a.privateRedacted);
   const headlineSummary = headline ? cleanWorkshopText(headline.summary || headline.reason) : '';
-  const hasReflections = activityList.some(a => Boolean(a.reflection?.trim()));
+  const hasReflections = visibleActivities.some(a => Boolean(a.reflection?.trim()));
 
   let summaryText = '';
   if (!headline) {
@@ -171,9 +176,9 @@ export function WorkshopEventGroupCard({
           <span className="lounge-event-icon" aria-hidden="true"><EventGlyph eventType="workshop_event" /></span>
           <span className="lounge-event-copy">{summaryText}</span>
         </summary>
-        {activityList.length === 1
-          ? (activityList[0].reflection && <p>{activityList[0].reflection}</p>)
-          : activityList.map((act, idx) => (
+        {visibleActivities.length === 1
+          ? (visibleActivities[0].reflection && <p>{visibleActivities[0].reflection}</p>)
+          : visibleActivities.map((act, idx) => (
             act.reflection ? (
               <p key={act.id || idx}>
                 <strong>{formatClock(act.timestamp) ? `${formatClock(act.timestamp)} ` : ''}{act.label || '工作坊活动'}：</strong>
@@ -183,7 +188,7 @@ export function WorkshopEventGroupCard({
           ))}
         {!hasReflections && headlineSummary && <p>{headlineSummary}</p>}
         {listCards.length > 0 && (
-          <ul style={{ margin: '0.35rem 0', paddingLeft: '1.1rem', fontSize: '0.9em', opacity: 0.9 }}>
+          <ul className="workshop-event-steps">
             {listCards.map((c, idx) => {
               const detail = c.visibility === 'private' ? '' : cleanWorkshopText(c.summary || c.reason);
               const clock = formatClock(c.timestamp);
@@ -198,9 +203,9 @@ export function WorkshopEventGroupCard({
             })}
           </ul>
         )}
-        {allPrivate && targetJobCard?.visibility === 'private'
+        {(allPrivate && (targetJobCard?.visibility === 'private' || hasPrivateActivity)) || (!listCards.length && hasPrivateActivity)
           ? <p>🔒 内容由 AI 保密，公开后可查看。</p>
-          : <button onClick={() => onOpen(targetJobCard?.job_id || '')}>{targetJobCard?.job_id ? '查看工单房间与当前进度' : '打开工作坊'}</button>}
+          : <button type="button" className="workshop-event-action" onClick={() => onOpen(targetJobCard?.job_id || '')}>{targetJobCard?.job_id ? '查看工单房间与当前进度' : '打开工作坊'}</button>}
       </details>
     </div>
   );

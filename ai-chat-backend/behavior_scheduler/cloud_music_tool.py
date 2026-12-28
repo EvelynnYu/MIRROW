@@ -12,9 +12,14 @@ from typing import Optional
 import asyncio
 
 import httpx
-import win32gui
-import win32con
-import win32process
+try:
+    import win32gui
+    import win32con
+    import win32process
+except ImportError:
+    win32gui = None
+    win32con = None
+    win32process = None
 import psutil
 
 from .base_tool import BaseTool, ToolResult, ToolStatus
@@ -318,6 +323,8 @@ class CloudMusicTool(BaseTool):
 
     def _find_orpheus(self) -> Optional[int]:
         """查找网易云音乐窗口（与 music_monitor._find_cloudmusic_window 对齐，无类名过滤）"""
+        if win32gui is None or win32process is None:
+            return None
         result = []
         def cb(hwnd, _):
             if not win32gui.IsWindowVisible(hwnd):
@@ -341,7 +348,7 @@ class CloudMusicTool(BaseTool):
     def _get_song_title(self) -> str:
         try:
             hwnd = self._find_orpheus()
-            if hwnd:
+            if hwnd and win32gui is not None:
                 return win32gui.GetWindowText(hwnd)
         except Exception:
             pass

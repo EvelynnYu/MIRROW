@@ -15,6 +15,7 @@ export type WorkshopActivityNote = {
   label: string;
   timestamp?: string;
   reflection?: string;
+  privateRedacted?: boolean;
 };
 
 /** Live NL and persisted events share the server clock, not device receipt time. */
@@ -131,12 +132,14 @@ function workshopActivityNoteFrom(row: Message): WorkshopActivityNote {
     .replace(/^[^\p{L}\p{N}\u4e00-\u9fff]+/u, '')
     .replace(/\s*·\s*完成了\s*\d+\s*次.*$/, '')
     .trim();
-  const reflection = String(row.content || '').trim() || String(workshopCall?.result || '').trim();
+  const privateRedacted = Boolean(workshopCall?.extra_data?.workshop_private_redacted);
+  const reflection = privateRedacted ? '' : (String(row.content || '').trim() || String(workshopCall?.result || '').trim());
   return {
     id: row.id,
     label: rawLabel || '工作坊活动',
     timestamp: localTimestampString(row),
     ...(reflection ? { reflection } : {}),
+    ...(privateRedacted ? { privateRedacted: true } : {}),
   };
 }
 

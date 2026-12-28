@@ -3,9 +3,16 @@
 .msg-search-types button { border: 1px solid var(--border-color); border-radius: 14px; background: transparent; color: var(--text-secondary); padding: 5px 10px; font-size: 12px; cursor: pointer; }
 .msg-search-types button[aria-pressed="true"] { color: var(--text-primary); background: var(--bg-secondary, #efe9dd); border-color: #b99b60; }
 .msg-search-types button:focus-visible { outline: 2px solid #b99b60; outline-offset: 2px; }
+.msg-search-date-row { display: flex; flex-wrap: wrap; align-items: center; gap: 6px; padding: 4px 10px 6px; border-bottom: 1px solid var(--border-color); }
+.msg-search-date-input { flex: 1 1 118px; min-width: 0; padding: 4px 8px; border: 1px solid var(--border-color); border-radius: 8px; background: var(--bg-secondary, transparent); color: var(--text-primary); font-size: 12px; color-scheme: dark light; }
+.msg-search-date-sep { font-size: 12px; color: var(--text-secondary); }
+.msg-search-date-mode, .msg-search-date-clear { border: 1px solid var(--border-color); border-radius: 14px; background: transparent; color: var(--text-secondary); padding: 4px 9px; font-size: 12px; cursor: pointer; white-space: nowrap; }
+.msg-search-date-mode[aria-pressed="true"] { color: var(--text-primary); background: var(--bg-secondary, #efe9dd); border-color: #b99b60; }
+.msg-search-date-mode:focus-visible, .msg-search-date-clear:focus-visible, .msg-search-date-input:focus-visible { outline: 2px solid #b99b60; outline-offset: 2px; }
 .msg-search-card-filter { display: flex; align-items: center; gap: 10px; padding: 6px 12px; font-size: 12px; color: var(--text-secondary); }
 .msg-search-card-filter select { flex: 1; min-width: 0; padding: 6px 8px; border: 1px solid var(--border-color); border-radius: 8px; background: var(--bg-primary); color: var(--text-primary); font-size: 13px; }
 .msg-search-item-types { display: flex; gap: 4px; flex-wrap: wrap; margin-top: 4px; }
 .msg-search-item-types span { color: var(--text-secondary); background: var(--bg-secondary); border-radius: 4px; padding: 1px 4px; font-size: 11px; }
 .msg-search-panel .msg-search-item-meta { flex-wrap: wrap; }
 .msg-search-panel .msg-search-item-snippet { white-space: normal; overflow-wrap: anywhere; display: -webkit-box; -webkit-box-orient: vertical; -webkit-line-clamp: 2; }
+.msg-search-results-list { max-height: calc(100vh - 260px); max-height: calc(100dvh - 260px); }

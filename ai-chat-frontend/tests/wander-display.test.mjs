@@ -8,7 +8,7 @@ const js = ts.transpile(source('../src/lib/wanderDisplay.ts').replace(
   "import activityCatalog from '../../shared/presence/activity-visuals.json';",
   () => 'const activityCatalog = ' + source('../shared/presence/activity-visuals.json') + ';').replace("import shelfCatalog from '../../shared/presence/shelf-visuals.json';",
     () => 'const shelfCatalog = ' + source('../shared/presence/shelf-visuals.json') + ';'), { target: ts.ScriptTarget.ES2022, module: ts.ModuleKind.ESNext });
-const { activityVisual, wanderPresence, plainActivity } = await import('data:text/javascript;base64,' + Buffer.from(js).toString('base64'));
+const { activityVisual, wanderPresence, plainActivity, wanderLogOverview } = await import('data:text/javascript;base64,' + Buffer.from(js).toString('base64'));
 
 test('each runtime activity has a distinct visual, including older decorated titles', () => {
   const enums = source('../../ai-chat-backend/wander_manager/event_types.py').split('class WanderEvent:')[0];
@@ -37,4 +37,27 @@ test('bookshelf uses observed sources and a mixed visit keeps the shelf icon', (
   assert.equal(activityVisual('browse_bookmarks', '', ['bookmarks','bookmarks']).icon, '🔖');
   assert.equal(activityVisual('browse_bookmarks', '', ['essays','bookmarks']).icon, '📚');
   assert.equal(activityVisual(undefined,'翻收藏夹').icon,'🔖');
+});
+
+test('wanderLogOverview moves multi-node summaries to detail and skips verbatim single-node duplicates', () => {
+  const gameSummary = '周一早上进《花园与猫咪》顺手走了四步……';
+  assert.equal(
+    wanderLogOverview(gameSummary, 'play_game', '玩游戏', [{ reflection: '第一步' }, { reflection: '第二步' }]),
+    gameSummary,
+  );
+  assert.equal(
+    wanderLogOverview('安静歇了二十分钟', 'sleep', '休息', []),
+    '安静歇了二十分钟',
+  );
+  assert.equal(
+    wanderLogOverview('整场汇总：翻看了今日照片与状态', 'user_tracking', '查岗', [{ reflection: '节点感想' }]),
+    '整场汇总：翻看了今日照片与状态',
+  );
+  assert.equal(
+    wanderLogOverview('📡  今天看了眼电量 ', 'user_tracking', '查岗', [{ reflection: '今天看了眼电量' }]),
+    '',
+  );
+  assert.equal(wanderLogOverview('', 'play_game', '玩游戏', []), '');
+  assert.equal(wanderLogOverview('play_game', 'play_game', '玩游戏', []), '');
+  assert.equal(wanderLogOverview('玩游戏', 'play_game', '玩游戏', []), '');
 });

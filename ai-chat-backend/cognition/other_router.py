@@ -8,11 +8,15 @@ router = APIRouter(prefix="/api/cognition/other", tags=["cognition"])
 
 
 @router.get("")
-def listing():
+def listing(entities_only: bool = False, compact: bool = False):
     from .entity_names import revision
+    from .router import serialize_book_entry
     entities = safe_call(other_book.entities)
+    entries = [] if entities_only else [
+        serialize_book_entry(e, compact=compact) for e in safe_call(books.catalog, "other")
+    ]
     return {"owner_id": "k", "entities": {sid:{**e, 'revision':revision(e)} for sid,e in entities.items()},
-            "entries": safe_call(books.catalog, "other"), "scopes": other_book.SCOPES, "bases": other_book.BASES,
+            "entries": entries, "scopes": other_book.SCOPES, "bases": other_book.BASES,
             "migration_state": "旧数据仍在原存储；这里只读兼容与预览，尚未迁移或删除"}
 
 

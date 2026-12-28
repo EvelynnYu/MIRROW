@@ -1,0 +1,35 @@
+# 轻量体验核心依赖：约 5 分钟完成安装，即可启动主聊天、记忆、日记、认知书与 Web 界面。
+# 如需本地声纹/语音识别、本地向量嵌入、Playwright 浏览器自动化或蓝牙设备支持，请改用 requirements.txt。
+fastapi>=0.104.0
+uvicorn[standard]>=0.24.0
+httpx>=0.25.0
+pydantic>=2.0.0
+python-dotenv>=1.0.0
+python-multipart>=0.0.9
+python-frontmatter>=1.1.0
+PyYAML>=6.0
+openai>=1.0.0
+requests>=2.32.3
+beautifulsoup4>=4.12.3
+certifi>=2024.0.0
+numpy>=1.24.0
+scipy>=1.10.0
+soundfile>=0.12.1
+rapidfuzz>=3.0.0
+psutil>=5.9.0
+pywin32>=306; sys_platform == "win32"
+tzdata>=2024.1; sys_platform == "win32"
+aiofiles>=23.0.0
+aiosqlite>=0.19.0
+mcp>=1.12.0,<2
+cryptography>=49.0.0,<50
+PyJWT[crypto]>=2.9.0,<3
+apscheduler>=3.10.0
+jieba>=0.42.1
+pytz>=2023.3
+Pillow>=10.0.0
+openpyxl>=3.1.5,<4
+defusedxml>=0.7.1,<1
+websockets>=15.0
+qrcode[pil]>=8.0,<9
+edge-tts>=7.3.0

@@ -66,6 +66,8 @@ class Store:
         install(self)
         from .cabinet import install as install_cabinet
         install_cabinet(self)
+        from .artifact_storage import install as install_artifact_storage
+        install_artifact_storage(self)
 
     @contextlib.contextmanager
     def db(self):

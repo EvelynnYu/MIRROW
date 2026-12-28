@@ -1,8 +1,9 @@
 """漫想模式 API 路由 — 从 main.py 提取"""
 
+import asyncio
 import logging
 import os
-from datetime import datetime, timedelta
+from datetime import datetime
 from typing import Optional
 from fastapi import APIRouter, HTTPException, Request
 from pydantic import BaseModel
@@ -104,7 +105,7 @@ async def get_wander_status():
     if not wander_manager:
         return WanderStatusResponse(
             mode="offline",
-            mode_display="随时陪伴你",
+            mode_display="镜影永远为你在线",
             is_wander_mode_active=False
         )
 
@@ -112,7 +113,7 @@ async def get_wander_status():
     status = wander_manager.get_status()
     return WanderStatusResponse(
         mode=status.get("mode", "offline"),
-        mode_display=status.get("mode_display", "随时陪伴你"),
+        mode_display=status.get("mode_display", "镜影永远为你在线"),
         last_user_reply_time=status.get("last_user_reply_time"),
         idle_seconds=status.get("idle_seconds", 0),
         idle_threshold=status.get("idle_threshold", 0),
@@ -168,6 +169,8 @@ async def start_wander_mode():
     if not wander_manager:
         return {"success": False, "message": "漫想管理器不可用"}
 
+    if not getattr(wander_manager, "_running", False):
+        await wander_manager.start()
     await wander_manager.activate_wander_mode()
     return {"success": True, "message": "漫想模式已启动"}
 
@@ -185,13 +188,13 @@ async def stop_wander_mode():
 
 
 @router.get("/games")
-async def get_game_life():
+async def get_game_life(refresh: bool = False):
     from shared_state import get_wander_manager
     from wander_manager.game_invitation import dashboard
     manager = get_wander_manager()
     if manager is None:
         raise HTTPException(503, "漫想管理器尚未就绪")
-    return await dashboard(manager._wander_creator)
+    return await dashboard(manager._wander_creator, refresh=refresh)
 
 
 @router.post("/games/invite", status_code=202)
@@ -268,33 +271,37 @@ async def get_wander_logs(limit: int = 50, pushed: Optional[bool] = None,
     filter_hours = 24 if hours is None and not date else (hours or 0)
     from shared_state import get_wander_manager
     wander_manager = get_wander_manager()
-    if not wander_manager:
-        # 启动期管理器尚未挂入 shared_state 时，日志仍以 runtime SQLite 为权威。
-        # 直接读持久化库，避免前端先收到空数组后误以为历史被清空。
-        from wander_manager.runtime_store import WanderRuntimeStore
-        db_path = os.path.join(os.path.dirname(os.path.dirname(__file__)), "events", "wander_runtime.db")
-        store = WanderRuntimeStore(db_path)
-        store.initialize()
-        logs = store.list_activity_logs(limit=limit, pushed=pushed, hours=filter_hours, date=date)
-        stats = store.activity_log_stats(
-            pushed=pushed, hours=filter_hours, date=date, last_viewed_at=last_viewed_at,
-        )
-        return {"logs": logs, "stats": stats, "schedule": store.get_scheduler_wake()}
 
-    runtime_logs = wander_manager.get_runtime_logs(
-        limit=limit, pushed=pushed, hours=filter_hours, date=date
-    ) if hasattr(wander_manager, "get_runtime_logs") else None
-    runtime_stats = wander_manager.get_runtime_log_stats(
-        pushed=pushed,
-        hours=filter_hours,
-        date=date,
-        last_viewed_at=last_viewed_at,
-    )
-    return {
-        "logs": runtime_logs or [],
-        "stats": runtime_stats or {},
-        "schedule": wander_manager.get_runtime_schedule(),
-    }
+    def _load() -> dict:
+        if not wander_manager:
+            # 启动期管理器尚未挂入 shared_state 时，日志仍以 runtime SQLite 为权威。
+            # 直接读持久化库，避免前端先收到空数组后误以为历史被清空。
+            from wander_manager.runtime_store import WanderRuntimeStore
+            db_path = os.path.join(os.path.dirname(os.path.dirname(__file__)), "events", "wander_runtime.db")
+            store = WanderRuntimeStore(db_path)
+            store.initialize()
+            logs = store.list_activity_logs(limit=limit, pushed=pushed, hours=filter_hours, date=date)
+            stats = store.activity_log_stats(
+                pushed=pushed, hours=filter_hours, date=date, last_viewed_at=last_viewed_at,
+            )
+            return {"logs": logs, "stats": stats, "schedule": store.get_scheduler_wake()}
+
+        runtime_logs = wander_manager.get_runtime_logs(
+            limit=limit, pushed=pushed, hours=filter_hours, date=date
+        ) if hasattr(wander_manager, "get_runtime_logs") else None
+        runtime_stats = wander_manager.get_runtime_log_stats(
+            pushed=pushed,
+            hours=filter_hours,
+            date=date,
+            last_viewed_at=last_viewed_at,
+        )
+        return {
+            "logs": runtime_logs or [],
+            "stats": runtime_stats or {},
+            "schedule": wander_manager.get_runtime_schedule(),
+        }
+
+    return await asyncio.to_thread(_load)
 
 
 @router.get("/brain-architecture")

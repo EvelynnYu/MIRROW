@@ -1,4 +1,5 @@
 import { createPortal } from 'react-dom';
+import { confirmDialog } from './ConfirmDialog';
 import CalendarGrid from '../Calendar';
 import PeriodManager from './PeriodManager';
 import { TaskItemRow } from './TaskItemRow';
@@ -76,14 +77,15 @@ function CalendarPanel({
   const resolvedDark = dark || (typeof document !== 'undefined' && Boolean(document.querySelector('.app.night-mode')));
 
   const checkupTasksCount = tasks.filter(t => t.task_type === 'inconsistency' || t.task_type === 'self_task').length;
+  const effectiveTaskTab = taskTab === 'checkup' && checkupTasksCount === 0 ? 'regular' : taskTab;
   const tabTasks = tasks.filter(t =>
-    taskTab === 'checkup'
+    effectiveTaskTab === 'checkup'
       ? (t.task_type === 'inconsistency' || t.task_type === 'self_task')
       : (t.task_type !== 'inconsistency' && t.task_type !== 'self_task'),
   );
   const PAGE = 5;
   const totalPages = Math.max(1, Math.ceil(tabTasks.length / PAGE));
-  const isCheckupTab = taskTab === 'checkup';
+  const isCheckupTab = effectiveTaskTab === 'checkup';
   const page = isCheckupTab ? checkupPage : taskPage;
   const setPage = isCheckupTab ? setCheckupPage : setTaskPage;
   const currentPage = Math.min(page, totalPages - 1);
@@ -183,8 +185,8 @@ function CalendarPanel({
                         key={tab}
                         type="button"
                         role="tab"
-                        aria-selected={taskTab === tab}
-                        className={`cal-task-tab${taskTab === tab ? ' active' : ''}`}
+                        aria-selected={effectiveTaskTab === tab}
+                        className={`cal-task-tab${effectiveTaskTab === tab ? ' active' : ''}`}
                         onClick={() => setTaskTab(tab)}
                       >
                         <span>{label}</span>
@@ -194,7 +196,7 @@ function CalendarPanel({
                   })}
                 </div>
 
-                {taskTab === 'memorials' ? (
+                {effectiveTaskTab === 'memorials' ? (
                   memorials.length === 0 ? (
                     <div className="cal-empty-card">
                       <strong>暂无生效纪念日</strong>
@@ -234,8 +236,8 @@ function CalendarPanel({
                               <button
                                 type="button"
                                 className="cal-memorial-del"
-                                onClick={() => {
-                                  if (window.confirm(`确定要删除纪念日「${ev.title}」吗？`)) {
+                                onClick={async () => {
+                                  if (await confirmDialog({ title: '删除纪念日', message: `确定要删除纪念日「${ev.title}」吗？`, confirmText: '删除', danger: true })) {
                                     void deleteCalendarEvent(ev.id);
                                   }
                                 }}
@@ -249,7 +251,7 @@ function CalendarPanel({
                       })}
                     </div>
                   )
-                ) : tasks.length === 0 ? (
+                ) : tabTasks.length === 0 ? (
                   <div className="cal-empty-card">
                     <strong>暂无定时任务</strong>
                     <p>AI 可以在对话中记下约定，也可以点击下方按钮手动添加。</p>
@@ -267,7 +269,7 @@ function CalendarPanel({
                           onToggle={toggleTaskActive}
                           onDelete={deleteTask}
                           onSkipOnce={skipTaskOnce}
-                          isCheckup={taskTab === 'checkup'}
+                          isCheckup={effectiveTaskTab === 'checkup'}
                           isExpanded={expandedTasks.has(task.id)}
                           onToggleExpand={() => setExpandedTasks(prev => {
                             const next = new Set(prev);

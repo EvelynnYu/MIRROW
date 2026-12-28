@@ -21,7 +21,7 @@ SCHEMA = {'type': 'object', 'properties': {'summary': {'type': 'string'}},
 GUIDANCE = ('把这半天写成一份供 AI 今天继续聊天、守候和漫想时阅读的短记。'
             '按先后写几小段，交代人类伙伴说了什么、AI 做了什么和后来怎样。'
             '具体名字、数字、时间、改口、还没办完的事留准确。分清提议、约好、已经做完。'
-            'K 主动发过的消息写清是他发的。相近往返合写，重要原话可短引。只返回 summary。')
+            'AI 主动发过的消息写清是他发的。相近往返合写，重要原话可短引。只返回 summary。')
 
 
 def windows(day, rows):
@@ -165,7 +165,7 @@ async def digest(source, cache, day, *, now=None, model_call=None):
             report['request_count'] += 1
             usage, summary, status = {}, '', 'unavailable'
             try:
-                result = await (model_call or call)(_messages(batch), schema=SCHEMA, max_tokens=3200,
+                result = await (model_call or call)(_messages(batch), schema=SCHEMA, max_tokens=16384,
                     task_id=f'memory_half_day_{day}_{period}{suffix}')
                 usage = _safe_usage(result.usage) or {}
                 rows = await read()

@@ -5,6 +5,8 @@ import * as sessionApi from '../sessionApi';
 import { mapApiMessageToUi } from '../lib/msgMapper';
 import { mergeStreamNotifications } from '../lib/chatReceipts';
 import { upsertOutgoingMessage } from '../lib/outgoingMessage';
+import { showToast } from '../components/Toast';
+import { confirmDialog } from '../components/ConfirmDialog';
 
 // 聊天核心态 Context —— 承载 sessions / 当前会话 / 加载态 / 工具状态 / 流式刷新，
 // 以及 currentSessionIdRef 镜像 + 核心操作（会话 CRUD + 消息写 + 重新加载），
@@ -28,7 +30,7 @@ type ChatContextValue = {
   streamingTick: number;
   setStreamingTick: Dispatch<SetStateAction<number>>;
   currentSessionIdRef: MutableRefObject<string>;
-  addSession: () => Promise<void>;
+  addSession: () => Promise<Session | null>;
   deleteSession: (sessionId: string) => Promise<void>;
   toggleSessionLock: (sessionId: string) => Promise<void>;
   switchSession: (sessionId: string) => Promise<void>;
@@ -154,11 +156,11 @@ export function ChatProvider({ children }: { children: ReactNode }) {
     });
   }, []);
 
-  const addSession = async () => {
+  const addSession = async (): Promise<Session | null> => {
     const privateSessionCount = sessions.length;
     if (privateSessionCount >= 10) {
-      alert('最多只能创建10个会话');
-      return;
+      showToast('error', '最多只能创建10个会话');
+      return null;
     }
 
     const newSession: Session = {
@@ -181,20 +183,27 @@ export function ChatProvider({ children }: { children: ReactNode }) {
       newSession.isPrimary = created.isPrimary || false;
       setSessions(prev => [...prev, newSession]);
       setCurrentSessionId(created.id);
+      return newSession;
     } catch (error) {
       console.error('创建会话失败:', error);
-      alert('创建会话失败，请检查后端服务');
+      showToast('error', '创建会话失败，请检查后端服务');
+      return null;
     }
   };
 
   const deleteSession = async (sessionId: string) => {
     if (sessions.some(session => session.id === sessionId && session.isPrimary)) return;
     if (sessions.length <= 1) {
-      alert('至少需要保留一个会话');
+      showToast('error', '至少需要保留一个会话');
       return;
     }
 
-    if (window.confirm('确定要删除这个会话吗？')) {
+    if (await confirmDialog({
+      title: '删除会话',
+      message: '确定要删除这个会话吗？',
+      confirmText: '删除',
+      danger: true,
+    })) {
       try {
         const success = await sessionApi.deleteSession(sessionId);
         if (!success) {
@@ -210,7 +219,7 @@ export function ChatProvider({ children }: { children: ReactNode }) {
         }
       } catch (error) {
         console.error('删除会话失败:', error);
-        alert('删除会话失败，请检查后端服务');
+        showToast('error', '删除会话失败，请检查后端服务');
       }
     }
   };
@@ -222,22 +231,18 @@ export function ChatProvider({ children }: { children: ReactNode }) {
         prev.map(s => s.id === sessionId ? { ...s, locked: result.locked } : s)
       );
     } else {
-      alert('切换锁定状态失败，请检查后端服务');
+      showToast('error', '切换锁定状态失败，请检查后端服务');
     }
   };
 
-  const switchSession = async (sessionId: string) => {
-    try {
-      const success = await sessionApi.setCurrentSession(sessionId);
-      if (!success) {
-        throw new Error('设置当前会话失败');
-      }
-
-      setCurrentSessionId(sessionId);
-    } catch (error) {
-      console.error('切换会话失败:', error);
-      setCurrentSessionId(sessionId);
-    }
+  const sessionSelectionSync = useRef(Promise.resolve());
+  const switchSession = (sessionId: string) => {
+    setCurrentSessionId(sessionId);
+    // Paint from the existing window now. Persist rapid selections in click order.
+    sessionSelectionSync.current = sessionSelectionSync.current.then(async () => {
+      if (!await sessionApi.setCurrentSession(sessionId)) console.error('同步当前会话失败');
+    }).catch(error => console.error('同步当前会话失败:', error));
+    return sessionSelectionSync.current;
   };
 
   const updateSessionMessages = async (sessionId: string, newMessages: Message[], options: { preserveNotifications?: boolean } = {}) => {
@@ -285,19 +290,24 @@ export function ChatProvider({ children }: { children: ReactNode }) {
   };
 
   const upsertSessionMessage = (sessionId: string, message: Message) => {
-    const source = sessions.find(session => session.id === sessionId);
-    if (!source) return;
-    const candidate = upsertOutgoingMessage(source.messages, message);
-    const title = source.title.startsWith('新会话') && candidate.length > 1
-      ? (candidate.find(item => item.role === 'user')?.content.substring(0, 20) || '') + '...'
-      : source.title;
+    if (removedMessageIdsRef.current.get(sessionId)?.has(message.id)) return;
+    let nextTitleToSync: string | null = null;
     setSessions(previous => previous.map(session => {
-      if (session.id !== sessionId || removedMessageIdsRef.current.get(sessionId)?.has(message.id)) return session;
-      return {...session, messages: upsertOutgoingMessage(session.messages, message),
-        title: session.title === source.title ? title : session.title, updatedAt: new Date()};
+      if (session.id !== sessionId) return session;
+      const candidate = upsertOutgoingMessage(session.messages, message);
+      const nextTitle = session.title.startsWith('新会话') && candidate.length > 1
+        ? (candidate.find(item => item.role === 'user')?.content.substring(0, 20) || '') + '...'
+        : session.title;
+      if (nextTitle !== session.title) nextTitleToSync = nextTitle;
+      return {
+        ...session,
+        messages: candidate,
+        title: nextTitle,
+        updatedAt: new Date(),
+      };
     }));
-    if (title !== source.title) {
-      void sessionApi.updateSession(sessionId, {title}).catch(error => console.error('同步标题失败:', error));
+    if (nextTitleToSync) {
+      void sessionApi.updateSession(sessionId, { title: nextTitleToSync }).catch(error => console.error('同步标题失败:', error));
     }
   };
 

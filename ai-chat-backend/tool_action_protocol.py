@@ -40,6 +40,9 @@ _EARLY_CLOSE_ACTION_RE = re.compile(
 _TRAILING_CLOSED_ACTION_RE = re.compile(
     r"[@＠]\s*([A-Za-z][A-Za-z0-9_-]*)\s*([^@＠\r\n]*?)\s*" + _CLOSE_DELIM + r"\s*$"
 )
+_SAME_LINE_ACTION_SPLIT_RE = re.compile(
+    r"(" + _CLOSE_DELIM + r")\s*(?=[@＠]\s*([A-Za-z][A-Za-z0-9_-]*)(?:\s|" + _CLOSE_DELIM + r"))"
+)
 _LEGACY_LINE_RE = re.compile(
     r"^\s*(?:NATURAL[_\s]LANGUAGE\s*[:：]\s*)?"
     r"(?:TOOL_CALL\s*[:：]\s*.*|RESULTS_USED\s*[:：]\s*\[[^\n]*\])\s*$",
@@ -111,6 +114,57 @@ def _multiline_action_span(content, lines, offsets, closing, known):
     return None
 
 
+def _split_closed_line_spans(
+    line: str,
+    line_offset: int,
+    line_total_len: int,
+    resolve,
+) -> tuple[bool, list[_ActionSpan]]:
+    """Parse one or more closed @tool ...@ blocks on a single standalone line.
+
+    Returns ``(saw_multi_boundary, spans)``. When multiple same-line blocks are
+    syntactically present and any fails closed-block validation or tool
+    resolution, fails closed by returning ``(True, [])``.
+    """
+    boundaries = [m.end(1) for m in _SAME_LINE_ACTION_SPLIT_RE.finditer(line)]
+    if not boundaries:
+        match = _CLOSED_ACTION_RE.match(line)
+        if not match:
+            return False, []
+        resolved = resolve(match.group(1))
+        if not resolved:
+            return False, []
+        return False, [
+            _ActionSpan(
+                ToolActionDirective(resolved, (match.group(2) or "").strip(), True),
+                line_offset,
+                line_offset + line_total_len,
+            )
+        ]
+
+    starts = [0, *boundaries]
+    ends = [*boundaries, len(line)]
+    spans: list[_ActionSpan] = []
+    last_idx = len(starts) - 1
+    for i, (c_start, c_end) in enumerate(zip(starts, ends)):
+        chunk = line[c_start:c_end]
+        match = _CLOSED_ACTION_RE.match(chunk)
+        if not match:
+            return True, []
+        resolved = resolve(match.group(1))
+        if not resolved:
+            return True, []
+        span_end = line_offset + (line_total_len if i == last_idx else c_end)
+        spans.append(
+            _ActionSpan(
+                ToolActionDirective(resolved, (match.group(2) or "").strip(), True),
+                line_offset + c_start,
+                span_end,
+            )
+        )
+    return True, spans
+
+
 def _parse_action_spans(
     content: str, known_tool_names: Iterable[str] | None,
 ) -> list[_ActionSpan]:
@@ -158,7 +212,15 @@ def _parse_action_spans(
 
         # Retain the established "@eyes@ 看看现在" compatibility.
         early_close = _EARLY_CLOSE_ACTION_RE.match(line)
-        match = early_close or _CLOSED_ACTION_RE.match(line)
+        if not early_close:
+            saw_multi, line_spans = _split_closed_line_spans(line, offsets[index], len(lines[index]), resolve)
+            if line_spans:
+                found.extend(reversed(line_spans))
+                index -= 1
+                continue
+            if saw_multi:
+                break
+        match = early_close
         closed = not bool(early_close)
         if not match and index == last_nonempty and known is not None:
             # Compatibility only: the final standalone line may omit exactly

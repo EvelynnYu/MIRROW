@@ -2,6 +2,7 @@ import React from 'react';
 import AutoSleepDayEndSettings from './AutoSleepDayEndSettings';
 import ConversationCovenantSettings from './ConversationCovenantSettings';
 import type { ConversationCovenantSettings as CovenantSettings } from '../hooks/useConversationCovenant';
+import SetupModulesHub, { type SetupTarget } from './SetupModulesHub';
 
 /**
  * 常规设置页 — 开机自启 / 清除对话 / 导入导出。
@@ -22,11 +23,22 @@ interface Props {
   imageRetentionTurns: number;
   imageRetentionSaving: boolean;
   onImageRetentionTurnsChange: (value: number) => Promise<void>;
+  fetchWanderStatus?: () => void;
+  onNavigateTarget?: (target: SetupTarget) => void;
+  onOpenSetupWizard?: () => void;
+  showToast?: (type: 'success' | 'error', msg: string) => void;
 }
 
-export const SettingsGeneralTab: React.FC<Props> = ({ autoStart, autoStartLoaded, toggleAutoStart, autoPlayVoice, toggleAutoPlayVoice, clearChat, clearOldMessages, covenantSettings, saveCovenantSettings, longTextCardFullContext, onLongTextCardFullContextChange, imageRetentionTurns, imageRetentionSaving, onImageRetentionTurnsChange }) => {
+export const SettingsGeneralTab: React.FC<Props> = ({ autoStart, autoStartLoaded, toggleAutoStart, autoPlayVoice, toggleAutoPlayVoice, clearChat, clearOldMessages, covenantSettings, saveCovenantSettings, longTextCardFullContext, onLongTextCardFullContextChange, imageRetentionTurns, imageRetentionSaving, onImageRetentionTurnsChange, fetchWanderStatus, onNavigateTarget, onOpenSetupWizard, showToast }) => {
   return (
     <>
+
+      <SetupModulesHub
+        fetchWanderStatus={fetchWanderStatus}
+        onNavigateTarget={onNavigateTarget}
+        onOpenWizard={onOpenSetupWizard}
+        showToast={showToast}
+      />
 
       {/* 开机自启 */}
       <div className="settings-section">
@@ -51,7 +63,7 @@ export const SettingsGeneralTab: React.FC<Props> = ({ autoStart, autoStartLoaded
           <span className="toggle-slider"></span>
           收到 AI 的消息时自动语音朗读
         </label>
-        <p className="help-text">使用 AI 的声线（Edge TTS + RVC 音色转换）。首次合成需等待几秒，之后缓存秒播。</p>
+        <p className="help-text">使用当前后端配置的语音引擎朗读。首次合成需等待几秒，之后缓存秒播。</p>
       </div>
 
       <ConversationCovenantSettings

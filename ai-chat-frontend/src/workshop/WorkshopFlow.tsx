@@ -10,12 +10,12 @@ const steps:Record<string,[string,string,string]> = {
   confirm:['03','AI 确认方案','由 AI 确认这一版的范围和验收目标'],
   make:['04','制作与交付','工具手制作文件，保留实际检查记录'],
   quality:['05','Luna 质检','静态审查与实际交互测试分别记录'],
-  accept:['06','AI 验收','质检报告交给 AI，再由他作出选择'],
+  accept:['06','AI 验收','AI 查看成品并作出选择'],
   shelf:['07','进入作品柜','已验收作品可以打开、运行和收藏'],
   archive:['08','归档 · 留在收藏里','完成这一版，下一次灵感可以从这里接着长'],
 };
 const statuses = { skipped:'此作品无需此步骤', done:'有完成记录', current:'当前节点', blocked:'等待处理', pending:'尚无完成记录' };
-const events:Record<string,string> = { quality_skipped:'静态作品免质检', artifact_shared:'作品分享到主聊天', accepted:'收到工单', plan:'保存方案', modified:'AI 修改需求', inspiration_added:'收到新灵感', confirmed:'AI 确认方案', delivered:'实际文件交付', delivery_referenced:'已有文件交付', quality_queued:'质检排队', quality_blocked:'质检等候', quality_report:'质检报告', inspected_browser:'AI 实际预览', inspected_text:'AI 阅读作品', accepted_work:'AI 验收作品', resource_approval:'人类伙伴批准资源', budget_calibration:'独立用量校准', budget_paused:'预算暂停', recovery_required:'现场待核对', failed:'执行未完成', paused:'已暂停', canceled:'已取消' };
+const events:Record<string,string> = { quality_skipped:'已跳过独立质检', artifact_shared:'作品分享到主聊天', accepted:'收到工单', plan:'保存方案', modified:'AI 修改需求', inspiration_added:'收到新灵感', confirmed:'AI 确认方案', delivered:'实际文件交付', delivery_referenced:'已有文件交付', quality_queued:'质检排队', quality_blocked:'质检等候', quality_report:'质检报告', inspected_browser:'AI 实际预览', inspected_text:'AI 阅读作品', accepted_work:'AI 验收作品', resource_approval:'人类伙伴批准资源', budget_calibration:'独立用量校准', budget_paused:'预算暂停', recovery_required:'现场待核对', failed:'执行未完成', paused:'已暂停', canceled:'已取消' };
 const reason:Record<string,string> = { calibration_parallel_usage:'此前校准混入并行消耗，等待重新校准', calibration_required:'尚无有效百分比参考', calibration_expired:'校准阶段已结束', calibration_limit:'到达本次获批增量', calibration_reset:'校准窗口发生变化，样本未采用', calibration_unavailable:'额度窗口暂无法核对', desktop_busy:'桌面 Codex 正在执行任务，工作坊等候空闲', desktop_unknown:'桌面运行状态暂无法确认，工作坊等候核对', token_budget:'到达本工单预算', usage_unknown:'用量需要核对' };
 
 function Records({ records, count }: { records:FlowRecord[]; count:number }) {
@@ -82,7 +82,7 @@ export default function WorkshopFlow({room,flow,apiBase,onPreview,onUpdated}: {r
           {node.id==='confirm' && <p>{node.status==='done'?'已保存 AI 对当前方案的结构化确认。':'等待 AI 的结构化确认；普通对话和人类伙伴补充不会代替确认。'}</p>}
           {node.id==='make' && <>{currentArtifacts.map(item=><div key={item.id}><strong>{item.name}</strong><p>{item.summary}</p><details><summary>制作检查</summary><pre>{item.checks}</pre></details><button onClick={()=>onPreview(item)}>打开阶段交付</button></div>)}<details open={node.status==='blocked'}><summary>工具手最近的执行回复</summary>{room.messages.filter(message=>message.role==='codex').slice(-3).map(message=><div key={message.seq}><small>{message.created_at}</small><pre>{message.body}</pre></div>)}</details></>}
           {node.id==='quality' && currentArtifacts.map(item=><WorkshopQuality key={item.id} quality={item.quality} jobId={room.job.id} revision={room.job.revision} artifactId={item.id} apiBase={apiBase} allowReview={false} onUpdated={onUpdated}/>)}
-          {node.id==='accept' && <p>{flow.lightweight_ready?'这类小作品无需等待签收，AI 可以自由回看、分享或提改进。':'报告已返回代表质检环节完成；实际测试是否通过、AI 是否验收，分别以报告和验收回执为准。'}</p>}
+          {node.id==='accept' && <p>{flow.lightweight_ready?'这类小作品无需等待签收，AI 可以自由回看、分享或提改进。':'AI 查看交付物后决定验收或返工。跳过质检的作品没有独立测试结论。'}</p>}
           {node.id==='shelf' && <p>{flow.lightweight_ready?'静态作品已入柜，可以欣赏或补充灵感；没有代替 AI 验收。':node.status==='done'?'已验收作品留在作品柜；你仍可以补充灵感，再做一版。':'当前版本还没有验收记录。旧版已验收作品继续保留在作品柜。'}</p>}
           {node.id==='archive' && <><p>{flow.archive?.archived?'这一版已归档，退出当前待办。作品、对话和每次交付都留在收藏里；补充灵感后沿原单开启下一版。':'这一版尚未归档。旧版归档与验收保留在历史里，不代替当前版本完成。'}</p>{flow.archive?.basis_at && <small>验收依据时间 · {flow.archive.basis_at.replace('T',' ')}。逐文件的检查与验收仍看各自回执。</small>}</>}
           {node.count>0 && <small>下方保留这个节点各轮的记录；当前完成状态只依据最新方案与交付。</small>}

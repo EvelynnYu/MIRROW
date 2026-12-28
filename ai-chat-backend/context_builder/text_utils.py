@@ -185,12 +185,29 @@ def build_tool_history_fact(role: str, tool_summary: Optional[str], tool_calls: 
     if not isinstance(parsed_calls, list) or not parsed_calls:
         return ""
     facts = build_tool_behavior_facts(parsed_calls)
+    crafted_notes = []
+    for call in parsed_calls:
+        if isinstance(call, dict) and call.get('tool') == 'craft_html':
+            extra = call.get('extra_data') if isinstance(call.get('extra_data'), dict) else {}
+            workshop = extra.get('workshop') if isinstance(extra.get('workshop'), dict) else {}
+            if call.get('success') is True and workshop:
+                art = (workshop.get('artifacts') or [{}])[0]
+                art_dict = art if isinstance(art, dict) else {}
+                title = _redact_tool_fact(workshop.get('title') or art_dict.get('summary') or '互动作品')
+                art_name = _redact_tool_fact(art_dict.get('name') or 'index.html')
+                storage_tag = '、支持存档' if extra.get('supports_storage') else ''
+                crafted_notes.append(f'亲手制作并分享了互动作品《{title}》（{art_name}{storage_tag}）')
+            else:
+                err = _redact_tool_fact(call.get('error') or call.get('result') or '未完成')
+                crafted_notes.append(f'尝试制作互动网页作品未完成（{err}）')
+    if crafted_notes:
+        facts = '；'.join(part for part in (facts, *crafted_notes) if part)
     for call in parsed_calls:
         if isinstance(call, dict) and call.get('tool') == 'reading_illustration':
             from wander_manager.reading_illustrations import fact
             picture = (call.get('extra_data') or {}).get('reading_illustration')
             if picture:
-                facts = (facts + '\nK 分享了' + fact(picture)).strip()
+                facts = (facts + '\nAI 分享了' + fact(picture)).strip()
     essays = [(call.get('extra_data') or {}).get('essay_card') for call in parsed_calls if isinstance(call, dict)]
     if any(isinstance(card, dict) for card in essays):
         from wander_manager.essays import card_text

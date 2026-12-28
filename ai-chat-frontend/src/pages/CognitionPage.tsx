@@ -1,4 +1,5 @@
 import { useEffect, useState } from 'react';
+import { confirmDialog } from '../components/ConfirmDialog';
 import CognitionReader from '../components/CognitionReader';
 import CognitionMaintenance from '../components/CognitionMaintenance';
 import CognitionProfile from '../components/CognitionProfile';
@@ -41,24 +42,31 @@ export default function CognitionPage({ initialBook = 'self', initialSection = '
     window.addEventListener('beforeunload', warn);
     return () => window.removeEventListener('beforeunload', warn);
   }, [dirty]);
-  const navigate = (action: () => void) => {
-    if (dirty && !window.confirm('离开会放弃尚未保存的输入，继续？')) return;
+  const navigate = async (action: () => void) => {
+    if (dirty && !(await confirmDialog({ title: '放弃未保存输入', message: '离开会放弃尚未保存的输入，继续？', confirmText: '离开', danger: true }))) return;
     setDirty(false); action();
   };
   return <main className={`cognition-page reading-page${section === 'profile' ? ' profile-view' : ''}`} aria-label="认知书">
     <div className="cognition-panel">
       <header className="reading-header"><button className="btn-secondary" onClick={() => navigate(onBack)}>← 返回</button><div><h2>认知书</h2></div>{book === 'world' && <button className="reading-pending" onClick={() => navigate(() => setSection('pending'))}>待确认{pending ? (pending[book] ? ` · ${pending[book]}` : '') : ' · —'}</button>}</header>
-      <nav aria-label="认知书籍">{Object.entries(books).map(([id, label]) =>
-        <button key={id} aria-pressed={book === id} onClick={() => navigate(() => { setBook(id as CognitionBook); setSourceEntry(''); setSection('content'); })}>{label}{!!unread[id]&&<span className="cognition-unread-dot" aria-label={`${unread[id]} 条未读更新`}>●</span>}</button>)}</nav>
+      <nav aria-label="认知书籍">
+        {Object.entries(books).map(([id, label]) => (
+          <button key={id} aria-pressed={section !== 'profile' && book === id} onClick={() => navigate(() => { setBook(id as CognitionBook); setSourceEntry(''); setSection('content'); })}>
+            {label}{!!unread[id] && <span className="cognition-unread-dot" aria-label={`${unread[id]} 条未读更新`}>●</span>}
+          </button>
+        ))}
+        <button key="profile" aria-pressed={section === 'profile'} onClick={() => navigate(() => setSection('profile'))}>人物画像</button>
+      </nav>
       <div className="reading-toolbar">
-        {section !== 'content' ? <button onClick={() => navigate(() => setSection('content'))}>← 返回书页</button> : <span>{books[book]}</span>}
-        <div className="reading-utilities">
-          <button aria-pressed={section === 'profile'} onClick={() => navigate(() => setSection('profile'))}>人物画像</button>
-          {book === 'other' && <button onClick={() => navigate(() => setSection('names'))}>人物称呼</button>}
-          {book === 'other' && <button onClick={() => navigate(() => setSection('voice'))}>声纹录入</button>}
-          {book === 'self' && <button onClick={() => navigate(() => setSection('interests'))}>兴趣爱好</button>}
-          {book === 'self' && <button aria-pressed={section === 'body'} onClick={() => navigate(() => setSection('body'))}>我的身体</button>}
-        </div>
+        {section === 'profile' ? <span>人物画像 · 时光演变</span> : (section !== 'content' ? <button onClick={() => navigate(() => setSection('content'))}>← 返回书页</button> : <span>{books[book]}</span>)}
+        {section !== 'profile' && (
+          <div className="reading-utilities">
+            {book === 'other' && <button onClick={() => navigate(() => setSection('names'))}>人物称呼</button>}
+            {book === 'other' && <button onClick={() => navigate(() => setSection('voice'))}>声纹录入</button>}
+            {book === 'self' && <button onClick={() => navigate(() => setSection('interests'))}>兴趣爱好</button>}
+            {book === 'self' && <button aria-pressed={section === 'body'} onClick={() => navigate(() => setSection('body'))}>我的身体</button>}
+          </div>
+        )}
       </div>
       <div className="reading-content" key={`${book}-${section}`}>
         {section === 'body' && book === 'self' && <BodyKnowledge />}

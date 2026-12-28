@@ -98,6 +98,13 @@ def parse_json_object(text: str) -> Optional[Dict[str, Any]]:
             # salvage an object nested inside an otherwise valid array.
             return None
 
+        # Repair only textual punctuation locally, before the legacy fallback
+        # that also accepts surrounding explanations and smart delimiters.
+        from structured_json_text import parse_text_object
+        compatible = parse_text_object(value)
+        if compatible is not None:
+            return compatible
+
         # Preserve the existing tolerance for a short explanation around an
         # object (and for harmless trailing commas/smart quotes).
         start, end = value.find("{"), value.rfind("}")

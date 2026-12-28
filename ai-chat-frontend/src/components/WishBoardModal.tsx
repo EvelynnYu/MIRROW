@@ -1,5 +1,6 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { getApiBase } from '../config';
+import { confirmDialog } from './ConfirmDialog';
 import './WishBoardModal.css';
 
 type WishStatus = 'open' | 'in_progress' | 'impossible_pending' | 'impossible_kept' | 'fulfilled' | 'deleted';
@@ -150,7 +151,11 @@ export default function WishBoardModal({ open, onClose, focus }: { open: boolean
   );
 
   const updateStatus = async (wish: Wish, status: WishStatus) => {
-    if (status === 'fulfilled' && !window.confirm(`确认将「${wish.feature}」标记为已实现吗？`)) return;
+    if (status === 'fulfilled' && !(await confirmDialog({
+      title: '标记已实现',
+      message: `确认将「${wish.feature}」标记为已实现吗？`,
+      confirmText: '标记已实现',
+    }))) return;
     const key = `status:${wish.id}`;
     setSaving(key);
     try {
@@ -193,7 +198,12 @@ export default function WishBoardModal({ open, onClose, focus }: { open: boolean
   };
 
   const deleteComment = async (comment: WishComment) => {
-    if (!window.confirm('确认删除这条 comment 吗？')) return;
+    if (!(await confirmDialog({
+      title: '删除评论',
+      message: '确认删除这条评论吗？',
+      confirmText: '删除',
+      danger: true,
+    }))) return;
     const key = `delete-comment:${comment.id}`;
     setSaving(key);
     try {
@@ -351,7 +361,7 @@ export default function WishBoardModal({ open, onClose, focus }: { open: boolean
                       value={drafts[wish.id] || ''}
                       onChange={event => setDrafts(prev => ({ ...prev, [wish.id]: event.target.value }))}
                       onKeyDown={event => { if (event.key === 'Enter') void addComment(wish); }}
-                      placeholder="写一句 comment…"
+                      placeholder="写一句评论…"
                     />
                     <button disabled={saving === `comment:${wish.id}` || !(drafts[wish.id] || '').trim()} onClick={() => void addComment(wish)}>
                       {saving === `comment:${wish.id}` ? '…' : '发送'}

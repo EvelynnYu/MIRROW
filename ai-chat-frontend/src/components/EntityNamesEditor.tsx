@@ -1,4 +1,5 @@
 import { useEffect, useState } from 'react';
+import { confirmDialog } from './ConfirmDialog';
 import { cognitionRequest } from './cognitionApi';
 
 type Entity = { id:string; name:string; aliases?:string[]; preferred_name?:string; revision:string };
@@ -9,7 +10,7 @@ export default function EntityNamesEditor({onDirtyChange}:{onDirtyChange:(dirty:
   const select = (entity:Entity) => { setId(entity.id); setAliases((entity.aliases || []).join('\n')); setPreferred(entity.preferred_name || ''); setDirty(false); onDirtyChange(false); };
   useEffect(() => {
     let active = true;
-    cognitionRequest('/other').then(data => {
+    cognitionRequest('/other?entities_only=1').then(data => {
       if (!active) return;
       const values = Object.fromEntries(Object.entries(data.entities as Record<string,Entity>).filter(([key])=>!['human','k'].includes(key)));
       setEntities(values);
@@ -44,9 +45,10 @@ export default function EntityNamesEditor({onDirtyChange}:{onDirtyChange:(dirty:
       } catch(error) {setStatus(error instanceof Error ? error.message : '未确认保存成功');}
       finally {setBusy(false);}
     }}>
-      <label>人物<select aria-label="人物" disabled={busy || !entity} value={id} onChange={event=>{
-        if(dirty && !window.confirm('切换人物会放弃未保存的称呼，继续？')) return;
-        select(entities[event.target.value]);setStatus('');
+      <label>人物<select aria-label="人物" disabled={busy || !entity} value={id} onChange={async event=>{
+        const nextId = event.target.value;
+        if(dirty && !(await confirmDialog({title:'放弃未保存称呼',message:'切换人物会放弃未保存的称呼，继续？',confirmText:'继续',danger:true}))) return;
+        select(entities[nextId]);setStatus('');
       }}>{Object.values(entities).map(e=><option value={e.id} key={e.id}>{e.name}</option>)}</select></label>
       {entity && <>
         <p>主名称：{entity.name} · 只编辑称呼，不改变人物身份。</p>

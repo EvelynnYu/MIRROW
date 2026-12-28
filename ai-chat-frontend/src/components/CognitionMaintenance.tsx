@@ -1,4 +1,5 @@
 import { useEffect, useState } from 'react';
+import { confirmDialog } from './ConfirmDialog';
 import { cognitionRequest } from './cognitionApi';
 import CognitionReviewIndex, { reviewStatus } from './CognitionReviewIndex';
 import { ReadingBody } from './CognitionReadingBody';
@@ -33,10 +34,11 @@ export default function CognitionMaintenance({ domainFilter, entryNameFilter, en
   const unresolvedWorld = (i: Item) => i.proposal.domain === 'world' && ['pending','observing','isolated','error','applying'].includes(i.status);
   useEffect(() => {
     let active=true; setBusy(true); setError('');
-    cognitionRequest('/maintenance').then(data => { if(active){setItems(data.records);setRun(data.run);setLegacyHints(data.legacy_world_hints||[]);setIndex(0);} })
+    const query = `compact=1${domainFilter ? `&domain=${encodeURIComponent(domainFilter)}` : ''}`;
+    cognitionRequest(`/maintenance?${query}`).then(data => { if(active){setItems(data.records);setRun(data.run);setLegacyHints(data.legacy_world_hints||[]);setIndex(0);} })
       .catch(e=>{if(active)setError(e.message);}).finally(()=>{if(active)setBusy(false);});
     return ()=>{active=false;};
-  },[version]);
+  },[version, domainFilter]);
   const shown=items.filter(i=>(!domainFilter||i.proposal.domain===domainFilter)&&(!entryNameFilter||[entryNameFilter,...entryAliases].includes(i.proposal.target_entry||i.proposal.name))&&
     (subjective ? ['auto_applied','applied','unchanged'].includes(i.status) : filter==='all'||(filter==='pending'?['pending','applying'].includes(i.status):world?unresolvedWorld(i):i.status==='observing')));
   const item=shown[index];
@@ -76,7 +78,7 @@ export default function CognitionMaintenance({ domainFilter, entryNameFilter, en
     {run.lane_rejections&&Object.entries(run.lane_rejections).map(([name,count])=><p key={name} role="status">{laneLabels[name]||name}：已隔离 {count.proposal_count} 条无法核实的候选{count.review_count ? `，另忽略 ${count.review_count} 条无法对应候选的审核结果` : ''}；其余内容照常完成。</p>)}
     <HabitReviewStatus run={run} />
     {error&&<p role="alert">{error}</p>}
-    {!subjective&&<div className="review-toolbar"><select aria-label="显示记录" value={filter} disabled={busy} onChange={e=>{setFilter(e.target.value);setIndex(0);}}><option value="all">全部记录</option>{!world&&<option value="pending">待确认</option>}<option value="observing">{world?'未解决材料':'继续观察'}</option></select><button disabled={busy} onClick={()=>{if(window.confirm(world?'重新核对世界书及保留材料？会调用模型，核查通过后自动更新世界书。':'重新整理最近一天的对话？会调用模型并可能更新各本书。'))action(async()=>{const result=await cognitionRequest(world?'/maintenance/run-world':'/maintenance/run',world?{source_date:run.source_date}:{},'POST',420000);setVersion(n=>n+1);if(result.status==='error')throw new Error('世界书未全部整理完成，保留材料可重试。');});}}>{world?'重新演变':'重新整理'}</button></div>}
+    {!subjective&&<div className="review-toolbar"><select aria-label="显示记录" value={filter} disabled={busy} onChange={e=>{setFilter(e.target.value);setIndex(0);}}><option value="all">全部记录</option>{!world&&<option value="pending">待确认</option>}<option value="observing">{world?'未解决材料':'继续观察'}</option></select><button disabled={busy} onClick={async ()=>{if(await confirmDialog({title:world?'重新演变世界书':'重新整理认知',message:world?'重新核对世界书及保留材料？会调用模型，核查通过后自动更新世界书。':'重新整理最近一天的对话？会调用模型并可能更新各本书。',confirmText:'继续'}))action(async()=>{const result=await cognitionRequest(world?'/maintenance/run-world':'/maintenance/run',world?{source_date:run.source_date}:{},'POST',420000);setVersion(n=>n+1);if(result.status==='error')throw new Error('世界书未全部整理完成，保留材料可重试。');});}}>{world?'重新演变':'重新整理'}</button></div>}
     {busy&&<p role="status">处理中…</p>}
     {!!shown.length&&<CognitionReviewIndex items={shown} index={index} disabled={busy} onSelect={setIndex} />}
     {item ? <article className="review-detail-card" aria-label={item.plan.name} aria-busy={busy}>

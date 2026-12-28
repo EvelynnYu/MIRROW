@@ -234,7 +234,7 @@ def _windows_for_clean_rows(rows, *, excluded='') -> list[SearchDocument]:
                 '_part_offset': offset, '_part_index': index + 1, '_part_count': len(parts)})
 
     documents: list[SearchDocument] = []
-    labels = {"user": "人类伙伴", "assistant": "K", "system": "系统事实"}
+    labels = {"user": "人类伙伴", "assistant": "AI", "system": "系统事实"}
     # Two-message overlap catches facts split at a boundary without turning
     # the whole archive into thousands of near-duplicate result windows.
     window_size, max_chars = 10, 2600
@@ -246,7 +246,7 @@ def _windows_for_clean_rows(rows, *, excluded='') -> list[SearchDocument]:
             window, lines, size = [], [], 0
             for msg in messages[start:start + window_size]:
                 part_label = f"（同条消息·第{msg['_part_index']}/{msg['_part_count']}段）" if msg['_part_count'] > 1 else ''
-                line = f"[{labels.get(str(msg.get('role') or ''), 'K')}{part_label}] {msg['content']}"
+                line = f"[{labels.get(str(msg.get('role') or ''), 'AI')}{part_label}] {msg['content']}"
                 line = sanitize_archive_text(line, limit=None)
                 added = len(line) + bool(lines)
                 if lines and size + added > max_chars:
@@ -441,7 +441,11 @@ class BookshelfSearchService:
             current_ids.update(self._windows.canonical_ids())
         documents.extend(extra_documents or [])
         if date:
-            documents = [doc for doc in documents if doc.date == date]
+            if len(date) == 7 and date[4] == "-":
+                prefix = date + "-"
+                documents = [doc for doc in documents if doc.date == date or doc.date.startswith(prefix)]
+            else:
+                documents = [doc for doc in documents if doc.date == date]
         # The current user message is persisted before tools run. Without this
         # exclusion, a search can rank its own request as an exact historical
         # match ("find Hush" -> the just-written "find Hush" line).

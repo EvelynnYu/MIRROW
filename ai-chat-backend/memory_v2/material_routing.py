@@ -63,11 +63,12 @@ _NEW_HELP = ("之前也碰到过类似的事，这次我该怎么办？", "现�
 _ROUTING_TEXTS = tuple(text for _, text in _EXAMPLE_ROWS) + _PAST_HELP + _NEW_HELP
 LAST_DIALOGUE = re.compile(r'上(?:一)?次(?:我们|咱俩|咱们)?聊')
 APPROXIMATE = re.compile(r'大概|大约|好像|兴许|可能是|前后|左右')
-DAY_PERIODS = ((r'清晨|早晨|早上|早餐|早饭|上午|昨早|今早|那早', range(5, 12)),
+DAY_PERIODS = ((r'凌晨|破晓', range(0, 6)),
+               (r'清晨|早晨|早上|早餐|早饭|上午|昨早|今早|那早', range(5, 12)),
                (r'中午|午饭|午餐', range(11, 15)), (r'下午', range(13, 19)),
                (r'晚饭|晚餐|傍晚', range(17, 22)),
                (r'昨晚|昨夜|前晚|前夜|当晚|那晚|今晚|今夜|晚上|夜里|深夜|半夜|睡前', (*range(18, 24), *range(0, 5))))
-_PERIOD_KINDS = ('morning', 'noon', 'afternoon', 'dusk', 'night')
+_PERIOD_KINDS = ('early_morning', 'morning', 'noon', 'afternoon', 'dusk', 'night')
 FEELING_CUES = ("心里那股熟悉的安心又回来了，有人等着真好。", "明明舍不得，还是得放手。", "一下子又觉得孤单，好想有人在身边。")
 CLOCK = re.compile(r"(?<![\d:：])([01]?\d|2[0-3])[:：]([0-5]\d)(?![\d:：])")
 
@@ -130,7 +131,7 @@ def dated_comparison(query, reference_date, *, outcome=False, time_expressions=N
             text = clauses[0].strip()
     parts = re.split(r'(《[^》]*》|“[^”]*”|「[^」]*」|"[^"]*")', text)
     for i in range(0, len(parts), 2):
-        parts[i] = re.sub(r'我(?!们)|你(?!们)', lambda m: '人类伙伴' if m[0] == '我' else 'K', parts[i])
+        parts[i] = re.sub(r'我(?!们)|你(?!们)', lambda m: '人类伙伴' if m[0] == '我' else 'AI', parts[i])
     named = ''.join(parts)
     return text, '' if named == text else text + ' ' + named
 
@@ -165,13 +166,43 @@ class MaterialPlan:
         return ()
 
 
+_PURE_PRESENT_ADVICE_RE = re.compile(
+    r"怎么办|有什么建议|有什么办法|帮我想个办法|给(?:我)?讲讲原理|怎么解决|玩个游戏|陪你聊|跟你闲聊|吃什么(?:好|呀|呢)?|早餐吃什么|午饭吃什么|晚饭吃什么"
+)
+_COEXISTING_PAST_STATE_RE = re.compile(
+    r"一开始|最初|原本|原先|原来|以前|之前|早先|从前|当初|本来|曾经|"
+    r"上次|那次|那回|那天|去年|前年|说过|说好|提过|聊过|约定|打算|约好|报价|习惯"
+)
+_CONTINUITY_OR_STATUS_CHECK_RE = re.compile(
+    r"现在|如今|目前|到底|究竟|还是|仍然|还在|还这样|喝不喝|吃不吃|用不用|去不去|"
+    r"买了吗|卖了吗|到手了?吗?|变了没有|变了吗|变化|改了吗|有没有|是不是|一样吗|如何了|怎样了"
+)
+
+
+def _has_coexisting_past_intent(text: str, hints: RecallRoutingHints) -> bool:
+    """Return True when present-tense comparison/continuity checking coexists with past state."""
+    clean = str(text or "").strip()
+    if not clean or _PURE_PRESENT_ADVICE_RE.search(clean):
+        return False
+    has_past = bool(hints.needs_history or _COEXISTING_PAST_STATE_RE.search(clean))
+    if not has_past:
+        return False
+    return bool(_CONTINUITY_OR_STATUS_CHECK_RE.search(clean))
+
+
 def asks_about_detail(text):
     """A spoken question can end with a question word instead of punctuation."""
     spoken = re.sub(r'“[^”]*”|「[^」]*」|"[^"]*"', '', text)
     if '?' in spoken or '？' in spoken:
         return True
     tail = re.split(r'[，,。；;！!\n]', spoken.rstrip('。 ！!'))[-1].strip()
-    return bool(re.search(r'什么|怎么|怎样|如何|为何|为什么|是否|哪[个些种件场回天里儿位款]?|几[个次回遍轮时点样]|多少|是谁|吗[呀啊呢~～]*$', tail))
+    return bool(re.search(
+        r'什么|啥(?:配色|颜色|型号|名字|牌子|价格|时候|地方|情况)?|怎么|怎样|如何|为何|为什么|是否|'
+        r'哪[个些种件场回天里儿位款]?|几[个次回遍轮时点样]|多少|是谁|'
+        r'(?P<ana>(?![得不了])[\u4e00-\u9fff])不(?P=ana)[呀啊呢~～]{0,2}$|'
+        r'(?:还喝不喝|还吃不吃|还用不用|还去不去|还买不买)|吗[呀啊呢~～]*$',
+        tail,
+    ))
 
 
 def _past_question(query, reference_date):
@@ -312,10 +343,22 @@ def _choose_lanes(query, reference_date, scorer, hints, support, last_dialogue_d
             # Titles identify the episode for retrieval. For routing, the
             # question after the title often says what the speaker wants to know.
             purpose = re.sub(r'《[^》]+》', '这部作品', question)
-            tail = re.split(r'[，,]', purpose)[-1].strip()
+            comma_parts = [p.strip() for p in re.split(r'[，,]', purpose) if p.strip()]
+            head = comma_parts[0] if len(comma_parts) >= 2 else ''
+            tail = comma_parts[-1] if comma_parts else ''
             forms = [purpose]
             if len(tail) >= 5 and tail != purpose:
                 forms.append(tail)
+            if (
+                len(head) >= 5
+                and head != purpose
+                and head != tail
+                and (
+                    _COEXISTING_PAST_STATE_RE.search(head)
+                    or route_recall_query(head, reference_date=reference_date).needs_history
+                )
+            ):
+                forms.append(head)
             best = {}
             past_help = -1.0
             help_margin = 0.0
@@ -350,6 +393,14 @@ def _choose_lanes(query, reference_date, scorer, hints, support, last_dialogue_d
             # the complete question and its tail before closing it.
             if past_scope and first == "present" and help_margin > 0:
                 best["event"] = max(best["event"], past_help)
+                first = max(best, key=best.get)
+            elif first == "present" and _has_coexisting_past_intent(original_question, hints):
+                candidate_lane = (
+                    "outcome"
+                    if (best.get("outcome", -1.0) >= 0.48 and best.get("outcome", -1.0) >= best.get("event", -1.0))
+                    else "event"
+                )
+                best[candidate_lane] = max(best.get(candidate_lane, 0.0), best["present"] + 0.03)
                 first = max(best, key=best.get)
             # Ambiguous speech follows regular event admission. Special readers
             # require positive intent evidence; individual facts keep their own checks.

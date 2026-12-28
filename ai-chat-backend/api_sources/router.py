@@ -4,6 +4,7 @@ from __future__ import annotations
 import asyncio
 from datetime import date as CalendarDate
 from datetime import datetime, timedelta, timezone
+import logging
 from typing import Literal
 
 from fastapi import APIRouter, HTTPException, Query
@@ -26,6 +27,49 @@ class SafeConfigRoute(APIRoute):
 
 
 router = APIRouter(prefix="/api/api-sources", tags=["api-sources"], route_class=SafeConfigRoute)
+logger = logging.getLogger(__name__)
+
+
+async def _try_hot_activate_main_model() -> str | None:
+    """When booting without a main chat brain, hot-activate the first valid saved key."""
+    from behavior_scheduler import get_global_scheduler
+    from main_model_profiles import get_main_model_profiles, persist_main_model_profile, resolve_startup_profile
+    from .model_switch import activate_with_event
+
+    try:
+        scheduler = await get_global_scheduler()
+    except RuntimeError:
+        return None
+    if getattr(scheduler, "pro_adapter", None) is not None:
+        return None
+
+    replacement = None
+    try:
+        profile = resolve_startup_profile()
+        if not profile or not profile.available:
+            profile = next(
+                (p for p in get_main_model_profiles().values() if not p.retired and p.available),
+                None,
+            )
+        if not profile or not profile.available:
+            return None
+        replacement = scheduler.build_main_model_adapter(
+            provider=profile.provider,
+            api_key=profile.api_key,
+            base_url=profile.base_url,
+            model=profile.model,
+        )
+        activate_with_event(scheduler, replacement, profile, persist_main_model_profile)
+        replacement = None
+        return profile.id
+    except Exception:
+        logger.warning("冷启动后热激活主聊天大脑失败", exc_info=True)
+        if replacement is not None:
+            try:
+                await replacement.aclose()
+            except Exception:
+                pass
+        return None
 
 
 class SaveRequest(RoutingConfig):
@@ -69,7 +113,9 @@ async def put_config(request: SaveRequest):
         # this backend-local persistence operation.
         for station, original in zip(config.stations, request.stations):
             station.api_key = original.api_key
-        return await asyncio.to_thread(save_config, config, request.revision)
+        saved = await asyncio.to_thread(save_config, config, request.revision)
+        await _try_hot_activate_main_model()
+        return saved
     except ConfigConflict as exc:
         raise HTTPException(409, detail=str(exc)) from None
     except ConfigError as exc:

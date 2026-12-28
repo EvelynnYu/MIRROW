@@ -231,8 +231,8 @@ async def list_moments(
     try:
         from social_feed.public_wall import get_public_wall
         from social_feed.public_gateway import PUBLIC_SOCIAL_ORIGIN
-        from social_feed.profile_transport import refresh_due
-        await refresh_due(get_public_wall(),PUBLIC_SOCIAL_ORIGIN)
+        from social_feed.profile_transport import schedule_refresh
+        schedule_refresh(get_public_wall(), PUBLIC_SOCIAL_ORIGIN)
         result = await get_social_feed_store().list_moments(
             day=day,
             anchor_day=anchor_day,

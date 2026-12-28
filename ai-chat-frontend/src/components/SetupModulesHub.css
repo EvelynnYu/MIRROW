@@ -1,0 +1,238 @@
+/* Settings Home switches & module readiness hub (Chrome 103 compatible) */
+.setup-home-card {
+  margin-bottom: 1.5rem;
+  padding: 16px 18px;
+  border-radius: 16px;
+  border: 1px solid var(--border-color);
+  background: var(--bg-secondary);
+}
+
+.setup-home-head {
+  display: flex;
+  align-items: flex-start;
+  justify-content: space-between;
+  gap: 12px;
+  margin-bottom: 12px;
+  flex-wrap: wrap;
+}
+
+.setup-home-head h4 {
+  margin: 0 0 3px;
+  font-size: 1rem;
+  color: var(--text-primary);
+}
+
+.setup-home-head p {
+  margin: 0;
+  font-size: 0.8rem;
+  color: var(--text-secondary);
+  line-height: 1.45;
+}
+
+.setup-home-wizard-btn {
+  padding: 6px 12px;
+  border-radius: 10px;
+  border: 1px solid rgba(18, 169, 196, 0.34);
+  background: rgba(18, 169, 196, 0.1);
+  color: #0e8ba3;
+  font-size: 0.8rem;
+  font-weight: 600;
+  cursor: pointer;
+  white-space: nowrap;
+}
+
+.app.night-mode .setup-home-wizard-btn {
+  border-color: rgba(237, 176, 189, 0.35);
+  background: rgba(237, 176, 189, 0.14);
+  color: #f3c4ce;
+}
+
+.setup-switch-list {
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+}
+
+.setup-switch-row {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 14px;
+  padding: 10px 12px;
+  border-radius: 12px;
+  border: 1px solid var(--border-color);
+  background: var(--bg-primary);
+}
+
+.setup-switch-copy {
+  min-width: 0;
+  flex: 1;
+}
+
+.setup-switch-title-row {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  flex-wrap: wrap;
+}
+
+.setup-switch-title-row strong {
+  font-size: 0.88rem;
+  color: var(--text-primary);
+}
+
+.setup-switch-copy small {
+  display: block;
+  margin-top: 3px;
+  font-size: 0.76rem;
+  line-height: 1.45;
+  color: var(--text-secondary);
+}
+
+.setup-switch-row .toggle {
+  margin-bottom: 0;
+  flex-shrink: 0;
+}
+
+.setup-home-footer {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  margin-top: 12px;
+  flex-wrap: wrap;
+}
+
+.setup-home-link-btn {
+  padding: 5px 10px;
+  border-radius: 8px;
+  border: 1px solid var(--border-color);
+  background: transparent;
+  color: var(--text-secondary);
+  font-size: 0.78rem;
+  cursor: pointer;
+}
+
+.setup-home-link-btn:hover {
+  color: var(--text-primary);
+  background: var(--bg-primary);
+}
+
+.setup-readiness-details {
+  margin-top: 12px;
+  border-top: 1px solid var(--border-color);
+  padding-top: 10px;
+}
+
+.setup-readiness-details summary {
+  cursor: pointer;
+  font-size: 0.82rem;
+  font-weight: 600;
+  color: var(--text-primary);
+  user-select: none;
+}
+
+.setup-readiness-grid {
+  margin-top: 10px;
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 8px;
+}
+
+@media (max-width: 720px) {
+  .setup-readiness-grid {
+    grid-template-columns: 1fr;
+  }
+}
+
+.setup-module-card {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  padding: 10px 12px;
+  border-radius: 12px;
+  border: 1px solid var(--border-color);
+  background: var(--bg-primary);
+}
+
+.setup-module-top {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+}
+
+.setup-module-top strong {
+  font-size: 0.83rem;
+  color: var(--text-primary);
+}
+
+.setup-pill {
+  display: inline-flex;
+  align-items: center;
+  padding: 2px 7px;
+  border-radius: 999px;
+  font-size: 11px;
+  font-weight: 600;
+  white-space: nowrap;
+}
+
+.setup-pill.ready {
+  background: rgba(21, 153, 114, 0.14);
+  color: #15805d;
+}
+
+.setup-pill.off,
+.setup-pill.optional {
+  background: rgba(110, 125, 148, 0.14);
+  color: #5b697e;
+}
+
+.setup-pill.needed,
+.setup-pill.needs_brain {
+  background: rgba(217, 119, 6, 0.15);
+  color: #b45309;
+}
+
+.app.night-mode .setup-pill.ready {
+  background: rgba(110, 231, 183, 0.16);
+  color: #8ce9c3;
+}
+
+.app.night-mode .setup-pill.off,
+.app.night-mode .setup-pill.optional {
+  background: rgba(205, 185, 193, 0.14);
+  color: #cdb9c1;
+}
+
+.app.night-mode .setup-pill.needed,
+.app.night-mode .setup-pill.needs_brain {
+  background: rgba(251, 191, 36, 0.16);
+  color: #fcd34d;
+}
+
+.setup-module-card small {
+  font-size: 0.75rem;
+  line-height: 1.45;
+  color: var(--text-secondary);
+}
+
+.setup-module-actions {
+  margin-top: auto;
+  display: flex;
+  justify-content: flex-end;
+}
+
+.setup-module-btn {
+  padding: 4px 10px;
+  border-radius: 8px;
+  border: 1px solid var(--border-color);
+  background: var(--bg-secondary);
+  color: var(--text-primary);
+  font-size: 0.74rem;
+  cursor: pointer;
+}
+
+.setup-module-btn:hover {
+  border-color: var(--accent);
+}

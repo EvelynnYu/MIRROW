@@ -216,8 +216,12 @@ class TaskManager:
                                         f"(延迟{elapsed:.0f}s > 窗口{window}s)",
                                         flush=True
                                     )
-                                    db.update_task(task.id, {"is_active": False})
-                                    schedules_changed = True
+                                    if task.trigger_type == "datetime":
+                                        state = db.retire_expired_once(task)
+                                        schedules_changed |= state != 'unchanged'
+                                    else:
+                                        db.update_task(task.id, {"is_active": False})
+                                        schedules_changed = True
                                     continue
                             except (ValueError, TypeError):
                                 pass
@@ -243,7 +247,7 @@ class TaskManager:
             if message_coros:
                 await asyncio.gather(*message_coros, return_exceptions=True)
 
-            # 本轮执行收尾：一次性查岗删除排期，其它一次性任务仍按原规则失活。
+            # 本轮执行收尾：一次性任务触发后删除排期，周期任务保留。
             for task in datetime_tasks:
                 state = db.retire_triggered_once(task)
                 schedules_changed |= state != 'unchanged'

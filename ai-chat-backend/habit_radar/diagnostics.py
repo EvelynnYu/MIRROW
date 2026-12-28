@@ -8,6 +8,7 @@ from .source_lifecycle import filter_current, review_material
 
 def status(store, source, *, limit=30, sentinel=None):
     days, signals = [], []
+    sentinel_cache = {}
     for row in store.days()[:limit]:
         report = json.loads(row["report"])
         items = day_material(source, row["active_date"])
@@ -26,12 +27,14 @@ def status(store, source, *, limit=30, sentinel=None):
             calendar_dates = sorted({i.calendar_date for i in items})
             evidence = []
             for day in calendar_dates:
-                try:
-                    facts = sentinel.read_date(day)
-                    evidence.append(facts.safe_report() if facts else
-                                    {"summary_date_key": day, "summary_present": False})
-                except Exception:
-                    evidence.append({"summary_date_key": day, "status": "unavailable"})
+                if day not in sentinel_cache:
+                    try:
+                        facts = sentinel.read_date(day)
+                        sentinel_cache[day] = (facts.safe_report() if facts else
+                                               {"summary_date_key": day, "summary_present": False})
+                    except Exception:
+                        sentinel_cache[day] = {"summary_date_key": day, "status": "unavailable"}
+                evidence.append(sentinel_cache[day])
             days[-1]["sentinel_field_availability"] = evidence
     from dataclasses import asdict
     return {"days": days, "window_active_day_limit": limit,

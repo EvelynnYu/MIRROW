@@ -2,6 +2,7 @@ import { useEffect, useRef, useState } from 'react';
 import { getApiBase } from '../config';
 import { startEnrollmentRecording, type EnrollmentRecording } from '../lib/voiceEnrollmentAudio';
 import { cognitionRequest } from './cognitionApi';
+import { confirmDialog } from './ConfirmDialog';
 
 type Sample = { sample_id: string; entity_id: string; label: string; source: string };
 type Status = { available: boolean; reason: string; samples: Sample[] };
@@ -42,7 +43,7 @@ export default function VoiceIdentityEnrollment({ entities: supplied }: { entiti
   useEffect(() => {
     alive.current = true;
     void refresh().catch(e => setMessage(e.message));
-    if (!supplied) void cognitionRequest('/other').then(data => {
+    if (!supplied) void cognitionRequest('/other?entities_only=1').then(data => {
       if (alive.current) setLoadedEntities(data.entities);
     }).catch(e => { if (alive.current) setMessage(e.message); });
     void loadDevices().catch(() => {});
@@ -105,7 +106,12 @@ export default function VoiceIdentityEnrollment({ entities: supplied }: { entiti
     } catch (e) { setMessage((e as Error).message); } finally { setBusy(false); }
   }
   async function remove(sample: Sample) {
-    if (!window.confirm(`删除“${sample.label}”的这份声纹样本（${sample.source}）？需要重新录入才能恢复。`)) return;
+    if (!(await confirmDialog({
+      title: '删除声纹样本',
+      message: `删除“${sample.label}”的这份声纹样本（${sample.source}）？需要重新录入才能恢复。`,
+      confirmText: '删除',
+      danger: true,
+    }))) return;
     setBusy(true);
     try { await request(`/voice-identity/${sample.sample_id}`, { method: 'DELETE' }); await refresh(); }
     catch (e) { setMessage((e as Error).message); } finally { setBusy(false); }
@@ -113,7 +119,7 @@ export default function VoiceIdentityEnrollment({ entities: supplied }: { entiti
   return <section aria-label="声纹录入">
     <p>声纹仅存本地主机，不写入他者书正文、不发送外部模型。匹配是身份候选，混合讲话尚不逐句分离。</p>
     {!status ? <p>正在读取模型状态…</p> : !status.available ? <p>本地声纹模型未就绪：{status.reason}</p> : <>
-      <p>先关闭环境监听；安静环境独自自然讲话 15–25 秒。手机与 HECATE 耳机建议各录一份。录音检查不会转写、不会作为聊天发送。</p>
+      <p>先关闭环境监听；安静环境独自自然讲话 15–25 秒。常用手机与耳机麦克风建议各录一份。录音检查不会转写、不会作为聊天发送。</p>
       <label>绑定人物 <select value={target} disabled={busy || recording} onChange={e => { setTarget(e.target.value); setConfirmed(false); }}>
         {Object.values(entities).filter(e => e.type === 'human').map(e => <option key={e.id} value={e.id}>{e.name}</option>)}
       </select></label>

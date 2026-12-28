@@ -179,7 +179,9 @@ export async function getSessionMessageCount(sessionId: string, signal?: AbortSi
 }
 
 export type MessageSearchCursor = { timestamp: string; row_id: number };
-export type MessageSearchType = 'all' | 'text' | 'image' | 'voice' | 'card' | 'event' | 'tool';
+export type MessageSearchDateRange = { from?: string; to?: string };
+export type MessageCardSearchType = 'card' | 'card_post' | 'card_music' | 'card_long_text' | 'card_other';
+export type MessageSearchType = 'all' | 'text' | 'image' | 'voice' | 'event' | 'tool' | MessageCardSearchType;
 export type MessageSearchHit = {
   id: string; role: string; timestamp: string; snippet: string;
   types?: Exclude<MessageSearchType, 'all'>[]; snippet_source?: string;
@@ -192,9 +194,11 @@ export type MessageSearchPage = {
 
 export async function searchSessionMessages(
   sessionId: string, query: string, cursor?: MessageSearchCursor | null, signal?: AbortSignal,
-  messageType: MessageSearchType = 'all',
+  messageType: MessageSearchType = 'all', dateRange?: MessageSearchDateRange,
 ): Promise<MessageSearchPage> {
   const params = new URLSearchParams({ q: query, limit: '50', message_type: messageType });
+  if (dateRange?.from) params.set('date_from', dateRange.from);
+  if (dateRange?.to) params.set('date_to', dateRange.to);
   if (cursor) {
     params.set('before_ts', cursor.timestamp);
     params.set('before_row_id', String(cursor.row_id));

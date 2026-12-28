@@ -27,6 +27,9 @@ def lyric_excerpt(value: str, limit: int = LYRICS_EXCERPT_MAX) -> str:
 
 
 def _objective_summary(data: dict) -> str:
+    structured = str(data.get("structure_summary") or "").strip()
+    if structured:
+        return structured[:MELODY_SUMMARY_MAX]
     bpm = data.get("bpm")
     key = str(data.get("key") or data.get("key_name") or "").strip()
     segments = data.get("segments") or data.get("energy_segments") or []
@@ -79,7 +82,11 @@ def _preanalysis(song_id: str) -> dict:
     except (OSError, ValueError, TypeError):
         return {}
     return {
-        "bpm": data.get("bpm"), "key": data.get("key") or "",
+        "bpm": data.get("bpm"),
+        "key": data.get("key") or "",
+        "climax_sec": data.get("climax_sec"),
+        "structure": data.get("structure") or [],
+        "texture": data.get("texture") or {},
         "energy_segments": data.get("segments") or [],
         "melody_summary": _objective_summary(data),
     }

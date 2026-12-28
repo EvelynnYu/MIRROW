@@ -23,6 +23,7 @@ from .book_choices_tool import BookChoicesTool
 from .open_loop_tool import KeepInMindTool
 from .source_trace_tool import SourceTraceTool
 from .social_feed_tool import ManageSocialFeedTool
+from .craft_html_tool import CraftHtmlTool
 
 
 # ============ Agent Tools 适配器 ============
@@ -64,6 +65,8 @@ class AgentToolAdapter(BaseTool):
         self.pro_guide = getattr(agent_tool, 'pro_guide', '')
         self.visible_to_pro = getattr(agent_tool, 'visible_to_pro', True)
         self.single_use = getattr(agent_tool, 'single_use', False)
+        self.single_use_success_only = getattr(agent_tool, 'single_use_success_only', False)
+        self.max_calls_per_round = getattr(agent_tool, 'max_calls_per_round', 0)
         # 安全获取 input_schema，处理递归问题
         try:
             self.parameters_schema = agent_tool.input_schema
@@ -675,22 +678,26 @@ class ManageScheduledTaskTool(BaseTool):
 
 
 class ManageCalendarTool(BaseTool):
-    """日历工具（创建/删除纪念日/列出事件）"""
+    """日历工具（创建/删除纪念日、列出日历事件）"""
 
     name = "manage_calendar"
     ui_only_actions = frozenset({"add_memorial", "delete_memorial"})
-    description = "想创建、删除纪念日或查看现有纪念日与节日时使用。删除需先通过 list 确认待删项，系统内置节日与节气不可删除。"
-    flash_description = "日历管理——创建/删除纪念日、列出日历事件与节日"
-    pro_guide = '查看纪念日和当年节日节气；新增时写标题、日期（0000-MM-DD，可附 origin_year）、备注和你的感受；需要删除错记或人类伙伴明确要求删掉的纪念日时用 delete_memorial（system 内置节日不可删）。'
+    description = "想查看日历上的纪念日/节日/节气，或由 AI 记下/删除共同纪念日时使用。AI 创建的纪念日会直接生效，无需等待审批；系统节日和节气不可删除。"
+    flash_description = "日历管理——创建或删除纪念日/列出纪念日与节日节气"
+    pro_guide = '查看日历事件或节日；新增纪念日直接生效（填标题、0000-MM-DD日期、备注、感受）；delete_memorial 仅限删除非系统纪念日。'
 
     parameters_schema = {
         "type": "object",
         "properties": {
-            "action": {"type": "string", "enum": ["add_memorial", "delete_memorial", "list"], "description": "操作: add_memorial=创建纪念日, delete_memorial=删除纪念日(不可删system节日), list=列出纪念日与节日节气"},
-            "event_id": {"type": "string", "description": "delete_memorial 时优先传 list 返回的事件 ID"},
-            "title": {"type": "string", "description": "纪念日标题(≤15字)；delete_memorial 无 event_id 时用于精确匹配"},
-            "date_string": {"type": "string", "description": "日期 0000-MM-DD（或 YYYY-MM-DD，系统会自动归一化为每年重复）"},
-            "origin_year": {"type": "integer", "description": "事件首次发生的年份，如 2026（可选，未传时默认当年）"},
+            "action": {
+                "type": "string",
+                "enum": ["add_memorial", "list", "delete_memorial"],
+                "description": "操作: add_memorial=创建纪念日(直接生效), list=列出纪念日与节日/节气, delete_memorial=删除非系统纪念日",
+            },
+            "title": {"type": "string", "description": "纪念日标题(≤15字)"},
+            "date_string": {"type": "string", "description": "日期 0000-MM-DD（或 MM-DD）"},
+            "origin_year": {"type": "integer", "description": "纪念日最初发生/建立的年份，如 2026（可选，默认当年）"},
+            "event_id": {"type": "string", "description": "要删除的纪念日 ID（delete_memorial 可选，也可传 title）"},
             "description": {"type": "string", "description": "备注描述"},
             "emotion": {"type": "string", "description": "情绪词: 开心/感动/怀念/珍惜等"},
         },
@@ -1157,6 +1164,7 @@ def register_all_tools(
 
     # AI 语音消息工具 — TTS + RVC → AI 用自己声音说话
     tools["send_voice"] = SendVoiceTool()
+    tools["craft_html"] = CraftHtmlTool()
     # 图片是异步 UI 附件：只保留 AI 的画面意图，不回注图片给模型。
 
     # 购物外包域工具：只暴露结构化需求/提案/确认/状态/取消五个名称；

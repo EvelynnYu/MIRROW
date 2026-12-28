@@ -63,13 +63,18 @@ def prepare(args, *, require_title=True):
     }
 
 
-def craft(service, args):
-    """""Create or revise a workshop job directly from AI's own file content."""
+def craft(service, args, *, author_model='k_self'):
+    """Create or revise a workshop job directly from AI's own file content."""
     from .action_evidence import k_action
     from .delivery_policy import skip_review
 
     existing_job_id = args.get('job_id')
     spec = prepare(args, require_title=not existing_job_id)
+    resolved_model = str(author_model or 'k_self').strip() or 'k_self'
+    crafted_by = 'k_main_brain' if resolved_model != 'k_self' else 'k'
+    checks_text = str(args.get('checks') or '').strip()[:500] or (
+        '主大脑编写，已完成沙箱检查' if resolved_model != 'k_self' else 'AI 亲自编写，已完成本地文件检查'
+    )
 
     if existing_job_id:
         job = service.store.job(existing_job_id)
@@ -91,9 +96,9 @@ def craft(service, args):
             fields = [
                 "revision=?", "state='awaiting_review'", "plan=''", "plan_version=0",
                 "confirmed_version=0", "thread_id=''", "turn_id=''", "pending_text=''",
-                "model='k_self'", "resume_state=''", "reason=''", "updated_at=?",
+                "model=?", "resume_state=''", "reason=''", "updated_at=?",
             ]
-            params = [revision, now()]
+            params = [revision, resolved_model, now()]
             if spec['title']:
                 fields.insert(0, 'title=?')
                 params.insert(0, spec['title'])
@@ -107,7 +112,7 @@ def craft(service, args):
                 'revision': revision,
                 'text': note_text,
                 **k_action('modify', revision, message_seq=seq),
-                'execution_receipt': f"AI 亲自编写新版作品 {spec['filename']}；保留旧版记录与交付",
+                'execution_receipt': f"{'AI 主大脑' if crafted_by == 'k_main_brain' else 'AI 亲自'}编写新版作品 {spec['filename']}；保留旧版记录与交付",
             })
     else:
         import uuid
@@ -119,8 +124,8 @@ def craft(service, args):
             ts = now()
             db.execute(
                 "INSERT INTO jobs(id,title,brief,state,queue_seq,model,pending_text,created_at,updated_at,visibility) "
-                "VALUES(?,?,?,'awaiting_review',?,'k_self','',?,?,?)",
-                (job_id, spec['title'], brief_text, seq, ts, ts, spec['visibility']),
+                "VALUES(?,?,?,'awaiting_review',?,?,'',?,?,?)",
+                (job_id, spec['title'], brief_text, seq, resolved_model, ts, ts, spec['visibility']),
             )
             message_seq = db.execute(
                 'INSERT INTO messages(job_id,role,body,created_at) VALUES(?,?,?,?)',
@@ -135,7 +140,7 @@ def craft(service, args):
                 'brief': brief_text,
                 'queue_seq': seq,
                 'visibility': spec['visibility'],
-                'crafted_by': 'k',
+                'crafted_by': crafted_by,
                 **k_action('create', 1, message_seq=message_seq),
             })
 
@@ -146,7 +151,7 @@ def craft(service, args):
 
     delivered = service.deliver(
         job_id,
-        {'path': spec['filename'], 'summary': spec['summary'], 'checks': 'AI 亲自编写，已完成本地文件检查'},
+        {'path': spec['filename'], 'summary': spec['summary'], 'checks': checks_text},
         revision,
     )
     artifact = service.artifact(delivered['artifact_id'])
@@ -154,9 +159,9 @@ def craft(service, args):
     service.store.event(job_id, 'ready', {
         'revision': revision,
         'stage': 'crafting',
-        'crafted_by': 'k',
+        'crafted_by': crafted_by,
         'artifact_ids': [artifact['id']],
-        'summary': 'AI 亲自编写完成，已完成本地文件检查，等待查看验收。',
+        'summary': '主大脑编写完成，已完成沙箱检查，等待查看验收。' if crafted_by == 'k_main_brain' else 'AI 亲自编写完成，已完成本地文件检查，等待查看验收。',
     })
     service.wake.set()
     return {

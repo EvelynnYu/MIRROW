@@ -1,5 +1,6 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { getApiBase } from '../config';
+import { confirmDialog } from '../components/ConfirmDialog';
 import './SocialRemoteFeed.css';
 import SocialDecorPanel from '../components/SocialDecorPanel';
 import RemoteSocialAvatar from '../components/RemoteSocialAvatar';
@@ -170,7 +171,7 @@ export default function SocialRemoteFeed({ site, sites, onSwitch, onBack }: {
   }, [request, site.origin, hydrate]);
 
   const migrate = async (momentId: string, actor: 'human' | 'ai') => {
-    if (busy || !window.confirm('把这条寄存动态和评论、点赞迁回人类伙伴家？旧站会只留迁移提示。迁移期间暂时不能互动。')) return;
+    if (busy || !(await confirmDialog({ title: '迁移寄存动态', message: '把这条寄存动态和评论、点赞迁回人类伙伴家？旧站会只留迁移提示。迁移期间暂时不能互动。', confirmText: '开始迁移' }))) return;
     setBusy(true); setError(''); setStatus('');
     try {
       const result = await request(`/moments/${encodeURIComponent(momentId)}/migrate`, {
@@ -190,7 +191,7 @@ export default function SocialRemoteFeed({ site, sites, onSwitch, onBack }: {
   };
 
   const cancelMigration = async (transferId: string) => {
-    if (busy || !window.confirm('取消这次待续迁移？旧站会解冻原帖，新站未公开的暂存副本会删除。已完成的迁移不能取消。')) return;
+    if (busy || !(await confirmDialog({ title: '取消待续迁移', message: '取消这次待续迁移？旧站会解冻原帖，新站未公开的暂存副本会删除。已完成的迁移不能取消。', confirmText: '取消迁移', danger: true }))) return;
     setBusy(true); setError(''); setStatus('');
     try {
       await request(`/migrations/${encodeURIComponent(transferId)}/cancel`, { method: 'POST' });
@@ -251,7 +252,7 @@ export default function SocialRemoteFeed({ site, sites, onSwitch, onBack }: {
   };
 
   const removeComment = async (item: Moment, row: Comment) => {
-    if (busy || !(row.can_delete ?? row.author === actorId) || !window.confirm('删除这条评论？删除后无法恢复。')) return;
+    if (busy || !(row.can_delete ?? row.author === actorId) || !(await confirmDialog({ title: '删除评论', message: '删除这条评论？删除后无法恢复。', confirmText: '删除', danger: true }))) return;
     setBusy(true); setError(''); setStatus('');
     try {
       await request(`/moments/${encodeURIComponent(item.id)}/comments/${encodeURIComponent(row.id)}`, {method:'DELETE'});

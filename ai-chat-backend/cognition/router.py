@@ -29,10 +29,29 @@ def safe_call(fn, *args, **kwargs):
         raise HTTPException(503, "认知材料暂时不可用；未确认保存成功，请刷新核对") from None
 
 
+def serialize_book_entry(entry: dict, *, compact: bool = False) -> dict:
+    out = dict(entry)
+    links = out.get("maintenance_links")
+    if isinstance(links, list):
+        out["maintenance_links_count"] = len(links)
+        out["maintenance_links"] = [
+            {
+                "maintenance_item_id": link.get("maintenance_item_id", ""),
+                "source_date": link.get("source_date", ""),
+            }
+            if isinstance(link, dict) else link
+            for link in links
+        ]
+    if compact:
+        out.pop("body_full", None)
+    return out
+
+
 @router.get("/books/{domain}")
-def get_books(domain: str):
+def get_books(domain: str, compact: bool = False):
     from . import unread
-    return {"entries": safe_call(unread.decorate, safe_call(books.catalog, domain))}
+    entries = safe_call(unread.decorate, safe_call(books.catalog, domain))
+    return {"entries": [serialize_book_entry(entry, compact=compact) for entry in entries]}
 
 
 @router.get('/unread')

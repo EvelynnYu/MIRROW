@@ -3,6 +3,7 @@ import type { ChangeEvent } from 'react';
 import { getApiBase } from '../config';
 import * as sessionApi from '../sessionApi';
 import { useChat } from '../context/chat';
+import { notifyToast } from '../lib/notifyToast';
 
 // 消息导入数据 + 逻辑封装（依赖聊天核心态的 reloadCurrentSession / currentSessionId）
 export function useImport() {
@@ -20,7 +21,7 @@ export function useImport() {
     if (!file) return;
 
     if (!file.name.endsWith('.db')) {
-      alert('仅支持 .db SQLite 文件');
+      notifyToast('warning', '仅支持 .db SQLite 文件');
       return;
     }
 
@@ -35,7 +36,7 @@ export function useImport() {
       });
       if (!res.ok) {
         const err = await res.json();
-        alert('上传失败: ' + (err.detail || res.statusText));
+        notifyToast('error', '上传失败: ' + (err.detail || res.statusText));
         setImportStep('upload');
         return;
       }
@@ -45,7 +46,7 @@ export function useImport() {
       setImportSelectedDates(new Set());
       setImportStep('dates');
     } catch (err) {
-      alert('上传失败: ' + String(err));
+      notifyToast('error', '上传失败: ' + String(err));
       setImportStep('upload');
     }
   };
@@ -68,7 +69,7 @@ export function useImport() {
 
   const startImportConfirm = () => {
     if (importSelectedDates.size === 0) {
-      alert('请至少选择一个日期');
+      notifyToast('warning', '请至少选择一个日期');
       return;
     }
     setImportStep('confirm');
@@ -93,7 +94,7 @@ export function useImport() {
       });
       if (!res.ok) {
         const err = await res.json();
-        alert('导入失败: ' + (err.detail || res.statusText));
+        notifyToast('error', '导入失败: ' + (err.detail || res.statusText));
         setImportStep('dates');
         return;
       }
@@ -113,7 +114,7 @@ export function useImport() {
         setTimeout(() => reloadCurrentSession(), 500);
       }
     } catch (err) {
-      alert('导入失败: ' + String(err));
+      notifyToast('error', '导入失败: ' + String(err));
       setImportStep('dates');
     }
   };

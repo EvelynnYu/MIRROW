@@ -1,0 +1,82 @@
+@echo off
+chcp 65001 >nul
+setlocal EnableExtensions
+
+echo ==================================================
+echo   MIRROW One-Click Install ^& Launch (Windows)
+echo ==================================================
+echo.
+
+set "ROOT=%~dp0"
+if "%ROOT:~-1%"=="\" set "ROOT=%ROOT:~0,-1%"
+
+where python >nul 2>nul
+if errorlevel 1 (
+    echo [ERROR] Python 3.11+ was not found in PATH.
+    echo Please install Python 3.11+ from https://www.python.org/downloads/ and check "Add Python to PATH".
+    pause
+    exit /b 1
+)
+
+where npm >nul 2>nul
+if errorlevel 1 (
+    echo [ERROR] Node.js 22.12+ / npm was not found in PATH.
+    echo Please install Node.js 22.12+ LTS from https://nodejs.org/ and try again.
+    pause
+    exit /b 1
+)
+
+set "BACKEND_DIR=%ROOT%\ai-chat-backend"
+set "FRONTEND_DIR=%ROOT%\ai-chat-frontend"
+set "VENV_PYTHON=%BACKEND_DIR%\.venv\Scripts\python.exe"
+
+echo [1/4] Preparing Python virtual environment...
+if not exist "%VENV_PYTHON%" (
+    python -m venv "%BACKEND_DIR%\.venv"
+    if errorlevel 1 (
+        echo [ERROR] Failed to create Python .venv.
+        pause
+        exit /b 1
+    )
+)
+
+echo [2/4] Installing core backend dependencies ^(requirements-core.txt^)...
+"%VENV_PYTHON%" -m pip install -r "%BACKEND_DIR%\requirements-core.txt"
+if errorlevel 1 (
+    echo [ERROR] Failed to install backend core dependencies.
+    pause
+    exit /b 1
+)
+
+if not exist "%BACKEND_DIR%\.env" (
+    echo [INFO] Creating initial .env from .env.example...
+    copy /Y "%BACKEND_DIR%\.env.example" "%BACKEND_DIR%\.env" >nul
+)
+
+echo [3/4] Checking frontend dependencies...
+if not exist "%FRONTEND_DIR%\node_modules" (
+    pushd "%FRONTEND_DIR%"
+    call npm install
+    if errorlevel 1 (
+        popd
+        echo [ERROR] npm install failed.
+        pause
+        exit /b 1
+    )
+    popd
+)
+
+echo [4/4] Starting MIRROW backend ^(port 8005^) and frontend ^(port 5173^)...
+start "MIRROW Backend" cmd /k "cd /d ""%BACKEND_DIR%"" && ""%VENV_PYTHON%"" main.py"
+timeout /t 3 /nobreak >nul
+start "MIRROW Frontend" cmd /k "cd /d ""%FRONTEND_DIR%"" && npm run dev"
+timeout /t 3 /nobreak >nul
+
+start "" http://127.0.0.1:5173
+
+echo.
+echo [OK] MIRROW is starting!
+echo      Your browser will open http://127.0.0.1:5173 automatically.
+echo      First launch opens the 3-step Quick Setup wizard in your browser.
+echo.
+pause

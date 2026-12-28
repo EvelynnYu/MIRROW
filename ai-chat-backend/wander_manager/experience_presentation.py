@@ -66,7 +66,7 @@ def compact_checkup(value, *, retained_impression=''):
 
 
 def frozen_text(value):
-    """K-facing transport only. The frozen receipt and day-end stay unchanged."""
+    """AI-facing transport only. The frozen receipt and day-end stay unchanged."""
     from memory_v2.experience_contract import project, impression_text
     shell = dict(value, materials=[], retained_impression='', settlement_reflection='')
     shell.pop('purpose_outcome', None)
@@ -80,10 +80,10 @@ def frozen_text(value):
         else:
             parts.append(project(dict(shell, materials=[item], phone_task=None)) or '')
     if retained:
-        parts.append('K 当时留下的感受（原话）：' + retained)
+        parts.append('AI 当时留下的感受（原话）：' + retained)
     settlement = value.get('settlement_reflection')
-    if settlement and settlement != retained:
-        parts.append('K 当时的回顾（原话）：' + _text(settlement))
+    if settlement and settlement != retained and settlement != value.get('stop_reason'):
+        parts.append('AI 当时的回顾（原话）：' + _text(settlement))
     from .activity_purpose import outcome_text
     parts.append(outcome_text(value.get('purpose_outcome')))
     return '\n'.join(part for part in parts if part)

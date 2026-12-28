@@ -75,7 +75,7 @@ def _render(hit, origin=False):
 
 
 def read_matching_turns(session_id, current_id, clues, *, role, earliest, limit, db_path=None,
-                        exclude_current_active_day=True):
+                        calendar_day='', calendar_month='', exclude_current_active_day=True):
     # Keep only the best visible groups. When full matches exist across all clues,
     # suppress weaker partial matches so space-separated web-style searches stay sharp.
     groups = {}
@@ -91,6 +91,7 @@ def read_matching_turns(session_id, current_id, clues, *, role, earliest, limit,
             list(islice(
                 _matching_originals(
                     db, session_id, current_id, clues, role=role, earliest=earliest,
+                    calendar_day=calendar_day, calendar_month=calendar_month,
                     exclude_active_date=exclude_active_date, require_all_terms=True,
                 ),
                 limit,
@@ -103,6 +104,7 @@ def read_matching_turns(session_id, current_id, clues, *, role, earliest, limit,
             if full_role_matches
             else _matching_originals(
                 db, session_id, current_id, clues, role=role, earliest=earliest,
+                calendar_day=calendar_day, calendar_month=calendar_month,
                 exclude_active_date=exclude_active_date,
             )
         )

@@ -235,17 +235,16 @@ async def get_system_monitor():
     memory_health = warm_context_shadow_from_environment()
     sentence_transformer_status = 'available' if SENTENCE_TRANSFORMERS_AVAILABLE else 'not_available'
     vector_index_stats = {'source': 'Memory V2', 'status': memory_health.get('status')}
-    try:
-        from memory_v2.library import library_status
-        current_memory = await asyncio.to_thread(library_status)
+    from memory_v2.library import library_status
+    from memory_v2.legacy_archive import get_legacy_archive
+    current_memory, legacy_observation = await asyncio.gather(
+        asyncio.to_thread(library_status),
+        asyncio.to_thread(lambda: get_legacy_archive().observation()),
+        return_exceptions=True,
+    )
+    if not isinstance(current_memory, BaseException):
         vector_index_stats.update({key: current_memory[key] for key in ('total', 'event_count', 'thread_count', 'group_count')})
-    except Exception:
-        pass
-    try:
-        from memory_v2.legacy_archive import get_legacy_archive
-        bucket_stats_data = await asyncio.to_thread(get_legacy_archive().observation)
-    except Exception:
-        bucket_stats_data = {'status': 'unavailable', 'runtime': 'retired'}
+    bucket_stats_data = {'status': 'unavailable', 'runtime': 'retired'} if isinstance(legacy_observation, BaseException) else legacy_observation
     migration_status = {'last_run': 'N/A（迁移已于2026-05-19完成）', 'status': 'completed'}
     model_api_status = ModelApiStatus(deepseek=bool(DEEPSEEK_API_KEY), glm=bool(GLM_API_KEY), summary_model=SUMMARY_MODEL)
     scheduler_jobs = []

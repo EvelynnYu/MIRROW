@@ -23,7 +23,8 @@ def describe(service, *, audience='k'):
         decision = ('finish' if delivery['lightweight_ready'] and job['visibility']=='private' else
                     'answer' if job['state']=='awaiting_input' else
                     'confirm' if job['state'] in ('awaiting_confirmation','queued','account_paused','paused','budget_paused') and job['plan'] and job['plan_version']!=job['confirmed_version'] else
-                    review.get('pending_k_action'))
+                    review.get('pending_k_action') or
+                    ('resume' if job['state']=='paused' and job.get('reason') in ('reconciled', 'interrupted') else None))
         waiting_for = ('k' if decision else 'technical_recovery' if job['state']=='recovery_required' else
                        'resources_or_resume' if job['state'] in ('budget_paused','account_paused','paused','stopping') else
                        review.get('waiting_for') or 'codex')

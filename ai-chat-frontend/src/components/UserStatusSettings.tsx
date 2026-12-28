@@ -1,5 +1,7 @@
+import { useEffect, useState } from 'react';
 import { getApiBase } from '../config';
 import DndSettingToggle from './DndSettingToggle';
+import { showToast } from './Toast';
 
 interface Props {
   userStatusMode: string;
@@ -7,6 +9,55 @@ interface Props {
 }
 
 export default function UserStatusSettings({ userStatusMode, setUserStatusMode }: Props) {
+  const [savedThreshold, setSavedThreshold] = useState(4);
+  const [thresholdInput, setThresholdInput] = useState('4');
+  const [thresholdLoaded, setThresholdLoaded] = useState(false);
+
+  useEffect(() => {
+    let active = true;
+    fetch(`${getApiBase()}/api/settings`)
+      .then(res => {
+        if (!res.ok) throw new Error(`HTTP ${res.status}`);
+        return res.json();
+      })
+      .then(data => {
+        if (!active) return;
+        const parsed = Number(data?.sleep_wake_threshold_hours);
+        const value = Number.isFinite(parsed) && parsed >= 0.5 && parsed <= 12 ? parsed : 4;
+        setSavedThreshold(value);
+        setThresholdInput(String(value));
+        setThresholdLoaded(true);
+      })
+      .catch(() => {
+        if (active) setThresholdLoaded(true);
+      });
+    return () => { active = false; };
+  }, []);
+
+  const commitThreshold = async () => {
+    const parsed = parseFloat(thresholdInput);
+    if (!Number.isFinite(parsed) || parsed < 0.5 || parsed > 12) {
+      setThresholdInput(String(savedThreshold));
+      showToast('error', '请输入 0.5 到 12 之间的小时数');
+      return;
+    }
+    if (parsed === savedThreshold) return;
+    try {
+      const res = await fetch(`${getApiBase()}/api/settings`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ key: 'sleep_wake_threshold_hours', value: parsed }),
+      });
+      if (!res.ok) throw new Error(`HTTP ${res.status}`);
+      setSavedThreshold(parsed);
+      setThresholdInput(String(parsed));
+      showToast('success', '睡眠切出时长已保存');
+    } catch {
+      setThresholdInput(String(savedThreshold));
+      showToast('error', '睡眠切出时长保存失败，请重试');
+    }
+  };
+
   return (
     <>
       <div className="settings-section">
@@ -15,14 +66,22 @@ export default function UserStatusSettings({ userStatusMode, setUserStatusMode }
           <input
             type="checkbox"
             checked={userStatusMode === 'manual'}
-            onChange={e => {
+            onChange={async e => {
+              const previousMode = userStatusMode;
               const mode = e.target.checked ? 'manual' : 'auto';
               setUserStatusMode(mode);
-              fetch(`${getApiBase()}/api/settings`, {
-                method: 'POST',
-                headers: { 'Content-Type': 'application/json' },
-                body: JSON.stringify({ key: 'user_status_mode', value: mode }),
-              }).catch(() => {});
+              try {
+                const res = await fetch(`${getApiBase()}/api/settings`, {
+                  method: 'POST',
+                  headers: { 'Content-Type': 'application/json' },
+                  body: JSON.stringify({ key: 'user_status_mode', value: mode }),
+                });
+                if (!res.ok) throw new Error(`HTTP ${res.status}`);
+                showToast('success', mode === 'manual' ? '已切至手动模式' : '已切至自动模式');
+              } catch {
+                setUserStatusMode(previousMode);
+                showToast('error', '状态模式保存失败，请重试');
+              }
             }}
           />
           <span className="toggle-slider"></span>
@@ -41,16 +100,14 @@ export default function UserStatusSettings({ userStatusMode, setUserStatusMode }
           <input
             type="number"
             min="0.5" max="12" step="0.5"
-            defaultValue={4}
+            value={thresholdInput}
+            disabled={!thresholdLoaded}
             style={{ width: '5rem', marginLeft: '0.5rem' }}
-            onChange={e => {
-              const v = parseFloat(e.target.value);
-              if (v > 0) {
-                fetch(`${getApiBase()}/api/settings`, {
-                  method: 'POST',
-                  headers: { 'Content-Type': 'application/json' },
-                  body: JSON.stringify({ key: 'sleep_wake_threshold_hours', value: v }),
-                }).catch(() => {});
+            onChange={e => setThresholdInput(e.target.value)}
+            onBlur={() => { void commitThreshold(); }}
+            onKeyDown={e => {
+              if (e.key === 'Enter') {
+                e.currentTarget.blur();
               }
             }}
           />

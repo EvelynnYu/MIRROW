@@ -25,6 +25,35 @@ public final class BackendEndpointPool {
         return saved.isEmpty() ? fallback : saved;
     }
 
+    public static synchronized List<String> getCandidates(Context context) {
+        SharedPreferences prefs = context.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE);
+        List<String> list = readCandidates(prefs);
+        String selected = normalize(prefs.getString(KEY_SELECTED, ""));
+        if (!selected.isEmpty() && !list.contains(selected)) {
+            list.add(selected);
+        }
+        return list;
+    }
+
+    public static synchronized String selectForNetwork(
+        Context context,
+        String fallback,
+        boolean hasWifi,
+        boolean hasCellular,
+        boolean hasVpn
+    ) {
+        List<String> candidates = getCandidates(context);
+        String safeFallback = normalize(fallback);
+        if (!safeFallback.isEmpty() && !candidates.contains(safeFallback)) {
+            candidates.add(safeFallback);
+        }
+        String preferred = AutoRoutePolicy.selectPreferred(candidates, hasWifi, hasCellular, hasVpn);
+        if (preferred.isEmpty()) return fallback;
+        context.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
+            .edit().putString(KEY_SELECTED, preferred).apply();
+        return preferred;
+    }
+
     public static synchronized void save(Context context, String selected, JSONArray rawCandidates) {
         Set<String> unique = new LinkedHashSet<>();
         if (rawCandidates != null) {

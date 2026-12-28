@@ -183,6 +183,17 @@ def build_voice_cochlea_section() -> str:
             if tempo:
                 lines.append(f"- 节奏：约 {tempo:.0f} bpm")
 
+        # 3. 离线客观声学卡（seven-ears 指标，零额外 LLM 成本）
+        card_text = str(data.get("acoustic_card_text") or "").strip()
+        if not card_text and isinstance(data.get("acoustic_card"), dict) and data.get("acoustic_card"):
+            from voice_manager.acoustic_card import format_acoustic_card
+            card_text = format_acoustic_card(data["acoustic_card"])
+        if card_text:
+            for item in card_text.splitlines():
+                clean_line = item.strip()
+                if clean_line:
+                    lines.append(f"- 声学测读：{clean_line}")
+
         return "\n".join(lines)
     except Exception as e:
         import logging
@@ -1195,29 +1206,6 @@ def estimate_tokens(text: str) -> int:
     return int(cjk / 1.5 + ascii_chars / 4)
 
 
-# ═══════════════════════════════════════════════════════════
-# Open Loop（独立权威）
-# ═══════════════════════════════════════════════════════════
-
-def build_open_loops_section() -> str:
-    """K 主动保留、当前仍未闭合的关注。"""
-    try:
-        from open_loops import get_open_loop_store
-
-        items = get_open_loop_store().list_active()
-        if not items:
-            return ""
-        lines = ["你此刻仍挂在心里的事："]
-        for item in items:
-            from open_loops.presentation import concern_line
-            lines.append(concern_line(item))
-        return "\n".join(lines)
-    except Exception:
-        logger.exception("开放线索上下文构建失败")
-        return ""
-
-
-
 def build_user_profile(profile: str = "") -> str:
     """构建用户资料段。纯 passthrough formatter——数据由 main.py 取、Builder 透传。"""
     if not profile or not profile.strip():
@@ -1252,7 +1240,6 @@ _INGREDIENTS: Dict[str, Callable] = {
     "memories": retrieve_memory_v2,
     "world_book": build_world_book_section,
     "self_book": build_self_book_section,
-    "open_loops": build_open_loops_section,
     "conversation_messages": get_conversation_memories,
     "recent_messages": build_conversation_recent,
     "diary": build_diary_section,

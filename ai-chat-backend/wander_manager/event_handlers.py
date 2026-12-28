@@ -693,6 +693,15 @@ class BrowseNewsHandler(BaseEventHandler):
             event.details['error'] = str(e)
         return event
 
+    @staticmethod
+    def _public_search_failure(exc: Exception) -> str:
+        text = str(exc or "").strip().lower()
+        if any(token in text for token in ("连接", "网络", "格式异常", "deepseek", "connection")):
+            return "联网搜索连接失败或返回异常"
+        if "超时" in text or "timeout" in text:
+            return "联网搜索超时"
+        return "联网搜索服务调用失败"
+
     async def fetch_one_news(self) -> Optional[dict]:
         """搜一篇新闻（区间式会话的单节点步进）。
 
@@ -700,7 +709,7 @@ class BrowseNewsHandler(BaseEventHandler):
         生成 query → 搜索 → 返回单篇内容（感想由节点边界 LLM 负责）。
 
         Returns:
-            {query, content, status} 或 None（生成 query 失败）。
+            {query, content, status[, public_error]}
         """
         try:
             context_hint = ""
@@ -715,7 +724,12 @@ class BrowseNewsHandler(BaseEventHandler):
             query = await node_retry.choose(self._call_llm, prompt, lambda raw: raw.strip()[:80],
                 lambda value: '' if value else '刚才没收到搜索词。想看哪方面的新闻？', '选择新闻搜索词')
             if not query:
-                return None
+                return {
+                    "query": "",
+                    "content": "",
+                    "status": "query_failed",
+                    "public_error": "没能确定这次想看的新闻搜索词，没有发起搜索。",
+                }
             self._recent_queries.append(query)
             if len(self._recent_queries) > 20:
                 self._recent_queries = self._recent_queries[-20:]
@@ -724,12 +738,33 @@ class BrowseNewsHandler(BaseEventHandler):
             if not self._web_search:
                 return {"query": query, "content": "", "status": "no_search_tool"}
 
-            search_result = await node_retry.read(lambda: self._web_search(query), '搜索新闻')
-            content = str(search_result) if search_result else ""
-            return {"query": query, "content": content, "status": "success"}
+            try:
+                search_result = await node_retry.read(lambda: self._web_search(query), '搜索新闻')
+            except Exception as exc:
+                logger.error("看新闻搜索失败: %s", exc)
+                return {
+                    "query": query,
+                    "content": "",
+                    "status": "search_failed",
+                    "public_error": self._public_search_failure(exc),
+                }
+            content = str(search_result).strip() if search_result else ""
+            if not content:
+                return {
+                    "query": query,
+                    "content": "",
+                    "status": "empty_result",
+                    "public_error": "这次搜索没有返回有效的新闻内容。",
+                }
+            return {"query": query, "content": str(search_result), "status": "success"}
         except Exception as e:
             logger.error(f"看新闻节点失败: {e}")
-            return None
+            return {
+                "query": "",
+                "content": "",
+                "status": "search_failed",
+                "public_error": "新闻搜索执行出现异常",
+            }
 
 class SelfReflectionHandler(BaseEventHandler):
     """

@@ -13,7 +13,7 @@ ROOT = Path(__file__).resolve().parent
 LOCK = threading.RLock()
 INSTANCE = uuid.uuid4().hex
 LABELS = {'self': '自我书', 'interest': '兴趣爱好', 'world': '世界书', 'other': '他者书',
-          'scp': 'SCP', 'brief': '认知摘要', 'source_preparation': '认知原料准备', 'memory_v2': 'Memory V2',
+          'brief': '认知摘要', 'source_preparation': '认知原料准备', 'memory_v2': 'Memory V2',
           'diary_generation': '日记生成', 'diary_backfill': '日记补全',
           'daily_aggregation': '身体聚合', 'social_feed_summary': '朋友圈收尾',
           'unified_analysis': '认知整理', 'habit': '习惯复核'}
@@ -346,7 +346,9 @@ def listing():
             items.append({**item, 'label': LABELS.get(lane, '日总结'),
                           'reason': REASONS.get(code, REASONS['task_failed'])})
         from day_end_issue_groups import group_habit_reminders, group_book_failures
+        from day_end_issue_retry import retry_policy
         items = group_book_failures(group_habit_reminders(items))
+        items = [{**item, **retry_policy(item)} for item in items]
         return {'issues': sorted(items, key=lambda i: (i['date'], i['label']), reverse=True),
                 'unresolved_count': sum(not i['resolved'] for i in items)}
 

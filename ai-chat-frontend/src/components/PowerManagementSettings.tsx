@@ -230,6 +230,18 @@ export default function PowerManagementSettings() {
   const activePlan = status?.active_plan ?? null;
   const latestSession = status?.latest_session ?? null;
   const readiness = status?.readiness;
+  const readinessWarnings: string[] = [];
+  if (readiness) {
+    if (typeof readiness.unattended_sleep_timeout_seconds === 'number' && readiness.unattended_sleep_timeout_seconds > 0) {
+      readinessWarnings.push(`无人参与自动回睡尚未关闭（当前 ${readiness.unattended_sleep_timeout_seconds} 秒），唤醒后可能自动再次睡下`);
+    }
+    if (readiness.rtc_wake_policy && /disabl|关闭|禁用/i.test(readiness.rtc_wake_policy)) {
+      readinessWarnings.push('RTC 唤醒定时器当前为关闭状态，按点自动醒来可能无法触发');
+    }
+    if (status?.policy.sleep_mode === 'sleep' && readiness.hybrid_sleep_enabled === true) {
+      readinessWarnings.push('混合睡眠已开启，S3 睡眠定时唤醒在部分主板上容易受影响');
+    }
+  }
 
   return (
     <section className="power-settings">
@@ -247,6 +259,15 @@ export default function PowerManagementSettings() {
 
       {error && <div className="power-banner power-banner-error" role="alert">{error}</div>}
       {notice && <div className="power-banner power-banner-ok" role="status">{notice}</div>}
+      {readinessWarnings.length > 0 && (
+        <div className="power-banner power-banner-warn" role="status">
+          <strong>检测到本机电源配置待调整：</strong>
+          <ul>
+            {readinessWarnings.map((warning, idx) => <li key={idx}>{warning}</li>)}
+          </ul>
+          <small>详情见页底「本机电源环境（只读检测）」。</small>
+        </div>
+      )}
 
       {/* 当前状态与生效计划 */}
       <div className="settings-section power-card">
@@ -532,7 +553,7 @@ export default function PowerManagementSettings() {
           <p className="help-text">未取得环境检测信息。</p>
         )}
         <p className="help-text" style={{ marginTop: '0.6rem' }}>
-          核心调度与 Windows 唤醒已解耦至根目录独立包 <code>windows_power_mcp</code>（零私有依赖，可独立作为 MCP Server 运行，并自带独立 Web 设置界面）。
+          核心调度与 Windows 唤醒已解耦至根目录独立包 <code>windows_power_mcp</code>（零私有依赖，可独立作为 MCP Server 运行与开源）。
         </p>
       </div>
     </section>

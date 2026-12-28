@@ -1,8 +1,10 @@
 import './index.css'
 import './mobile.css'
 import { initializeBackendEndpoint } from './config'
+import { consumeSkipNextLaunchOverlay } from './lib/launchOverlayBypass'
 
 async function bootstrap() {
+  const skipOpeningOverlay = consumeSkipNextLaunchOverlay()
   // 先确定手机后端端点，再导入会在模块级缓存 API_BASE 的业务模块。
   await initializeBackendEndpoint()
 
@@ -25,7 +27,7 @@ async function bootstrap() {
     <StrictMode>
       <ErrorBoundary>
         <ChatProvider>
-          <MirrorLaunchOverlay />
+          {!skipOpeningOverlay && <MirrorLaunchOverlay />}
           <App />
         </ChatProvider>
       </ErrorBoundary>

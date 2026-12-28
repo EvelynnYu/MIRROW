@@ -3,6 +3,7 @@ import { wanderPresence } from './lib/wanderDisplay';
 import { useWanderWidgetPanel } from './lib/useWanderWidgetPanel';
 import { useWanderWidgetAvatar } from './lib/useWanderWidgetAvatar';
 import { useState, useEffect, useRef, useMemo, useCallback, lazy, Suspense } from 'react';
+import { createPortal } from 'react-dom';
 import './App.css';
 import { TaskProgressPanel, TASK_LABELS } from './components/TaskProgressPanel';
 import './theme/mirrorshadow.css';
@@ -25,10 +26,11 @@ import {forgetMobileResend, rememberMobileResend, watchMobileResend} from './lib
 import type {MessageEditDraft} from './components/MessageEditArea';
 import { getCachedHistoryPage, getFullHistoryProgress, invalidateFullHistoryCache,
   prefetchFullHistory, type FullHistoryProgress } from './lib/fullHistoryCache';
-import { hiddenReceiptRow, projectToolEventRows, replyTimestamp } from './lib/chatReceipts';
+import { mergeReplyMetadata, settleBandReceipts, hiddenReceiptRow, projectToolEventRows, replyTimestamp } from './lib/chatReceipts';
 
 
 import { ToastContainer, showToast } from './components/Toast';
+import { ConfirmDialogHost, confirmDialog } from './components/ConfirmDialog';
 import type { ToolCallRecord, Message, VoiceAttachment, ModelType, ImageModelType, Persona, Session, TopicStatus, SummarizedStatus, WanderStatus } from './types';
 import MessageRow from './components/MessageRow';
 import EventRowShell from './components/EventRowShell';
@@ -36,11 +38,17 @@ import MusicHost from './components/music/MusicHost';
 import ConversationQuickTools from './components/music/ConversationQuickTools';
 import { openMusic, useMusic } from './components/music/api';
 import MessageSearchPanel from './components/MessageSearchPanel';
-import { PerceptionPanel } from './components/PerceptionPanel';
-import TruncationSettings from './components/TruncationSettings';
+const PerceptionPanel = lazy(() => import('./components/PerceptionPanel').then(m => ({ default: m.PerceptionPanel })));
+const TruncationSettings = lazy(() => import('./components/TruncationSettings'));
 import { Virtuoso } from 'react-virtuoso';
 import type { VirtuosoHandle } from 'react-virtuoso';
 import { getApiBase, getMobileBackendCandidates, getWsBase, getPlatform, refreshMobileBackendEndpoint } from './config';
+import { markSkipNextLaunchOverlay } from './lib/launchOverlayBypass';
+
+function reloadForRouteSwitch() {
+  markSkipNextLaunchOverlay();
+  window.location.reload();
+}
 
 
 
@@ -60,38 +68,43 @@ const WorkshopPage = lazy(() => import('./pages/WorkshopPage'));
 import { DraggableCard } from './components/DraggableCard';
 import { SessionTitleEditor } from './components/SessionTitleEditor';
 import UserStatusPanel from './components/UserStatusPanel';
-import UserStatusSettings from './components/UserStatusSettings';
+const UserStatusSettings = lazy(() => import('./components/UserStatusSettings'));
 import SettingsGeneralTab from './components/SettingsGeneralTab';
-import ApiSettingsTab from './components/ApiSettingsTab';
+import type { SetupStatusPayload, SetupTarget } from './components/SetupModulesHub';
+const QuickSetupWizard = lazy(() => import('./components/QuickSetupWizard'));
+const ApiSettingsTab = lazy(() => import('./components/ApiSettingsTab'));
+import EmptyChatOnboarding from './components/EmptyChatOnboarding';
 
 
 import SettingsInteractionTab from './components/SettingsInteractionTab';
 import SettingsPermissionTab from './components/SettingsPermissionTab';
-import PowerManagementSettings from './components/PowerManagementSettings';
+const PowerManagementSettings = lazy(() => import('./components/PowerManagementSettings'));
 import ChatInput from './components/ChatInput';
 import { useLoungeStatus } from './hooks/useLoungeFocus';
 
 
-import WanderLogPanel from './components/WanderLogPanel';
-import WishBoardModal, { type WishBoardFocus } from './components/WishBoardModal';
+const WanderLogPanel = lazy(() => import('./components/WanderLogPanel'));
+const WishBoardModal = lazy(() => import('./components/WishBoardModal'));
+import type { WishBoardFocus } from './components/WishBoardModal';
 import AffectBoard, { AffectQuickCheckin, affectEmoji } from './components/AffectBoard';
-import LedgerPanel from './components/LedgerPanel';
+const LedgerPanel = lazy(() => import('./components/LedgerPanel'));
 
-import ImportPanel from './components/ImportPanel';
+const ImportPanel = lazy(() => import('./components/ImportPanel'));
 import MemoryView from './components/MemoryView';
 import { useChat, MESSAGE_WINDOW } from './context/chat';
 import { useBookmark } from './hooks/useBookmark';
-import BookmarkPanel from './components/BookmarkPanel';
+const BookmarkPanel = lazy(() => import('./components/BookmarkPanel'));
 import { useCalendar } from './hooks/useCalendar';
-import CalendarPanel from './components/CalendarPanel';
+const CalendarPanel = lazy(() => import('./components/CalendarPanel'));
 import ConversationCovenantOverlay from './components/ConversationCovenantOverlay';
 import { useConversationCovenant } from './hooks/useConversationCovenant';
 import CommerceActionRequests from './components/CommerceActionRequests';
-import CommerceSettings from './components/CommerceSettings';
+const CommerceSettings = lazy(() => import('./components/CommerceSettings'));
 import RiftArchiveSettings from './components/RiftArchiveSettings';
 import MobileHubMenu from './components/MobileHubMenu';
-import PersonaPage from './components/PersonaPage';
+const PersonaPage = lazy(() => import('./components/PersonaPage'));
 
+import { consumeNativeIncomingShare, subscribeIncomingShareEvents, subscribeNativeNetworkRouteChanged } from './lib/incomingShare';
 import { prepareAvatarImage } from './lib/avatarImage';
 import { MirrorIcon } from './theme/MirrorIcon';
 
@@ -229,6 +242,57 @@ function App() {
   const [imageRetentionTurns, setImageRetentionTurns] = useState(1);
   const [imageRetentionSaving, setImageRetentionSaving] = useState(false);
   const [settingsTab, setSettingsTab] = useState<SettingsTab>('general');
+  const [apiSettingsInitialPage, setApiSettingsInitialPage] = useState<'expression' | 'sources'>('expression');
+  const [sessionActionsOpen, setSessionActionsOpen] = useState(false);
+  const [sessionMenuPos, setSessionMenuPos] = useState<{ top: number; left: number } | null>(null);
+  const sessionActionsRef = useRef<HTMLDivElement>(null);
+  const sessionMoreBtnRef = useRef<HTMLButtonElement>(null);
+  const sessionMenuRef = useRef<HTMLDivElement>(null);
+  const computeSessionMenuPos = useCallback(() => {
+    const btn = sessionMoreBtnRef.current;
+    if (!btn || typeof window === 'undefined') return null;
+    const rect = btn.getBoundingClientRect();
+    const menuWidth = 224;
+    const top = Math.min(rect.bottom + 6, Math.max(8, window.innerHeight - 100));
+    const left = Math.max(8, Math.min(rect.right - menuWidth, window.innerWidth - menuWidth - 8));
+    return { top, left };
+  }, []);
+  useEffect(() => {
+    if (!sessionActionsOpen) {
+      setSessionMenuPos(null);
+      return;
+    }
+    setSessionMenuPos(computeSessionMenuPos());
+    const onPointerDown = (event: MouseEvent) => {
+      const target = event.target as Node;
+      if (sessionActionsRef.current?.contains(target) || sessionMenuRef.current?.contains(target)) return;
+      setSessionActionsOpen(false);
+    };
+    const onKeyDown = (event: KeyboardEvent) => {
+      if (event.key === 'Escape') setSessionActionsOpen(false);
+    };
+    const onDismiss = () => setSessionActionsOpen(false);
+    const onResize = () => setSessionMenuPos(computeSessionMenuPos());
+    window.addEventListener('mousedown', onPointerDown, true);
+    window.addEventListener('keydown', onKeyDown, true);
+    window.addEventListener('resize', onResize);
+    window.addEventListener('scroll', onDismiss, true);
+    return () => {
+      window.removeEventListener('mousedown', onPointerDown, true);
+      window.removeEventListener('keydown', onKeyDown, true);
+      window.removeEventListener('resize', onResize);
+      window.removeEventListener('scroll', onDismiss, true);
+    };
+  }, [sessionActionsOpen, computeSessionMenuPos]);
+  useEffect(() => {
+    const onToast = (event: Event) => {
+      const detail = (event as CustomEvent<{ type?: 'success' | 'error'; message?: string }>).detail;
+      if (!detail?.message) return;
+      showToast(detail.type === 'success' ? 'success' : 'error', detail.message);
+    };
+    window.addEventListener('mirrow-toast', onToast);
+    return () => window.removeEventListener('mirrow-toast', onToast);
+  }, []);
   const [view, setView] = useState<'chat' | 'persona' | 'monitor' | 'memory' | 'events' | 'social' | 'machineLife' | 'workshop' | 'lounge' | 'worldbook' | 'selfbook'>('chat');
   const [workshopJobId, setWorkshopJobId] = useState('');
   const [lifeChild, setLifeChild] = useState(false);
@@ -315,6 +379,7 @@ function App() {
   const editingDraftRef = useRef<MessageEditDraft | null>(null);
   const resendInFlightRef = useRef<Set<string>>(new Set());
   const mainSendInFlightRef = useRef(false);
+  const creatingSessionForSendRef = useRef(false);
   const activeChatRecoveryRef = useRef<ChatTurnRecovery | null>(null);
   const [chatTurnPhase, setChatTurnPhase] = useState<ChatTurnPhase>('idle');
   const [chatTurnFeedback] = useState(() => createChatTurnFeedback(setChatTurnPhase));
@@ -377,6 +442,19 @@ function App() {
   const [showSentinel, setShowSentinel] = useState(false);
   // 导入功能状态
   const [showImport, setShowImport] = useState(false);
+  const [setupStatus, setSetupStatus] = useState<SetupStatusPayload | null>(null);
+  const [showSetupWizard, setShowSetupWizard] = useState(false);
+  const fetchSetupStatus = useCallback(async (autoOpenIfFresh = false) => {
+    try {
+      const res = await fetch(`${getApiBase()}/api/setup/status`, { cache: 'no-store' });
+      if (!res.ok) return;
+      const data = (await res.json()) as SetupStatusPayload;
+      setSetupStatus(data);
+      if (autoOpenIfFresh && data.needs_onboarding) {
+        setShowSetupWizard(true);
+      }
+    } catch { /* Older backend or transient startup failure does not block UI. */ }
+  }, []);
   
 
   const fetchSettings = async () => {
@@ -430,7 +508,7 @@ function App() {
   
   useEffect(() => { if(view==='persona')fetchSettings(); }, [view]);
   useEffect(() => {
-    fetchSettings();
+    fetchSettings(); void fetchSetupStatus(true);
     const iv = setInterval(fetchMood, 30 * 1000);
     window.addEventListener('focus', fetchMood);
     return () => { clearInterval(iv); window.removeEventListener('focus', fetchMood); };
@@ -454,6 +532,62 @@ function App() {
   const wanderAddedMsgIds = useRef<Set<string>>(new Set());  // 防止 React Strict Mode 重复添加漫想消息
   const prevExpandedIdRef = useRef<string | null>(null);  // 跟踪收起前的思考展开消息ID
   const isLoadingRef = useRef(isLoading);    // 供 visibility handler 等回调读取最新值
+  // 移动端自动切网路由刷新 + 系统「分享到 MIRROW」入口消费
+  const pendingRouteReloadRef = useRef(false);
+  useEffect(() => {
+    if (getPlatform() !== 'mobile') return;
+    let routeCheckTimer = 0;
+
+    const focusChatInput = () => {
+      setView('chat');
+      setChatView('normal');
+    };
+    const checkShare = () => {
+      void consumeNativeIncomingShare().then(share => {
+        if (share) focusChatInput();
+      });
+    };
+    const checkRoute = () => {
+      window.clearTimeout(routeCheckTimer);
+      routeCheckTimer = window.setTimeout(() => {
+        void refreshMobileBackendEndpoint().then(changed => {
+          if (!changed) return;
+          if (isLoadingRef.current || mainSendInFlightRef.current) {
+            pendingRouteReloadRef.current = true;
+            return;
+          }
+          reloadForRouteSwitch();
+        });
+      }, 800);
+    };
+
+    checkShare();
+    const unsubShare = subscribeIncomingShareEvents(() => focusChatInput());
+    const unsubRoute = subscribeNativeNetworkRouteChanged(() => checkRoute());
+    const onOnline = () => checkRoute();
+    const onVisible = () => {
+      if (document.visibilityState === 'visible') {
+        checkShare();
+        checkRoute();
+      }
+    };
+    window.addEventListener('online', onOnline);
+    document.addEventListener('visibilitychange', onVisible);
+    return () => {
+      window.clearTimeout(routeCheckTimer);
+      unsubShare();
+      unsubRoute();
+      window.removeEventListener('online', onOnline);
+      document.removeEventListener('visibilitychange', onVisible);
+    };
+  }, []);
+
+  useEffect(() => {
+    if (!isLoading && pendingRouteReloadRef.current && !mainSendInFlightRef.current) {
+      pendingRouteReloadRef.current = false;
+      reloadForRouteSwitch();
+    }
+  }, [isLoading]);
   const primarySessionId = sessions.find(session => session.isPrimary)?.id || '';
   const [fullHistoryProgress, setFullHistoryProgress] = useState<FullHistoryProgress | null>(null);
   const [prefetchingSessionId, setPrefetchingSessionId] = useState('');
@@ -958,7 +1092,7 @@ function App() {
             return;
           }
           if (platform === 'mobile' && await refreshMobileBackendEndpoint()) {
-            window.location.reload();
+            reloadForRouteSwitch();
             return;
           }
           const isLastAttempt = attempt === MAX_RETRIES - 1;
@@ -1010,7 +1144,7 @@ function App() {
                   console.log('[loadSessions] 后台重试...');
                   if (platform === 'mobile' && await refreshMobileBackendEndpoint()) {
                     clearInterval(retryInterval);
-                    window.location.reload();
+                    reloadForRouteSwitch();
                     return;
                   }
                   const resp = await sessionApi.getAllSessions(undefined, 200);
@@ -1231,7 +1365,7 @@ function App() {
       localStorage.setItem('mirrow_pending_user_avatar', avatar);
       setUserAvatar(avatar);
     } catch (error) {
-      alert(error instanceof Error ? error.message : '头像处理失败');
+      showToast('error', error instanceof Error ? error.message : '头像处理失败');
     }
   };
 
@@ -1244,7 +1378,7 @@ function App() {
       localStorage.setItem('mirrow_pending_ai_avatar', avatar);
       setPersona(current => ({ ...current, avatar }));
     } catch (error) {
-      alert(error instanceof Error ? error.message : '头像处理失败');
+      showToast('error', error instanceof Error ? error.message : '头像处理失败');
     }
   };
 
@@ -1609,10 +1743,8 @@ function App() {
             wanderAddedMsgIds.current.add(reminderMsgId);
             setSessions(prev => {
               if (prev.some(s => s.messages.some(m => m.id === reminderMsgId))) {
-                if (!reminderMsg.thinkingChain?.length) return prev;
                 return prev.map(s => ({ ...s, messages: s.messages.map(m =>
-                  m.id === reminderMsgId && !m.thinkingChain?.length
-                    ? { ...m, thinkingChain: reminderMsg.thinkingChain } : m
+                  m.id === reminderMsgId ? mergeReplyMetadata(m, reminderMsg) : m
                 ) }));
               }
               const requested = data.session_id && prev.some(s => s.id === data.session_id)
@@ -2062,6 +2194,7 @@ function App() {
 
     // 预生成助手消息ID，发送给后端用于V2存储，保证ID与前端一致
     const pendingAssistantId = (Date.now() + 2000).toString();
+    let generationFailed = false;
     let rejectedDuringEdit = false;
     let refreshStarted = false;
     const refreshTurnMessages = () => {
@@ -2100,7 +2233,7 @@ function App() {
             model: model,
             use_memory: useMemory,
             system_prompt: persona.systemPrompt || '',
-            session_id: currentSessionId,
+            session_id: currentSession.id,
             is_after_divider: isAfterDivider,
             user_message_id: userMessage.id,
             accepted_resend: Boolean(preparedUserMessage && !regenerationId),
@@ -2140,11 +2273,12 @@ function App() {
         if (fallbackData.topic_status) {
           setTopicStatuses(prev => ({
             ...prev,
-            [currentSessionId]: fallbackData.topic_status
+            [currentSession.id]: fallbackData.topic_status
           }));
         }
 
-        if (fallbackData.failure_reason) showToast('error', '这次回复失败，可以重新发送。');
+        generationFailed = Boolean(fallbackData.failure_reason);
+        if (generationFailed) showToast('error', '这次回复失败，可以重新发送。');
         refreshTurnMessages();
       };
 
@@ -2187,10 +2321,10 @@ function App() {
           resolve();
         };
         const recovery: ChatTurnRecovery = createChatTurnRecovery({
-          readStatus: () => sessionApi.getChatTurnStatus(currentSessionId, regenerationId || userMessage.id),
+          readStatus: () => sessionApi.getChatTurnStatus(currentSession.id, regenerationId || userMessage.id),
           isVisible: () => document.visibilityState === 'visible',
           onTerminal: status => {
-            
+            generationFailed = status === 'failed';
             if (status === 'failed') showToast('error', '这一轮回复失败，已结束等待，可以重新发送；记录正在后台同步。');
             refreshTurnMessages();
             finish();
@@ -2213,7 +2347,7 @@ function App() {
 
           ws.send(JSON.stringify({
           message: userMessage.content,
-            session_id: currentSessionId,
+            session_id: currentSession.id,
             system_prompt: persona.systemPrompt || '',
             images: imageData,
             image_model: imageModel,
@@ -2236,7 +2370,7 @@ function App() {
         ws.onmessage = async (event) => {
           if (resolved) return;
           const data = JSON.parse(event.data);
-          if (data.type === 'result' && ((data.session_id && data.session_id !== currentSessionId) ||
+          if (data.type === 'result' && ((data.session_id && data.session_id !== currentSession.id) ||
               (data.user_message_id && data.user_message_id !== userMessage.id))) return;
 
           if (data.error) {
@@ -2246,6 +2380,7 @@ function App() {
               return;
             }
             console.error('WebSocket错误:', data.error);
+            generationFailed = true;
             showToast('error', String(data.error));
             refreshTurnMessages();
             finish();
@@ -2327,7 +2462,7 @@ function App() {
                       if (!committedIds.has(msg.id)) partialMessages.push(msg);
                     }
                   }
-                  await updateSessionMessages(currentSessionId, partialMessages, { preserveNotifications: true });
+                  await updateSessionMessages(currentSession.id, partialMessages, { preserveNotifications: true });
                   setStreamingTick(t => t + 1);
                 } else {
                   const lastMsg = intermediateMessages.find(m => m.id === lastIntermediateMessageId);
@@ -2419,7 +2554,7 @@ function App() {
                     if (!committedIds.has(msg.id)) partialMessages.push(msg);
                   }
                 }
-                await updateSessionMessages(currentSessionId, partialMessages, { preserveNotifications: true });
+                await updateSessionMessages(currentSession.id, partialMessages, { preserveNotifications: true });
               }
               setToolCallStatus(prev => prev.map(tc =>
                 tc.tool === statusData.tool && tc.status === 'executing'
@@ -2461,7 +2596,7 @@ function App() {
                 }
               }
 
-              await updateSessionMessages(currentSessionId, committedMessages, { preserveNotifications: true });
+              await updateSessionMessages(currentSession.id, committedMessages, { preserveNotifications: true });
               if (resolved) return;
               finish();
             }
@@ -2479,7 +2614,7 @@ function App() {
             
 
             // 构建最终消息列表：内容已通过 llm_reply 实时推送，result 仅携带元数据
-            let finalMessages = [...updatedMessages, ...intermediateMessages];
+            let finalMessages = [...updatedMessages, ...settleBandReceipts(intermediateMessages, data.tool_calls)];
             if (data.checkup_receipt_only === true) {
               const sensoryTools = new Set(['eyes', 'check_phone', 'band', 'capture_camera', 'take_screenshot']);
               finalMessages = finalMessages.map(message => {
@@ -2511,7 +2646,7 @@ function App() {
               finalMessages.splice(data.divider_index + 1, 0, dividerMessage);
             }
 
-            await updateSessionMessages(currentSessionId, finalMessages, { preserveNotifications: true });
+            await updateSessionMessages(currentSession.id, finalMessages, { preserveNotifications: true });
             if (resolved) return;
             committedMessages = finalMessages;
             // A terminal provider failure must release the send owner even if
@@ -2522,15 +2657,15 @@ function App() {
             if (data.topic_status) {
               setTopicStatuses(prev => ({
                 ...prev,
-                [currentSessionId]: data.topic_status
+                [currentSession.id]: data.topic_status
               }));
             } else {
               // fallback: 通过 API 刷新话题状态
-              void fetchTopicStatus(currentSessionId).then(fallbackStatus => {
+              void fetchTopicStatus(currentSession.id).then(fallbackStatus => {
                 if (!fallbackStatus) return;
                 setTopicStatuses(prev => ({
                   ...prev,
-                  [currentSessionId]: fallbackStatus
+                  [currentSession.id]: fallbackStatus
                 }));
               }).catch(() => { /* Topic metadata cannot hold a completed chat lock. */ });
             }
@@ -2559,6 +2694,7 @@ function App() {
         };
       });
       if (rejectedDuringEdit) {
+        generationFailed = true;
         if (!preparedUserMessage) setSessions(previous => previous.map(session => session.id === currentSession.id
           ? {...session, messages: session.messages.filter(message => message.id !== userMessage.id)} : session));
         throw new OutgoingPreparationError('message_mutating', '上一条修改仍在收尾，这条消息尚未发送');
@@ -2575,7 +2711,7 @@ function App() {
       };
 
       const errorMessages = [...updatedMessages, errorMessage];
-      await updateSessionMessages(currentSessionId, errorMessages, { preserveNotifications: true });
+      await updateSessionMessages(currentSession.id, errorMessages, { preserveNotifications: true });
     } finally {
       
       if (longTextCard?.kind === 'music') refreshTurnMessages();
@@ -2846,7 +2982,12 @@ function App() {
   };
 
   const clearChat = async () => {
-    if (window.confirm('确定要清空当前会话吗？所有消息将被直接删除，不会生成摘要。')) {
+    if (await confirmDialog({
+      title: '清空当前会话',
+      message: '确定要清空当前会话吗？所有消息将被直接删除，不会生成摘要。',
+      confirmText: '确认清空',
+      danger: true,
+    })) {
       invalidateLocalHistory(currentSessionId);
       try {
         // 调用后端API清空消息（同时清理缓存日志和话题状态）
@@ -2873,9 +3014,10 @@ function App() {
           [currentSessionId]: { is_active: false, start_time: null, message_count: 0, round_count: 0 }
         }));
         setSummarizedStatus({ session_id: currentSessionId, summarized_ids: [], total_count: 0 });
+        showToast('success', '当前会话已清空');
       } catch (error) {
         console.error('清空会话失败:', error);
-        alert('清空会话失败');
+        showToast('error', '清空会话失败');
       }
     }
   };
@@ -2885,7 +3027,12 @@ function App() {
     const session = getCurrentSession();
     const targetMsg = session?.messages.find(m => m.id === messageId);
 
-    if (window.confirm(targetMsg?.isWander ? '确定要删除这条漫想消息吗？' : '确定要删除这条消息吗？')) {
+    if (await confirmDialog({
+      title: '删除消息',
+      message: targetMsg?.isWander ? '确定要删除这条漫想消息吗？' : '确定要删除这条消息吗？',
+      confirmText: '删除',
+      danger: true,
+    })) {
       const mutationKey = messageId;
       if (!session || messageMutationInFlightRef.current.has(mutationKey)) return;
       invalidateLocalHistory(currentSessionId);
@@ -2914,7 +3061,7 @@ function App() {
         recordRemovedMessages(currentSessionId, result.deleted_message_ids || [messageId]);
         await reloadCurrentSession();
         if (Array.isArray(result.affected_event_types) && result.affected_event_types.length) {
-          alert('删除成功，其中包含事件记录。如涉及独立领域，请前往对应领域手动删除实际记录；这里不会撤销已经发生的操作。');
+          showToast('success', '删除成功（含事件记录；若涉及独立领域请前往对应领域手动删除）');
         }
 
         // 刷新后端话题状态和已总结状态
@@ -2930,7 +3077,7 @@ function App() {
         console.error('删除消息失败:', error);
         if (deleteCommitted) {
           await reloadCurrentSession();
-          alert('消息已删除，但后续状态刷新失败；会话已从服务端重新同步。');
+          showToast('error', '消息已删除，但后续状态刷新失败；会话已从服务端重新同步');
           return;
         }
         restoreRemovedMessages(currentSessionId, removedIds);
@@ -2940,7 +3087,7 @@ function App() {
           const originals = snapshot.filter(message => removedSet.has(message.id) && !currentIds.has(message.id));
           return { ...item, messages: [...item.messages, ...originals].sort((a, b) => a.timestamp.getTime() - b.timestamp.getTime()) };
         }));
-        alert('删除消息失败');
+        showToast('error', '删除消息失败');
       } finally {
         messageMutationInFlightRef.current.delete(mutationKey);
         setMutatingMessageIds(current => {
@@ -2951,7 +3098,12 @@ function App() {
   };
 
   const revokeMessage = async (userMessageId: string) => {
-    if (!window.confirm('确定要撤回这条消息吗？撤回后将删除此消息及其之后的所有消息（包括AI回复和后续对话）。')) {
+    if (!(await confirmDialog({
+      title: '撤回消息',
+      message: '确定要撤回这条消息吗？撤回后将删除此消息及其之后的所有消息（包括AI回复和后续对话）。',
+      confirmText: '确认撤回',
+      danger: true,
+    }))) {
       return;
     }
 
@@ -3004,13 +3156,13 @@ function App() {
       recordRemovedMessages(currentSessionId, result.deleted_message_ids || []);
       await reloadCurrentSession();
       if (Array.isArray(result.affected_event_types) && result.affected_event_types.length) {
-        alert('撤回成功，其中包含事件记录。如涉及独立领域，请前往对应领域手动删除实际记录；这里不会撤销已经发生的操作。');
+        showToast('success', '撤回成功（含事件记录；若涉及独立领域请前往对应领域手动删除）');
       }
 
       // V2 SQLite 匹配失败告警：部分 ID 未在后端数据库找到
       if (result.v2_unmatched_ids && result.v2_unmatched_ids.length > 0) {
-        const fallbackNote = result.v2_fallback_used ? '\n已通过时间戳兜底清理，数据完整性已恢复。' : '';
-        alert(`⚠️ ${result.v2_unmatched_ids.length} 条消息在后端数据库中未匹配到。${fallbackNote}\n未匹配ID: ${result.v2_unmatched_ids.join(', ')}\n请关注此问题，如持续出现请排查数据库同步。`);
+        const fallbackNote = result.v2_fallback_used ? '，已通过时间戳兜底清理。' : '，请关注数据库同步。';
+        showToast('error', `${result.v2_unmatched_ids.length} 条消息在后端数据库中未匹配到${fallbackNote}`);
       }
 
       // 刷新话题状态和已总结消息ID（后端已经在撤回时重新计算了）
@@ -3027,7 +3179,7 @@ function App() {
       console.error('撤回消息失败:', error);
       if (revokeCommitted) {
         await reloadCurrentSession();
-        alert('消息已撤回，但后续状态刷新失败；会话已从服务端重新同步。');
+        showToast('error', '消息已撤回，但后续状态刷新失败；会话已从服务端重新同步');
         return;
       }
       restoreRemovedMessages(currentSessionId, removedIds);
@@ -3037,7 +3189,7 @@ function App() {
         const arrivals = item.messages.filter(message => !snapshotIds.has(message.id));
         return { ...item, messages: [...snapshot, ...arrivals].sort((a, b) => a.timestamp.getTime() - b.timestamp.getTime()) };
       }));
-      alert(`撤回失败: ${error instanceof Error ? error.message : '未知错误'}`);
+      showToast('error', `撤回失败: ${error instanceof Error ? error.message : '未知错误'}`);
     } finally {
       messageMutationInFlightRef.current.delete(mutationKey);
       setMutatingMessageIds(current => {
@@ -3104,7 +3256,7 @@ function App() {
         ? { ...item, messages: item.messages.map(message => message.id === messageId && message.content === nextContent ? { ...message, content: original.content } : message) }
         : item));
       setEditingMessageId(messageId);
-      alert(`编辑消息失败: ${error instanceof Error ? error.message : '未知错误'}`);
+      showToast('error', `编辑消息失败: ${error instanceof Error ? error.message : '未知错误'}`);
     } finally {
       messageMutationInFlightRef.current.delete(mutationKey);
       setMutatingMessageIds(current => {
@@ -3209,7 +3361,12 @@ function App() {
 
 	// 清理7天前的对话记录
 	const clearOldMessages = async () => {
-	    if (!window.confirm('确定要清理7天前的对话记录吗？最近7天的消息将被保留。')) {
+	    if (!(await confirmDialog({
+	      title: '清理历史记录',
+	      message: '确定要清理7天前的对话记录吗？最近7天的消息将被保留。',
+	      confirmText: '确认清理',
+	      danger: true,
+	    }))) {
 	      return;
 	    }
 	
@@ -3235,7 +3392,7 @@ function App() {
 	    }));
 	
 	    setSessions(updatedSessions);
-	    alert('7天前的对话记录已清理完成！');
+	    showToast('success', '7天前的对话记录已清理完成');
 	};
 
   return (
@@ -3276,6 +3433,7 @@ function App() {
                  setSettingsOpen(false);
                }}
                onOpenSettings={() => {
+                 setApiSettingsInitialPage('expression');
                  setSettingsOpen(!settingsOpen);
                  calendar.setTaskPanelOpen(false);
                }}
@@ -3348,7 +3506,7 @@ function App() {
           </button>
           <button
             className="settings-toggle"
-            onClick={() => { setSettingsOpen(!settingsOpen); calendar.setTaskPanelOpen(false); }}
+            onClick={() => { setApiSettingsInitialPage('expression'); setSettingsOpen(!settingsOpen); calendar.setTaskPanelOpen(false); }}
             title="打开设置"
           >
             ⚙️
@@ -3413,10 +3571,20 @@ function App() {
                 imageRetentionTurns={imageRetentionTurns}
                 imageRetentionSaving={imageRetentionSaving}
                 onImageRetentionTurnsChange={async value => { const normalized = Number.isInteger(value) ? Math.min(20, Math.max(0, value)) : imageRetentionTurns; if (normalized === imageRetentionTurns || imageRetentionSaving) return; const previous = imageRetentionTurns; setImageRetentionTurns(normalized); setImageRetentionSaving(true); try { const response = await fetch(`${getApiBase()}/api/settings`, { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ key: 'imageRetentionTurns', value: normalized }) }); if (!response.ok) throw new Error(`HTTP ${response.status}`); } catch { setImageRetentionTurns(previous); showToast('error', '图片保留轮数保存失败，已恢复原设置'); } finally { setImageRetentionSaving(false); } }}
+                fetchWanderStatus={fetchWanderStatus}
+                showToast={showToast}
+                onOpenSetupWizard={() => { setSettingsOpen(false); void fetchSetupStatus(false); setShowSetupWizard(true); }}
+                onNavigateTarget={(target: SetupTarget) => {
+                  if (target === 'settings:api') { setApiSettingsInitialPage('sources'); setSettingsTab('api'); }
+                  else if (target === 'settings:interaction') { setSettingsTab('interaction'); }
+                  else if (target === 'settings:general') { setSettingsTab('general'); }
+                  else if (target === 'view:machineLife') { setSettingsOpen(false); setView('machineLife'); }
+                  else if (target === 'modal:sentinel') { setSettingsOpen(false); setShowSentinel(true); }
+                }}
               />
             )}
 
-            {settingsTab === 'api' && <ApiSettingsTab />}
+            {settingsTab === 'api' && <Suspense fallback={<div className="loading-spinner">加载中...</div>}><ApiSettingsTab initialPage={apiSettingsInitialPage} /></Suspense>}
             
             {settingsTab === 'interaction' && (
               <SettingsInteractionTab
@@ -3437,16 +3605,16 @@ function App() {
               />
             )}
 
-            {settingsTab === 'power' && <PowerManagementSettings />}
+            {settingsTab === 'power' && <Suspense fallback={<div className="loading-spinner">加载中...</div>}><PowerManagementSettings /></Suspense>}
 
             {settingsTab === 'truncation' && (
-              <TruncationSettings />
+              <Suspense fallback={<div className="loading-spinner">加载中...</div>}><TruncationSettings /></Suspense>
             )}
             
             {settingsTab === 'user-status' && (
-              <UserStatusSettings userStatusMode={userStatusMode} setUserStatusMode={setUserStatusMode} />
+              <Suspense fallback={<div className="loading-spinner">加载中...</div>}><UserStatusSettings userStatusMode={userStatusMode} setUserStatusMode={setUserStatusMode} /></Suspense>
             )}
-            {settingsTab === 'commerce' && <CommerceSettings />}
+            {settingsTab === 'commerce' && <Suspense fallback={<div className="loading-spinner">加载中...</div>}><CommerceSettings /></Suspense>}
             {settingsTab === 'rift' && <RiftArchiveSettings />}
           </div>
           </div>
@@ -3455,7 +3623,7 @@ function App() {
       )}
 
       {calendar.taskPanelOpen && (
-        <CalendarPanel calendar={calendar} onClose={() => calendar.setTaskPanelOpen(false)} />
+        <Suspense fallback={null}><CalendarPanel calendar={calendar} onClose={() => calendar.setTaskPanelOpen(false)} /></Suspense>
       )}
       {view === 'chat' ? (
         <div className="container">
@@ -3529,21 +3697,23 @@ function App() {
                   aria-pressed={showBookmark}
                 ><MirrorIcon name="star" size={16} /></button>
               </div>
-              {showLedger && <LedgerPanel onClose={() => setShowLedger(false)} />}
-              <PerceptionPanel show={showSentinel} onClose={() => setShowSentinel(false)} />
-              {showImport && <ImportPanel onClose={() => setShowImport(false)} />}
-              {showBookmark && <BookmarkPanel bookmark={bookmark} onClose={() => setShowBookmark(false)} />}
+              {showLedger && <Suspense fallback={null}><LedgerPanel onClose={() => setShowLedger(false)} /></Suspense>}
+              {showSentinel && <Suspense fallback={null}><PerceptionPanel show={showSentinel} onClose={() => setShowSentinel(false)} /></Suspense>}
+              {showImport && <Suspense fallback={null}><ImportPanel onClose={() => setShowImport(false)} /></Suspense>}
+              {showBookmark && <Suspense fallback={null}><BookmarkPanel bookmark={bookmark} onClose={() => setShowBookmark(false)} /></Suspense>}
             </div>
 
               {showWanderLog && (
-                <WanderLogPanel
-                  onClose={() => setShowWanderLog(false)}
-                  onOpenWishBoard={() => {
-                    setShowWanderLog(false);
-                    setShowMobileSidebar(false);
-                    openWishBoard();
-                  }}
-                />
+                <Suspense fallback={<div className="loading-spinner">加载中...</div>}>
+                  <WanderLogPanel
+                    onClose={() => setShowWanderLog(false)}
+                    onOpenWishBoard={() => {
+                      setShowWanderLog(false);
+                      setShowMobileSidebar(false);
+                      openWishBoard();
+                    }}
+                  />
+                </Suspense>
               )}
 
               
@@ -3736,12 +3906,53 @@ function App() {
                       <span className="session-title-info">
                         已加载 {getCurrentMessages().length} 条消息
                       </span>
-                      <button className="export-btn" onClick={exportMessagesToMarkdown} title="导出当前已加载的消息为 Markdown" disabled={getCurrentMessages().length === 0}>
-                        📥 导出已加载
-                      </button>
-                      <button className="import-btn" onClick={() => setShowImport(true)} title="从 SQLite 文件导入消息">
-                        📤 导入
-                      </button>
+                      <div className="session-more-wrapper" ref={sessionActionsRef}>
+                        <button
+                          ref={sessionMoreBtnRef}
+                          type="button"
+                          className="session-more-btn"
+                          title="更多会话操作"
+                          aria-label="更多会话操作"
+                          aria-haspopup="menu"
+                          aria-expanded={sessionActionsOpen}
+                          onClick={() => setSessionActionsOpen(open => !open)}
+                        >
+                          ···
+                        </button>
+                        {sessionActionsOpen && sessionMenuPos && createPortal(
+                          <div
+                            ref={sessionMenuRef}
+                            className={`session-more-menu${darkMode ? ' night-mode' : ''}`}
+                            role="menu"
+                            style={{ top: sessionMenuPos.top, left: sessionMenuPos.left }}
+                          >
+                            <button
+                              type="button"
+                              role="menuitem"
+                              className="session-more-item"
+                              disabled={getCurrentMessages().length === 0}
+                              onClick={() => {
+                                setSessionActionsOpen(false);
+                                exportMessagesToMarkdown();
+                              }}
+                            >
+                              📥 导出当前已加载 (Markdown)
+                            </button>
+                            <button
+                              type="button"
+                              role="menuitem"
+                              className="session-more-item"
+                              onClick={() => {
+                                setSessionActionsOpen(false);
+                                setShowImport(true);
+                              }}
+                            >
+                              📤 从 SQLite 导入消息
+                            </button>
+                          </div>,
+                          document.body,
+                        )}
+                      </div>
                     </div>
                   </div>
                 )}
@@ -3751,6 +3962,18 @@ function App() {
 
               <div data-conversation-surface ref={messagesRef} className={`messages${chatBackgroundSrc ? ' has-chat-background' : ''}`} style={{ position: 'relative', display: (chatView !== 'normal') ? 'none' : undefined }}>
                 {sessionListUnavailable && <p role="status">暂时无法读取会话，正在等待重新连接。</p>}
+                {!isLoadingSessions && !sessionListUnavailable && sessions.length === 0 && (
+                  <EmptyChatOnboarding
+                    onStartSession={() => { void addSession(); }}
+                    onOpenApiSources={() => {
+                      setApiSettingsInitialPage('sources');
+                      setSettingsTab('api');
+                      setSettingsOpen(true);
+                    }}
+                    onOpenPersona={() => setView('persona')}
+                    onOpenSetupWizard={() => { void fetchSetupStatus(false); setShowSetupWizard(true); }}
+                  />
+                )}
                 {chatBackgroundSrc && (
                   <div className="chat-background-layer" aria-hidden="true">
                     <img src={chatBackgroundSrc} alt="" style={{ opacity: persona.chatBackgroundOpacity ?? 0.42 }} />
@@ -3926,29 +4149,68 @@ function App() {
               model={model}
               imageModel={imageModel}
               useMemory={useMemory}
-              onSend={((text,images,voice,card)=>handleSend(text,images,voice,card))}
+              onSend={(text, images, voice, card) => {
+                if (creatingSessionForSendRef.current) {
+                  return { blocked: '正在准备新会话，请稍后再发送' };
+                }
+                if (mainSendInFlightRef.current || isLoadingRef.current) {
+                  return { blocked: '上一条还在发送，消息已留在输入框' };
+                }
+                if (resendInFlightRef.current.size) {
+                  return { blocked: '上一条重发尚未完成，消息已留在输入框' };
+                }
+                if (!getCurrentSession()) {
+                  if (isLoadingSessions) {
+                    return { blocked: '会话正在加载中，请稍后再发送' };
+                  }
+                  if (sessionListUnavailable) {
+                    return { blocked: '暂时无法连接后端，请确认服务已启动后再发送' };
+                  }
+                  creatingSessionForSendRef.current = true;
+                  return (async () => {
+                    try {
+                      const created = await addSession();
+                      if (!created) {
+                        throw new OutgoingPreparationError('创建默认会话失败，请先点击「开始新对话」');
+                      }
+                      await new Promise(resolve => window.setTimeout(resolve, 0));
+                      const result = handleSend(text, images, voice, card, created);
+                      if (result === false) {
+                        throw new OutgoingPreparationError('暂时无法发送，消息已留在输入框');
+                      }
+                      await result;
+                    } finally {
+                      creatingSessionForSendRef.current = false;
+                    }
+                  })();
+                }
+                return handleSend(text, images, voice, card);
+              }}
               sessionId={currentSessionId||undefined}
               onTopicEnd={handleTopicEnd}
               attachmentsEnabled={true}
               onVoiceProcessingChange={handleVoiceProcessingChange}
+              onOpenModelSettings={() => { setApiSettingsInitialPage('expression'); setSettingsTab('api'); setSettingsOpen(true); }}
             />))}
             </div>
           </div>
         </div>
       ) : view === 'persona' ? (
-        <PersonaPage
-          persona={persona}
-          syncStatus={personaSyncStatus}
-          userAvatar={userAvatar}
-          
-          onPersonaChange={setPersona}
-          onUserAvatarChange={setUserAvatar}
-          onAiAvatarUpload={handleAiAvatarUpload}
-          onUserAvatarUpload={handleUserAvatarUpload}
-          
-          
-          onBack={() => setView('chat')}
-        />
+        <Suspense fallback={<div className="loading-page">加载人设卡...</div>}>
+          <PersonaPage
+            persona={persona}
+            syncStatus={personaSyncStatus}
+            userAvatar={userAvatar}
+            
+            onPersonaChange={setPersona}
+            onUserAvatarChange={setUserAvatar}
+            onAiAvatarUpload={handleAiAvatarUpload}
+            onUserAvatarUpload={handleUserAvatarUpload}
+            
+            
+            onBack={() => setView('chat')}
+          />
+        </Suspense>
       ) : null}
 
       {/* 监控台 - 独立全屏页面 */}
@@ -4055,11 +4317,15 @@ function App() {
       ))}
 
 
-      <WishBoardModal
-        open={showWishBoard}
-        focus={wishBoardFocus}
-        onClose={() => { setShowWishBoard(false); setWishBoardFocus(null); }}
-      />
+      {showWishBoard && (
+        <Suspense fallback={null}>
+          <WishBoardModal
+            open={showWishBoard}
+            focus={wishBoardFocus}
+            onClose={() => { setShowWishBoard(false); setWishBoardFocus(null); }}
+          />
+        </Suspense>
+      )}
 
       <AffectBoard
         open={showAffectBoard}
@@ -4073,6 +4339,27 @@ function App() {
 
       <MusicHost onAttach={() => setView('chat')} />
       <ToastContainer />
+      <ConfirmDialogHost nightMode={darkMode} />
+      {showSetupWizard && (
+        <Suspense fallback={null}>
+          <QuickSetupWizard
+            open={showSetupWizard}
+            nightMode={darkMode}
+            initialPersona={persona}
+            setupStatus={setupStatus}
+            showToast={showToast}
+            onDismiss={() => {
+              setShowSetupWizard(false);
+              void fetch(`${getApiBase()}/api/setup/dismiss`, { method: 'POST' }).catch(() => {});
+            }}
+            onCompleted={async () => {
+              setShowSetupWizard(false);
+              await Promise.all([fetchSettings(), fetchSetupStatus(false)]);
+              fetchWanderStatus();
+            }}
+          />
+        </Suspense>
+      )}
 
     </div>
   );

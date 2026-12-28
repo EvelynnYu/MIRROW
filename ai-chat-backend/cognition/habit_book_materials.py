@@ -102,11 +102,78 @@ def prepare(source_date, session_id, *, leads=None, history=None, snapshot=None,
             'retained_failed_groups': retained}
 
 
-def partition_packet(packet, *, max_chars=None):
-    """Split a due habit packet into whole-day chronological batches within max_chars."""
+def _row_budget_chars(row):
+    return len(str(row.get('text', ''))) + 80
+
+
+def _split_oversized_day_units(day_rows, packet, day):
+    """Group one day's evidence into contiguous local context units when possible."""
+    ordered = sorted(day_rows, key=lambda r: (r.get('timestamp', ''), r['id']))
+    window_rank = {}
+    for w_idx, win in enumerate(packet.get('context_coverage', {}).get('windows', [])):
+        if win.get('active_date') and win.get('active_date') != day:
+            continue
+        for sid in win.get('source_ids', []):
+            window_rank.setdefault(sid, w_idx)
+    if not window_rank:
+        return [[row] for row in ordered]
+    units = []
+    unit_index_by_window = {}
+    for row in ordered:
+        w_idx = window_rank.get(row['id'])
+        if w_idx is None:
+            units.append([row])
+        elif w_idx in unit_index_by_window:
+            units[unit_index_by_window[w_idx]].append(row)
+        else:
+            unit_index_by_window[w_idx] = len(units)
+            units.append([row])
+    return units
+
+
+def _split_oversized_day(day, day_rows, packet, effective_budget):
+    """Split a single day exceeding effective_budget without dropping rows or IDs."""
+    units = _split_oversized_day_units(day_rows, packet, day)
+    chunks = []
+    current_rows = []
+    current_chars = 0
+
+    def flush():
+        nonlocal current_rows, current_chars
+        if current_rows:
+            chunks.append([(day, current_rows)])
+            current_rows = []
+            current_chars = 0
+
+    for unit in units:
+        unit_chars = sum(_row_budget_chars(r) for r in unit)
+        if unit_chars <= effective_budget:
+            if current_rows and current_chars + unit_chars > effective_budget:
+                flush()
+            current_rows.extend(unit)
+            current_chars += unit_chars
+            continue
+        for row in unit:
+            row_chars = _row_budget_chars(row)
+            if current_rows and current_chars + row_chars > effective_budget:
+                flush()
+            if row_chars > effective_budget:
+                flush()
+                chunks.append([(day, [row])])
+            else:
+                current_rows.append(row)
+                current_chars += row_chars
+    flush()
+    return chunks
+
+
+def partition_packet(packet, *, max_chars=None, reserved_chars=0):
+    """Split a due habit packet into whole-day chronological batches within budget."""
     budget = HABIT_BATCH_CHAR_BUDGET if max_chars is None else max_chars
     if budget <= 0:
         raise ValueError('max_chars must be positive')
+    reserve = min(max(0, int(reserved_chars)), budget // 2) if budget >= 10_000 else 0
+    effective_budget = max(1, budget - reserve)
     evidence = list(packet.get('evidence', []))
     removed_ids = list(packet.get('removed_source_ids', []))
     withdrawn = list(packet.get('withdrawn_observations', []))
@@ -121,8 +188,14 @@ def partition_packet(packet, *, max_chars=None):
     day_groups = sorted(by_day.items(), key=lambda pair: pair[0])
     chunks, current_days, current_chars = [], [], 0
     for day, day_rows in day_groups:
-        day_chars = sum(len(str(r.get('text', ''))) + 80 for r in day_rows)
-        if current_days and current_chars + day_chars > budget:
+        day_chars = sum(_row_budget_chars(r) for r in day_rows)
+        if day_chars > effective_budget:
+            if current_days:
+                chunks.append(current_days)
+                current_days, current_chars = [], 0
+            chunks.extend(_split_oversized_day(day, day_rows, packet, effective_budget))
+            continue
+        if current_days and current_chars + day_chars > effective_budget:
             chunks.append(current_days)
             current_days, current_chars = [], 0
         current_days.append((day, day_rows))

@@ -4,6 +4,8 @@ No encoder, search planner, migration or new memory authority. Document IDs
 identify the current projection; event IDs identify immutable chain nodes.
 """
 from dataclasses import asdict, replace
+import threading
+import weakref
 
 from behavior_scheduler.bookshelf_search import sanitize_archive_text
 from .context_shadow import recall_service_snapshot
@@ -17,7 +19,11 @@ from .source_validation import (
 )
 
 
-def _documents(service, excluded):
+_DOC_CACHE_LOCK = threading.Lock()
+_DOC_CACHE: tuple[weakref.ref, tuple[str, ...], tuple] | None = None
+
+
+def _build_documents(service, excluded):
     from .recall_groups import joined_document
     blocked = set(excluded)
     singles, threads = [], {}
@@ -33,6 +39,22 @@ def _documents(service, excluded):
         if not any(blocked.intersection(doc.source_message_ids) for doc in members):
             singles.append(joined_document(members[0], members))
     return tuple(singles)
+
+
+def _documents(service, excluded):
+    global _DOC_CACHE
+    try:
+        service_ref = weakref.ref(service)
+    except TypeError:
+        return _build_documents(service, excluded)
+    with _DOC_CACHE_LOCK:
+        cached = _DOC_CACHE
+        if cached is not None and cached[0]() is service and cached[1] == excluded:
+            return cached[2]
+    docs = _build_documents(service, excluded)
+    with _DOC_CACHE_LOCK:
+        _DOC_CACHE = (service_ref, excluded, docs)
+    return docs
 
 
 def _find(documents, memory_id):

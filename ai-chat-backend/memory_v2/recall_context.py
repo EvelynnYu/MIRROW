@@ -14,6 +14,7 @@ from .recall_presentation import select_unseen_sections, visible_legacy_event_id
 from .recall_evidence import (
     RecallEvidenceBundle,
     render_recall_evidence_for_context,
+    visible_evidence_source_texts,
     visible_evidence_sources,
 )
 
@@ -173,9 +174,9 @@ def _hit_text(hit: RecallHit) -> str:
 
 
 def select_summary_hits(hits, *, max_hits, max_cognition_hits=3, require_query_support=True):
-    """Keep relevant groups in rank order; zero is valid, no percentile/cliff."""
+    """Keep relevant groups in rank order; strong/secondary fill before supplementary."""
     from .recall_admission import recall_support_level
-    selected, cognition, secondary = [], 0, 0
+    primary, weak_extra, cognition, secondary = [], [], 0, 0
     for rank, hit in enumerate(hits, 1):
         layer = hit.document.source_layer
         if layer == 'conversation':
@@ -184,17 +185,30 @@ def select_summary_hits(hits, *, max_hits, max_cognition_hits=3, require_query_s
             level = recall_support_level(hit)
             if level == 'none':
                 continue
+            if level == 'weak_fallback':
+                if len(weak_extra) < 2 and not (layer == 'cognition' and cognition >= max_cognition_hits):
+                    weak_extra.append((rank, hit))
+                continue
             if level == 'secondary':
                 if secondary >= 4:
                     continue
                 secondary += 1
         if layer == 'cognition' and cognition >= max_cognition_hits:
             continue
-        selected.append((rank, hit))
+        primary.append((rank, hit))
         cognition += layer == 'cognition'
-        if len(selected) >= max_hits:
+        if len(primary) >= max_hits:
+            return tuple(primary[:max_hits])
+    room = max(0, max_hits - len(primary))
+    for rank, hit in weak_extra:
+        if len(primary) >= max_hits or room <= 0:
             break
-    return tuple(selected)
+        if hit.document.source_layer == 'cognition' and cognition >= max_cognition_hits:
+            continue
+        primary.append((rank, hit))
+        cognition += hit.document.source_layer == 'cognition'
+        room -= 1
+    return tuple(primary)
 
 
 def _truncate_natural_text(value: str, limit: int) -> tuple[str, bool]:
@@ -232,8 +246,12 @@ def _render_hit_with_points(
         prefix = "- 你记得的经过：\n" if perspective == "k_second_person" else "- 有来源的经过：\n"
         if document.confidence < 0.65:
             prefix += "（这段来源的把握较低）\n"
+        if getattr(hit, "contextual_reason", "") == "weak_evidence_fallback":
+            prefix += "（低把握候选，仅作线索参考）\n"
         body, truncated, visible = _render_process_body(
             hit, points, max(0, max_chars - len(prefix)), perspective)
+        if not visible or not body:
+            return '', truncated, ()
         return prefix + body, truncated, visible
     body = _normalize_derived_text(_hit_text(hit), perspective)
     if perspective == "k_second_person":
@@ -252,7 +270,16 @@ def _render_hit_with_points(
             prefix = f"- {when}，你知道当时发生过：\n"
         if document.confidence < 0.65:
             prefix = prefix.rstrip("\n") + "（这段来源的把握较低）\n"
+        if getattr(hit, "contextual_reason", "") == "weak_evidence_fallback":
+            prefix = prefix.rstrip("\n") + "（低把握候选，仅作线索参考）\n"
         if not document.recurrence_samples:
+            if document.source_layer != "cognition" and len(prefix + body) > max_chars and max_chars >= 600:
+                from .recall_excerpt import source_excerpt
+                excerpt, _, _ = source_excerpt(body, hit.matched_terms, max(80, max_chars - len(prefix) - 6))
+                if not excerpt:
+                    return '', True, ()
+                tag_suffix = "（节选）" if len(prefix + excerpt + "（节选）") <= max_chars else ""
+                return prefix + excerpt + tag_suffix, True, ()
             return prefix + body, False, ()
         allowed_body = max(0, max_chars - len(prefix))
         body, truncated, nodes = _bounded_hit_body(document, body, allowed_body, perspective, max_samples=max_family_samples)
@@ -262,6 +289,8 @@ def _render_hit_with_points(
 
     source_label = _LAYER_LABELS.get(document.source_layer, document.source_layer)
     notes = [_reliability(document.confidence)]
+    if getattr(hit, "contextual_reason", "") == "weak_evidence_fallback":
+        notes.append("低把握候选")
     if document.subject_ids:
         notes.append(
             "涉及"
@@ -286,6 +315,13 @@ def _render_hit_with_points(
             notes.append(f"属于{_KIND_LABELS.get(document.facets[1], document.facets[1])}")
     prefix = f"- {_date_label(hit)}的{source_label}（" + "；".join(notes) + "）：\n"
     if not document.recurrence_samples:
+        if document.source_layer != "cognition" and len(prefix + body) > max_chars and max_chars >= 600:
+            from .recall_excerpt import source_excerpt
+            excerpt, _, _ = source_excerpt(body, hit.matched_terms, max(80, max_chars - len(prefix) - 6))
+            if not excerpt:
+                return '', True, ()
+            tag_suffix = "（节选）" if len(prefix + excerpt + "（节选）") <= max_chars else ""
+            return prefix + excerpt + tag_suffix, True, ()
         return prefix + body, False, ()
     allowed_body = max(0, max_chars - len(prefix))
     body, truncated, nodes = _bounded_hit_body(document, body, allowed_body, perspective, max_samples=max_family_samples)
@@ -294,42 +330,148 @@ def _render_hit_with_points(
     return prefix + body, truncated, tuple(ReadingPoint(document, node, "同类经历代表", "recurrence") for node in nodes)
 
 
-def _render_process_body(hit, points, limit, perspective):
-    """A selected box is complete; the enclosing budget drops whole groups."""
+def _format_process_point(point, perspective):
     from .formal_box_policy import VERSION
     from .state_changes import render as render_progress
-    lines = []
+
+    node = point.node
+    if (node.summary_contract == VERSION or occurrence_key(node)[0] != 0
+            or node.temporal_basis == 'contemporaneous_report'):
+        when = _human_date(node.reported_at) + '记录'
+    else:
+        when = _human_date(node.occurred_at)
+        if node.reported_at[:10] and node.reported_at[:10] != node.occurred_at[:10]:
+            when += '（' + _human_date(node.reported_at) + '提起）'
+    text = sanitize_archive_text(node.summary, limit=max(1, len(node.summary)))
+    progress = render_progress(node.state_changes)
+    body = '\n'.join(x for x in (text, progress) if x)
+    if not body:
+        return '', ''
+    label_prefix = f'{point.label}：' if point.label in {'最近明确进展', '可能相关记录'} else ''
+    return when, f'{label_prefix}{when}，当时的记述：『{body}』'
+
+
+def _render_process_body(hit, points, limit, perspective):
+    """Render complete boxes when they fit; gracefully bound oversized boxes instead of dropping."""
+    from .recall import _term_matches
+    from .recall_excerpt import source_excerpt
+
+    header_line = ''
     if hit.document.display_text:
         text = sanitize_archive_text(hit.document.display_text, limit=max(1, len(hit.document.display_text)))
-        lines.append(('你当时写下的回忆：『' if perspective == 'k_second_person'
-                      else 'K当时写下的回忆：『') + text + '』')
-    for point in points:
-        node = point.node
-        if (node.summary_contract == VERSION or occurrence_key(node)[0] != 0
-                or node.temporal_basis == 'contemporaneous_report'):
-            when = _human_date(node.reported_at) + '记录'
-        else:
-            when = _human_date(node.occurred_at)
-            if node.reported_at[:10] and node.reported_at[:10] != node.occurred_at[:10]:
-                when += '（' + _human_date(node.reported_at) + '提起）'
-        text = sanitize_archive_text(node.summary, limit=max(1, len(node.summary)))
-        progress = render_progress(node.state_changes)
-        body = '\n'.join(x for x in (text, progress) if x)
-        if body:
-            lines.append(when + '，当时的记述：『' + body + '』')
-    return '\n'.join(lines), False, tuple(points)
+        if text:
+            header_line = ('你当时写下的回忆：『' if perspective == 'k_second_person'
+                           else 'AI当时写下的回忆：『') + text + '』'
+
+    rendered_entries = []
+    for idx, point in enumerate(points):
+        when, line = _format_process_point(point, perspective)
+        if line:
+            rendered_entries.append((idx, point, when, line))
+
+    if not rendered_entries:
+        if header_line and len(header_line) <= limit:
+            return header_line, False, tuple(points)
+        return '', bool(header_line or points), ()
+
+    full_lines = ([header_line] if header_line else []) + [item[3] for item in rendered_entries]
+    full_text = '\n'.join(full_lines)
+    if len(full_text) <= limit:
+        return full_text, False, tuple(item[1] for item in rendered_entries)
+
+    if limit <= 0:
+        return '', True, ()
+
+    matched_terms = tuple(t for t in (getattr(hit, 'matched_terms', ()) or ()) if t)
+    n = len(rendered_entries)
+
+    def _matches_query(entry) -> bool:
+        node = entry[1].node
+        return entry[1].label == '命中记录' or any(_term_matches(t, node.summary) for t in matched_terms)
+
+    if header_line:
+        matched_entries = [entry for entry in rendered_entries if _matches_query(entry)]
+        for entry in matched_entries:
+            if len(header_line) + 1 + len(entry[3]) > limit:
+                # Never expose a subjective header alone when the matched node cannot fit with it.
+                return '', True, ()
+
+    base_len = len(header_line)
+    if header_line and base_len > limit:
+        return '', True, ()
+
+    def _priority_key(entry):
+        idx, point, _when, _line = entry
+        is_latest = idx == (n - 1)
+        has_state = bool(point.node.state_changes)
+        is_progress = point.label == '最近明确进展'
+        is_matched = _matches_query(entry)
+        if has_state or is_progress:
+            return (0 if (is_latest and has_state) else 1, -idx)
+        if is_matched:
+            return (2, -idx)
+        if is_latest:
+            return (3, -idx)
+        return (4, -idx)
+
+    selected_indices: set[int] = set()
+    used_len = base_len
+    for entry in sorted(rendered_entries, key=_priority_key):
+        idx, _point, _when, line = entry
+        sep = 1 if (selected_indices or header_line) else 0
+        if used_len + sep + len(line) <= limit:
+            selected_indices.add(idx)
+            used_len += sep + len(line)
+
+    if not selected_indices:
+        if not header_line and limit >= 600:
+            for entry in sorted(rendered_entries, key=_priority_key):
+                _idx, point, when, _line = entry
+                if point.node.state_changes:
+                    continue
+                label_prefix = f'{point.label}：' if point.label in {'最近明确进展', '可能相关记录'} else ''
+                frame_prefix = f'{label_prefix}{when}，当时的记述：『'
+                frame_suffix = '（节选）』'
+                room = limit - len(frame_prefix) - len(frame_suffix)
+                if room < 80:
+                    continue
+                excerpt, _, _ = source_excerpt(point.node.summary, matched_terms, room)
+                if excerpt:
+                    line = frame_prefix + excerpt + frame_suffix
+                    if len(line) <= limit:
+                        return line, True, (point,)
+        return '', True, ()
+
+    chosen_entries = [entry for entry in rendered_entries if entry[0] in selected_indices]
+    out_lines = ([header_line] if header_line else []) + [entry[3] for entry in chosen_entries]
+    if len(chosen_entries) < len(rendered_entries):
+        notice = '（其余节点已省略，完整经过可查阅原记录）'
+        if len('\n'.join((*out_lines, notice))) <= limit:
+            out_lines.append(notice)
+    return '\n'.join(out_lines), True, tuple(entry[1] for entry in chosen_entries)
 
 
 def project_reading_record(hit: RecallHit, *, max_chars: int = 1_200):
     """Canonical text and actually visible points for read-only consumers."""
-    if representative_points(hit):
-        text, cut, points = _render_hit_with_points(
-            hit, 1, perspective="canonical", max_chars=max_chars)
-        return (text if points else ""), cut, points
+    points = representative_points(hit)
+    if points:
+        effective_max = (
+            max_chars
+            if any(p.node.state_changes for p in points)
+            else max(max_chars, 48_000)
+        )
+        text, cut, visible = _render_hit_with_points(
+            hit, 1, perspective="canonical", max_chars=effective_max)
+        return (text if visible else ""), cut, visible
     if hit.document.recurrence_samples:
         return _render_hit_with_points(hit, 1, perspective="canonical", max_chars=max_chars)
     raw = hit.document.display_text or "\n".join(hit.document.summaries)
-    return sanitize_archive_text(raw, limit=max(1, len(raw))), False, ()
+    clean = sanitize_archive_text(raw, limit=max(1, len(raw)))
+    if hit.document.source_layer in {"legacy", "cognition"} or len(clean) <= max_chars:
+        return clean, False, ()
+    from .recall_excerpt import source_excerpt
+    excerpt, truncated, _ = source_excerpt(clean, hit.matched_terms, max_chars)
+    return excerpt, truncated, ()
 
 
 def render_reading_record(hit: RecallHit, *, max_chars: int = 1_200) -> str:
@@ -370,7 +512,8 @@ def _bounded_hit_body(document, body, limit, perspective, *, max_samples=None):
 
 
 def _summary_blocks(hits, policy, perspective, heading, seen_recollections=()):
-    """Keep whole groups in rank order, including complete selected nodes."""
+    """Keep whole groups in rank order, protecting strong/secondary budget before supplementary."""
+    from .recall_admission import recall_support_level
     from .recollection_projection import select_impression
     blocks, seen, used, omitted = [], set(), len(heading), False
     seen_sections = set()
@@ -378,11 +521,17 @@ def _summary_blocks(hits, policy, perspective, heading, seen_recollections=()):
     keys_by_rank = {}
     priority = []
     for layer in ('event', 'cognition'):
-        first = next((item for item in hits if item[1].document.source_layer == layer), None)
+        first = next(
+            (item for item in hits if item[1].document.source_layer == layer and recall_support_level(item[1]) != 'weak_fallback'),
+            None,
+        ) or next((item for item in hits if item[1].document.source_layer == layer), None)
         if first:
             priority.append(first)
     reserved = {rank for rank, _ in priority}
-    for rank, hit in (*priority, *(item for item in hits if item[0] not in reserved)):
+    ordered_pool = (*priority, *(item for item in hits if item[0] not in reserved))
+    non_weak_pool = [item for item in ordered_pool if recall_support_level(item[1]) != 'weak_fallback']
+    weak_pool = [item for item in ordered_pool if recall_support_level(item[1]) == 'weak_fallback']
+    for rank, hit in (*non_weak_pool, *weak_pool):
         if (not representative_points(hit) and hit.document.event_ids
                 and set(hit.document.event_ids).issubset(seen)):
             continue
@@ -390,9 +539,14 @@ def _summary_blocks(hits, policy, perspective, heading, seen_recollections=()):
         if hit is None:
             continue
         hit, impression_keys = select_impression(hit, seen_impressions)
-        size = len(hit.document.display_text) + sum(len(x) for x in hit.document.summaries) + 10_000
+        remaining = max(0, policy.max_summary_chars - used - 2)
+        if remaining <= 0:
+            omitted = True
+            continue
         block, cut, points = _render_hit_with_points(
-            hit, rank, perspective=perspective, max_chars=size, excluded_event_ids=seen)
+            hit, rank, perspective=perspective, max_chars=remaining, excluded_event_ids=seen)
+        if cut:
+            omitted = True
         if not block:
             continue
         if representative_points(hit) and not points:
@@ -409,7 +563,12 @@ def _summary_blocks(hits, policy, perspective, heading, seen_recollections=()):
         seen_sections.update(section_keys)
         seen_impressions.update(impression_keys)
         keys_by_rank[rank] = impression_keys
-    return tuple(sorted(blocks, key=lambda item: item[0])), omitted, keys_by_rank
+    return tuple(
+        sorted(
+            blocks,
+            key=lambda item: (recall_support_level(item[1]) == "weak_fallback", item[0]),
+        )
+    ), omitted, keys_by_rank
 
 
 def build_recall_context(
@@ -502,11 +661,13 @@ def build_recall_context(
     summary = "\n\n".join(lines) if rendered_layers else ""
 
     evidence_source_offsets: list[tuple[str, int, bool]] = []
-    rendered_anchor_message_ids = ()
+    evidence_source_spans: list[tuple[str, int, int, int, bool]] = []
+    rendered_anchor_message_ids: tuple[str, ...] = ()
     evidence_text = render_recall_evidence_for_context(
         evidence,
         perspective=perspective,
         source_offsets=evidence_source_offsets,
+        source_spans=evidence_source_spans if sources_only else None,
     )
     evidence_included = bool(evidence_text and selected_policy.max_evidence_chars)
     evidence_truncated = False
@@ -535,6 +696,22 @@ def build_recall_context(
     if len(summary) > selected_policy.max_total_chars:
         total_truncated = True
         summary, _ = _truncate_natural_text(summary, selected_policy.max_total_chars)
+    routed_materials: tuple = ()
+    routed_material_texts: tuple[tuple[str, str, str], ...] = ()
+    if sources_only:
+        sources_only_pairs = (
+            visible_evidence_source_texts(evidence_source_spans, summary)
+            if evidence_included and summary
+            else ()
+        )
+        visible_mid_list = [mid for mid, _ in sources_only_pairs]
+        visible_mid_set = set(visible_mid_list)
+        rendered_source_message_ids = list(visible_mid_list)
+        rendered_anchor_message_ids = tuple(mid for mid in rendered_anchor_message_ids if mid in visible_mid_set)
+        rendered_documents = [('original', mid) for mid in visible_mid_list]
+        rendered_layers = ['original' for _ in visible_mid_list]
+        routed_materials = tuple(('original', mid, (mid,), ()) for mid, _ in sources_only_pairs)
+        routed_material_texts = tuple(('original', mid, body) for mid, body in sources_only_pairs)
     return RecallContextProjection(
         text=summary,
         rendered_hit_count=len(rendered_layers),
@@ -549,8 +726,8 @@ def build_recall_context(
         recollection_keys=tuple(dict.fromkeys(recollection_keys)),
         rendered_source_message_ids=tuple(dict.fromkeys(rendered_source_message_ids)),
         rendered_anchor_message_ids=rendered_anchor_message_ids,
-        routed_materials=tuple(('original', mid, (mid,), ()) for mid in dict.fromkeys(rendered_source_message_ids))
-                         if sources_only else (),
+        routed_materials=routed_materials,
+        routed_material_texts=routed_material_texts,
     )
 
 

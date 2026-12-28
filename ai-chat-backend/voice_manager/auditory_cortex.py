@@ -162,6 +162,24 @@ def analyze_prosody(audio_bytes: bytes, sr: int = 16000) -> dict:
             long_pause_count=long_pause_count,
         )
 
+        acoustic_card = {}
+        acoustic_card_text = ""
+        try:
+            from voice_manager.acoustic_card import build_acoustic_card, format_acoustic_card
+            from voice_manager.voice_cochlea import _load_baseline
+            baseline_hz = float(_load_baseline().get("pitch_baseline") or 0)
+            acoustic_card = build_acoustic_card(
+                y,
+                sr_actual,
+                f0=f0,
+                voiced_flag=voiced_flag,
+                baseline_hz=baseline_hz,
+                tail_trend=tail_trend,
+            )
+            acoustic_card_text = format_acoustic_card(acoustic_card)
+        except Exception as card_exc:
+            logger.debug(f"声学测量卡跳过: {card_exc}")
+
         return {
             "pitch_mean_hz": round(pitch_mean, 1),
             "pitch_range_hz": [round(pitch_min, 1), round(pitch_max, 1)],
@@ -173,6 +191,8 @@ def analyze_prosody(audio_bytes: bytes, sr: int = 16000) -> dict:
             "duration_sec": round(duration, 1),
             "tail_trend": tail_trend,
             "summary": summary,
+            "acoustic_card": acoustic_card,
+            "acoustic_card_text": acoustic_card_text,
         }
 
     except Exception as e:

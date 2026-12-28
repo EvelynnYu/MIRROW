@@ -1,24 +1,36 @@
-"""Opt-in artifact bridge to the existing Affect authority, never a second recognizer."""
+"""Opt-in artifact bridge to existing MIRROW host capabilities, never an open backdoor."""
 from html.parser import HTMLParser
 from .store import now
 
 FAMILIES = frozenset(('愉悦', '亲近', '安定', '兴趣', '低落', '担忧', '恼怒', '排斥', '惊讶', '复杂/未归类'))
+MAX_CAPABILITY_SCAN_BYTES = 256 * 1024
 
 
 class _Capabilities(HTMLParser):
-    enabled = False
+    def __init__(self):
+        super().__init__()
+        self.tokens = set()
+
     def handle_starttag(self, tag, attrs):
         values = dict(attrs)
         if tag == 'meta' and values.get('name') == 'mirrow-workshop-capabilities':
-            self.enabled = 'mood.v1' in values.get('content', '').split()
+            self.tokens.update(token for token in values.get('content', '').split() if token)
+
+
+def capabilities(path):
+    if path.suffix.lower() not in ('.html', '.htm') or path.stat().st_size > MAX_CAPABILITY_SCAN_BYTES:
+        return frozenset()
+    parser = _Capabilities()
+    parser.feed(path.read_text(encoding='utf-8'))
+    return frozenset(parser.tokens)
 
 
 def supports_mood(path):
-    if path.suffix.lower() != '.html' or path.stat().st_size > 100000:
-        return False
-    parser = _Capabilities()
-    parser.feed(path.read_text(encoding='utf-8'))
-    return parser.enabled
+    return 'mood.v1' in capabilities(path)
+
+
+def supports_storage(path):
+    return 'storage.v1' in capabilities(path)
 
 
 def project_mood(affect):

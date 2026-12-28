@@ -3,8 +3,10 @@
 from __future__ import annotations
 
 import asyncio
+import hashlib
 import json
 import ssl
+import time
 from urllib.parse import urlsplit
 
 import certifi
@@ -18,6 +20,16 @@ from .remote_sites import RemoteSite, RemoteSiteError
 # 首次构建放到线程池，之后全进程共享同一个 SSLContext。
 _shared_ssl: ssl.SSLContext | None = None
 _ssl_lock: asyncio.Lock | None = None
+_ME_CACHE_TTL_SECONDS = 60.0
+_ME_CACHE: dict[tuple[str, str, str, str], tuple[float, dict]] = {}
+
+
+def invalidate_remote_me_cache(site_id: str | None = None) -> None:
+    if site_id is None:
+        _ME_CACHE.clear()
+        return
+    for cache_key in [k for k in _ME_CACHE if k[0] == site_id]:
+        _ME_CACHE.pop(cache_key, None)
 
 
 def _ssl_lock_ref() -> asyncio.Lock:
@@ -114,6 +126,13 @@ class RemoteSocialClient:
         key = site.human_key if actor == 'human' else site.ai_key
         if not key or not site.enabled:
             raise RemoteSiteError('social_site_identity_unavailable')
+        me_cache_key = None
+        if self.transport is None and method == 'GET' and path == '/social/v1/me' and params == {'arrival': 'false'}:
+            key_hash = hashlib.sha256(key.encode('utf-8')).hexdigest()
+            me_cache_key = (site.id, site.origin, actor, key_hash)
+            cached_me = _ME_CACHE.get(me_cache_key)
+            if cached_me is not None and (time.monotonic() - cached_me[0]) < _ME_CACHE_TTL_SECONDS:
+                return dict(cached_me[1])
         url = site.origin + path
         expected = urlsplit(site.origin)
         try:
@@ -131,6 +150,8 @@ class RemoteSocialClient:
                 async with client.stream(method, url, json=payload, params=params,
                         headers={'Authorization': f'Bearer {key}', 'Accept': 'application/json'}) as response:
                     if response.status_code in {401, 403}:
+                        if me_cache_key is not None:
+                            _ME_CACHE.pop(me_cache_key, None)
                         raise RemoteSiteError('social_site_key_rejected')
                     if not 200 <= response.status_code < 300:
                         raise RemoteSiteError('social_site_unavailable')
@@ -149,4 +170,8 @@ class RemoteSocialClient:
             raise RemoteSiteError('social_response_invalid') from None
         if not isinstance(result, dict):
             raise RemoteSiteError('social_response_invalid')
+        if me_cache_key is not None:
+            if len(_ME_CACHE) > 256:
+                _ME_CACHE.clear()
+            _ME_CACHE[me_cache_key] = (time.monotonic(), dict(result))
         return result

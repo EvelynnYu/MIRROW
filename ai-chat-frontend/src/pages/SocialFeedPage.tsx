@@ -1,5 +1,6 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { getApiBase } from '../config';
+import { confirmDialog } from '../components/ConfirmDialog';
 import SocialPersonCard, { type SocialPerson } from '../components/SocialPersonCard';
 import SocialRemoteFeed, { type SocialSite } from './SocialRemoteFeed';
 import './SocialFeedPage.css';
@@ -317,7 +318,7 @@ export default function SocialFeedPage({ onBack }:{ onBack:()=>void }) {
 
   const removeComment = async (momentId:string, commentId:string) => {
     if (commentId.startsWith('pending-') || isPending(momentId, `comment-delete:${commentId}`)) return;
-    if (!window.confirm('删除这条评论？其他人的回复会保留，但不再指向这条评论。')) return;
+    if (!(await confirmDialog({ title: '删除评论', message: '删除这条评论？其他人的回复会保留，但不再指向这条评论。', confirmText: '删除', danger: true }))) return;
     setPendingAction(momentId, `comment-delete:${commentId}`, true);
     try {
       const response = await fetch(`${api}/api/social-feed/moments/${encodeURIComponent(momentId)}/comments/${encodeURIComponent(commentId)}`, {method:'DELETE'});
@@ -413,7 +414,7 @@ export default function SocialFeedPage({ onBack }:{ onBack:()=>void }) {
   };
 
   const removeMoment = async (moment:Moment) => {
-    if (!window.confirm('确认删除这条动态？评论和点赞也会一并删除。')) return;
+    if (!(await confirmDialog({ title: '删除动态', message: '确认删除这条动态？评论和点赞也会一并删除。', confirmText: '删除', danger: true }))) return;
     const originalIndex = items.findIndex(item => item.id === moment.id);
     setPendingAction(moment.id, 'delete', true);
     setItems(rows => rows.filter(item => item.id !== moment.id));

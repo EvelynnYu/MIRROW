@@ -30,6 +30,8 @@ pytz>=2023.3
 playwright>=1.40.0
 mss>=9.0.0
 Pillow>=10.0.0
+openpyxl>=3.1.5,<4
+defusedxml>=0.7.1,<1
 websockets>=15.0
 bleak>=0.21.0
 
@@ -38,8 +40,7 @@ faster-whisper>=1.0.0
 sounddevice>=0.5.2,<0.6  # 电脑环境麦克风；仅选中电脑来源时打开输入流
 sherpa-onnx==1.13.8  # 本地 CAM++ 声纹；单线程、仅按新鲜片段运行
 
-# 网易云音乐
-pyncm>=1.0.0
+# 网易云音乐（pyncm 已在 PyPI 下架，netease_api/music_profile 自动回退 httpx 公开接口与本地缓存）
 qrcode[pil]>=8.0,<9
 winrt-Windows.Media.Control>=3.2,<4; sys_platform == "win32"
 winrt-Windows.Foundation>=3.2,<4; sys_platform == "win32"
@@ -52,4 +53,6 @@ scipy>=1.10.0
 librosa>=0.10.0
 matplotlib>=3.7.0
 certifi>=2024.0.0
+rapidfuzz>=3.0.0
+tzdata>=2024.1; sys_platform == "win32"
 lunar-python>=1.5.0

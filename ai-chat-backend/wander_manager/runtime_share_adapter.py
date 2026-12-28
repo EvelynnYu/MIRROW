@@ -9,7 +9,7 @@ import logging
 from body_admission import ordinary
 from typing import Any, Awaitable, Callable, Optional
 
-from context_builder.proactive_output import clean_proactive_output as clean_visible_reply
+from visible_reply import clean_visible_reply
 
 from .event_catalog import strategy_for
 from .event_types import EventType
@@ -195,11 +195,9 @@ class RuntimeShareAdapter:
                               f"原帖链接状态={xhs_card['link_status']}；"
                               f"评论邀请={'有 AI 的草稿、由人类伙伴手动决定是否发表' if xhs_card['comment_draft'] else '无'}。")
         instruction = (
-            "主要和人类伙伴分享这段漫想留下的感受，自然说说此刻想说的话。"
-            "几项活动可以顺着经历串起来，同类经历可以合写，不必逐项汇报。"
-            "刚发生的行动依据 execution_receipts；subjective_experience 是当时的感受、联想与意图，"
-            "历史聊天和较早经历保留原来的时间与说话人身份。"
-            "以 AI 的第一人称写一条消息，直接输出正文。"
+            "这会儿最想跟人类伙伴说哪一件事？用自己的口气说。"
+            "活动回执和材料简述里有刚做过的事，回顾里有当时的感受和还想做的事。"
+            "提到旧事时，说清是谁做的、具体是哪件事。只写消息正文。"
         )
         if essay_card:
             instruction += '随笔原文已经附在小卡片里，消息聊聊此刻想说的话就好。'
@@ -215,8 +213,7 @@ class RuntimeShareAdapter:
         if self.schedule_checkup_enabled:
             from proactive_checkup import output_instruction as checkup_instruction
             instruction += checkup_instruction(wander_share=True)
-        from open_loops.sidecar import OPEN_LOOP_SIDECAR_INSTRUCTION, parse_open_loop_sidecar, apply_open_loop_updates
-        instruction += OPEN_LOOP_SIDECAR_INSTRUCTION
+        from open_loops.sidecar import strip_open_loop_sidecar
         try:
             if self.expression_enabled:
                 from proactive_expression import registered_tools, output_instruction as expression_instruction
@@ -231,8 +228,7 @@ class RuntimeShareAdapter:
                 content = str(response or "").strip()
                 reasoning = ""
             draft = content
-            ol_parsed = parse_open_loop_sidecar(content)
-            content = ol_parsed.clean_content
+            content = strip_open_loop_sidecar(content)
             expression_requests = []
             if self.expression_enabled:
                 from proactive_expression import split_output as split_expression
@@ -287,11 +283,6 @@ class RuntimeShareAdapter:
         # the BLE request must not leave a deferred row that can replay it.
         if not self.store.claim_delivery(delivery["delivery_id"], message_id, content, tool_calls):
             return False
-        if ol_parsed.updates:
-            try:
-                apply_open_loop_updates(ol_parsed.updates, source="wander_message")
-            except Exception:
-                pass
         band_touch_call, action_audit = await self._execute_band_touch(
             band_touch_request, action_parse_error,
         )

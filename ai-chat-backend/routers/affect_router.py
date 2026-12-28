@@ -389,9 +389,9 @@ async def preview_affect_context(payload: dict[str, Any]):
         user_message=str(body.get("user_message") or ""),
         mode=mode,
         char_budget=int(body.get("open_loop_char_budget", settings.get("open_loop_char_budget", 3200))),
-        foreground_limit=int(body.get("foreground_limit", settings.get("open_loop_foreground_limit", 6))),
-        related_limit=int(body.get("related_limit", settings.get("open_loop_related_limit", 3))),
-        due_limit=int(body.get("due_limit", settings.get("open_loop_due_limit", 2))),
+        foreground_limit=int(body["foreground_limit"]) if "foreground_limit" in body else None,
+        related_limit=int(body["related_limit"]) if "related_limit" in body else None,
+        due_limit=int(body["due_limit"]) if "due_limit" in body else None,
         trace_id="dry-run",
         record_audit=False,
     )

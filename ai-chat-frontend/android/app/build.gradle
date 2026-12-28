@@ -21,8 +21,8 @@ android {
         applicationId "com.mirrow.app"
         minSdkVersion rootProject.ext.minSdkVersion
         targetSdkVersion rootProject.ext.targetSdkVersion
-        versionCode 154
-        versionName "1.154-mirrorshadow-showcase"
+        versionCode 163
+        versionName "1.163-route-stability"
         buildConfigField "String", "MIRROW_BACKEND_FALLBACK_URL", "\"${mirrowBackendFallbackUrl}\""
         testInstrumentationRunner "androidx.test.runner.AndroidJUnitRunner"
         aaptOptions {

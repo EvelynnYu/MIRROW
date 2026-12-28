@@ -13,10 +13,35 @@ import RoutingCoverage from './api-sources/RoutingCoverage';
 import { apiRequest, newId, profileDefaults, type ApiConfig, type ModelSource, type Station } from './api-sources/apiSourcesApi';
 import './api-sources/ApiSources.css';
 import { credentialReady, sourceTestLabel, stationForSave, type SourceTestResult } from './api-sources/sourceCredentials';
+import { useMainChatModel } from '../hooks/useMainChatModel';
 
-export default function ApiSettingsTab({sourcesOnly=false}:{sourcesOnly?:boolean}={}) {
+export type ApiSettingsPage = 'expression' | 'wander' | 'tasks' | 'sources' | 'calls';
+
+function hasAdvancedRouting(cfg: ApiConfig): boolean {
+  const readyStationCount = cfg.stations.filter(s => s.enabled && credentialReady(s)).length;
+  if (readyStationCount >= 2) return true;
+  if (cfg.persona_expression?.mode && cfg.persona_expression.mode !== 'legacy') return true;
+  const policies = Object.values(cfg.policies ?? {});
+  if (policies.some(policy => policy.peak_enabled || policy.inherit_from !== 'main')) return true;
+  if (Object.keys(cfg.overrides ?? {}).length > 0) return true;
+  return false;
+}
+
+export default function ApiSettingsTab({
+  sourcesOnly = false,
+  initialPage,
+}: {
+  sourcesOnly?: boolean;
+  initialPage?: ApiSettingsPage;
+} = {}) {
   const [config, setConfig] = useState<ApiConfig | null>(null);
-  const [page, setPage] = useState<'expression'|'wander'|'tasks'|'sources'|'calls'>(sourcesOnly?'sources':'expression');
+  const [page, setPage] = useState<ApiSettingsPage>(sourcesOnly ? 'sources' : (initialPage || 'expression'));
+  const [simpleMode, setSimpleMode] = useState<boolean | null>(null);
+  useEffect(() => {
+    if (!sourcesOnly && initialPage) {
+      setPage(initialPage);
+    }
+  }, [sourcesOnly, initialPage]);
   const [keys, setKeys] = useState<Record<string, string>>({});
   const [dirty, setDirty] = useState(false);
   const [busy, setBusy] = useState(false);
@@ -27,16 +52,21 @@ export default function ApiSettingsTab({sourcesOnly=false}:{sourcesOnly?:boolean
   const inFlight = useRef(false);
   const dirtyRef = useRef(false);
   dirtyRef.current = dirty;
+  const { state: mainModelState } = useMainChatModel();
   useEffect(() => {
     const controller = new AbortController();
     let mounted = true;
     const timeout = window.setTimeout(() => controller.abort(), 20000);
     void apiRequest<ApiConfig>('config', { signal: controller.signal })
-      .then(result => { if (mounted) setConfig(result); })
+      .then(result => {
+        if (!mounted) return;
+        setConfig(result);
+        setSimpleMode(current => current === null ? (!sourcesOnly && !hasAdvancedRouting(result)) : current);
+      })
       .catch(cause => { if (mounted) setError(controller.signal.aborted ? '后端响应超时，请重新读取。' : cause instanceof Error ? cause.message : '读取失败'); })
       .finally(() => window.clearTimeout(timeout));
     return () => { mounted = false; window.clearTimeout(timeout); controller.abort(); };
-  }, []);
+  }, [sourcesOnly]);
 
   useEffect(() => {
     const syncMainModel = () => {
@@ -70,14 +100,21 @@ export default function ApiSettingsTab({sourcesOnly=false}:{sourcesOnly?:boolean
         ...(config.trusted_media ? { trusted_media: config.trusted_media } : {}),
         stations: config.stations.map(station => stationForSave(station, keys[station.id])) };
       const saved = await apiRequest<ApiConfig>('config', { method: 'PUT', body: JSON.stringify(body) });
-      setConfig(saved); setKeys({}); setDirty(false); setTestResults({}); showToast('success', 'API 配置已保存，从下一次任务或聊天生效');
+      setConfig(saved); setKeys({}); setDirty(false); setTestResults({});
+      window.dispatchEvent(new Event('mirrow-main-chat-model-changed'));
+      showToast('success', 'API 配置已保存，从下一次任务或聊天生效');
     } catch (cause) { setError(cause instanceof Error ? cause.message : '保存失败'); }
     finally { setBusy(false); inFlight.current = false; }
   };
   const reload = async () => {
     if (inFlight.current) return;
     inFlight.current = true; setBusy(true);
-    try { setConfig(await apiRequest<ApiConfig>('config')); setKeys({}); setDirty(false); setError(''); setTestResults({}); setConfirmReload(false); }
+    try {
+      const loaded = await apiRequest<ApiConfig>('config');
+      setConfig(loaded);
+      setSimpleMode(current => current === null ? (!sourcesOnly && !hasAdvancedRouting(loaded)) : current);
+      setKeys({}); setDirty(false); setError(''); setTestResults({}); setConfirmReload(false);
+    }
     catch (cause) { setError(cause instanceof Error ? cause.message : '读取失败'); }
     finally { setBusy(false); inFlight.current = false; }
   };
@@ -102,20 +139,41 @@ export default function ApiSettingsTab({sourcesOnly=false}:{sourcesOnly?:boolean
     const id = newId('relay');
     change({ ...config, stations: [...config.stations, { id, name: '新中转站', base_url: 'https://', protocol: 'openai-chat', key_env: `MIRROW_RELAY_KEY_${id.toUpperCase()}`, enabled: true, models: [] }] });
   };
-  return <div className="api-settings">
-    <header className="api-settings-heading"><h3>API 配置</h3></header>
-    {config && <div className="api-save-bar"><span>{dirty ? '有未保存的修改' : '与后端配置同步'}</span><div><button type="button" disabled={busy || !!testing} onClick={() => dirty ? setConfirmReload(true) : void reload()}>重新载入 .env</button><button type="button" className="api-primary" disabled={!dirty || busy || !!testing} onClick={() => void save()}>{busy ? '保存中…' : '保存配置'}</button></div></div>}
-    {!sourcesOnly&&<div className="api-policy-tabs" role="tablist" aria-label="API设置页面">{([['expression','主大脑与表达'],['wander','漫想'],['tasks','内部任务'],['sources','模型来源'],['calls','线路记录']] as const).map(([id,label])=><button key={id} type="button" role="tab" aria-selected={page===id} onClick={()=>setPage(id)}>{label}</button>)}</div>}
-    {confirmReload && <div className="api-notice" role="status">重新载入会放弃本页未保存的修改。<button type="button" disabled={busy} onClick={() => void reload()}>放弃并载入</button><button type="button" onClick={() => setConfirmReload(false)}>继续编辑</button></div>}
-    {error && <p className="api-error" role="alert">{error}</p>}
-    {!sourcesOnly && page === 'expression' && <>
-      <section className="api-section"><MainChatModelSettings/></section>
-      <section className="api-section"><GoogleCreditPanel/></section>
-    </>}
-    {!config && <p role="status">{error ? <button type="button" onClick={() => void reload()}>重新读取</button> : '正在读取线路配置…'}</p>}
-    {config && <>
-    {page==='wander' && <WanderRoutes config={config} disabled={busy || !!testing} onChange={change}/>}
-    {page==='sources' && <section className="api-section"><SourceHealth revision={config.revision}/><div className="api-section-title"><div><h4>模型来源列表</h4><p>配置 API 站点与密钥，再管理各个站点的模型顺位。</p></div><button type="button" disabled={busy || !!testing} onClick={addStation}>＋ 中转站</button></div>
+  const applyMinimalFromSimple = () => {
+    if (!config) return;
+    const categories = (config.categories ?? []).filter(c => c.id !== 'main');
+    const tierNodeIds = new Set(categories.flatMap(c => c.groups.flatMap(g => g.nodes.map(n => n.id))));
+    const nextOverrides = Object.fromEntries(
+      Object.entries(config.overrides).filter(([nodeId]) => !tierNodeIds.has(nodeId)),
+    );
+    const nextPolicies = { ...(config.policies ?? {}) };
+    for (const cat of categories) {
+      const chainKey = cat.id === 'high' ? 'sentinel' : 'structured';
+      const baseChain = config.chains[chainKey]?.length ? config.chains[chainKey] : ['direct_flash'];
+      const prev = nextPolicies[cat.id] ?? {
+        inherit_from: null,
+        peak_enabled: false,
+        constant: [...baseChain],
+        peak: [],
+        valley: null,
+        schedule: 'official' as const,
+        windows: [{ start: '09:00', end: '12:00' }, { start: '14:00', end: '18:00' }],
+        weekdays: [0, 1, 2, 3, 4],
+        holiday_dates: [],
+      };
+      nextPolicies[cat.id] = { ...prev, inherit_from: 'main', peak_enabled: false };
+    }
+    change({
+      ...config,
+      policies: nextPolicies,
+      overrides: nextOverrides,
+      assignments: {},
+    });
+    showToast('success', '已设好「后台全跟随主大脑」，记得点击上方「保存配置」生效');
+  };
+
+  const renderSourcesSection = () => config && (
+    <section className="api-section"><SourceHealth revision={config.revision}/><div className="api-section-title"><div><h4>模型来源列表</h4><p>配置 API 站点与密钥，再管理各个站点的模型顺位。</p></div><button type="button" disabled={busy || !!testing} onClick={addStation}>＋ 中转站</button></div>
       {config.stations.map(station => <StationPanel key={station.id} station={station} pendingKey={!!keys[station.id]}>
         <fieldset disabled={busy || !!testing}><div className="api-field-grid"><label>站点名称<input value={station.name} onChange={event => updateStation(station.id, { name: event.target.value })} maxLength={100}/></label><label>接口协议<select value={station.protocol} onChange={event => updateStation(station.id, { protocol: event.target.value })}><option value="openai-chat">OpenAI Chat 兼容</option><option value="openai-responses">OpenAI Responses 兼容</option><option value="gemini-native">Gemini 原生</option></select></label><label className="api-wide">接口地址<input type="url" value={station.base_url} placeholder="https://api.example.com/v1" onChange={event => updateStation(station.id, { base_url: event.target.value })}/></label><label className="api-wide">API Key<input type="password" autoComplete="new-password" value={keys[station.id] ?? ''} placeholder={station.key_configured ? '已配置；留空保留，填写则替换' : '填写该站点的密钥'} onChange={event => { setKeys(old => ({ ...old, [station.id]: event.target.value })); setDirty(true); }}/></label></div>
           <details className="api-advanced"><summary>后端配置与站点操作</summary><label>密钥环境变量<input value={station.key_env} onChange={event => updateStation(station.id, { key_env: event.target.value })}/></label><label className="api-check"><input type="checkbox" checked={station.enabled} onChange={event => updateStation(station.id, { enabled: event.target.checked })}/>启用这个站点</label><label className="api-check"><input type="checkbox" checked={!!station.trusted} onChange={event => updateStation(station.id, { trusted: event.target.checked })}/>信任此渠道（允许传输原声与摄像头画面；{station.default_trusted ? '官方／本机默认信任' : '中转站默认不信任'}）</label><button type="button" disabled={station.models.some(model => modelInUse(model.id))} onClick={() => change({ ...config, stations: config.stations.filter(item => item.id !== station.id) })}>移除站点</button><small>顺位正在使用的站点需先从对应列表移除。</small></details>
@@ -125,7 +183,61 @@ export default function ApiSettingsTab({sourcesOnly=false}:{sourcesOnly?:boolean
           </div>)}</div><button type="button" className="api-add" onClick={() => updateStation(station.id, { models: [...station.models, { id: newId('model'), label: '新模型', model: '', profile: 'generic', ...profileDefaults('generic'), enabled: true }] })}>＋ 添加模型</button>
         </fieldset></StationPanel>)}
       <p className="api-footnote">API 密钥只保存在后端 .env；页面仅显示是否配置。目录检查不生成内容；生成测试会发送独立请求，并计入调用记录。</p>
-    </section>}
+    </section>
+  );
+
+  const activeMainProfile = mainModelState?.profiles.find(p => p.id === mainModelState.active_profile_id);
+  const activeMainLabel = activeMainProfile ? (activeMainProfile.group_label || activeMainProfile.label) : '尚未选择';
+  const isSimple = !sourcesOnly && simpleMode === true;
+  const isSimpleRouting = config ? !hasAdvancedRouting(config) : false;
+
+  return <div className="api-settings">
+    <header className="api-settings-heading"><h3>API 配置</h3></header>
+    {!sourcesOnly && config && (
+      <div className="api-overview-bar">
+        <div className="api-overview-copy">
+          <span>当前主大脑：<strong>{activeMainLabel}</strong></span>
+          <span className="api-overview-pill">{isSimpleRouting ? '极简单源' : '自定义分档'}</span>
+        </div>
+        <button type="button" onClick={() => setSimpleMode(!isSimple)}>
+          {isSimple ? '展开高级分档与监控 →' : '切换简洁视图'}
+        </button>
+      </div>
+    )}
+    {config && <div className="api-save-bar"><span>{dirty ? '有未保存的修改' : '与后端配置同步'}</span><div><button type="button" disabled={busy || !!testing} onClick={() => dirty ? setConfirmReload(true) : void reload()}>重新载入 .env</button><button type="button" className="api-primary" disabled={!dirty || busy || !!testing} onClick={() => void save()}>{busy ? '保存中…' : '保存配置'}</button></div></div>}
+    {!sourcesOnly && !isSimple && <div className="api-policy-tabs" role="tablist" aria-label="API设置页面">{([['expression','主大脑与表达'],['wander','漫想'],['tasks','内部任务'],['sources','模型来源'],['calls','线路记录']] as const).map(([id,label])=><button key={id} type="button" role="tab" aria-selected={page===id} onClick={()=>setPage(id)}>{label}</button>)}</div>}
+    {confirmReload && <div className="api-notice" role="status">重新载入会放弃本页未保存的修改。<button type="button" disabled={busy} onClick={() => void reload()}>放弃并载入</button><button type="button" onClick={() => setConfirmReload(false)}>继续编辑</button></div>}
+    {error && <p className="api-error" role="alert">{error}</p>}
+    {!sourcesOnly && !isSimple && page === 'expression' && <>
+      <section className="api-section"><MainChatModelSettings/></section>
+      <section className="api-section"><GoogleCreditPanel/></section>
+    </>}
+    {!config && <p role="status">{error ? <button type="button" onClick={() => void reload()}>重新读取</button> : '正在读取线路配置…'}</p>}
+    {config && isSimple && (
+      <div className="api-simple-stack">
+        {renderSourcesSection()}
+        <section className="api-section"><MainChatModelSettings/></section>
+        <section className="api-section api-simple-policy">
+          <div className="api-section-title">
+            <div>
+              <h4>后台模型快速策略</h4>
+              <p>只配置了一个主力站点时，可让记忆、日记和工具后台队列全部跟随主大脑，省心开聊。</p>
+            </div>
+            <button type="button" disabled={busy || !!testing} onClick={applyMinimalFromSimple}>
+              一键极简（后台全部跟随主大脑）
+            </button>
+          </div>
+          <div className="api-simple-policy-footer">
+            <button type="button" onClick={() => setSimpleMode(false)}>
+              需要按任务分档或查看调用账单？展开完整设置 →
+            </button>
+          </div>
+        </section>
+      </div>
+    )}
+    {config && !isSimple && <>
+    {page==='wander' && <WanderRoutes config={config} disabled={busy || !!testing} onChange={change}/>}
+    {page==='sources' && renderSourcesSection()}
     {page==='expression'&&<>
       <section className="api-section"><ExpressionModelSettings config={config} disabled={busy || !!testing} onChange={change}/></section>
       <section className="api-section"><PrivacyTrustedSettings config={config} disabled={busy || !!testing} onChange={change}/></section>

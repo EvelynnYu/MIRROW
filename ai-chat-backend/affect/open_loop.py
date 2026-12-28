@@ -41,19 +41,37 @@ def _due(wake_at: str, now: str) -> bool:
         return False
 
 
+def _recency_key(item: dict[str, Any]) -> tuple[str, str]:
+    return (
+        str(item.get("last_reinforced_at") or item.get("updated_at") or item.get("created_at") or ""),
+        str(item.get("created_at") or ""),
+    )
+
+
+def _apply_optional_limit(items: list[Any], limit: Optional[int]) -> list[Any]:
+    if limit is not None and int(limit) > 0:
+        return items[: int(limit)]
+    return items
+
+
 def _attention(item: dict[str, Any], sidecar: Optional[dict[str, Any]], now: str) -> tuple[str, str]:
     lifecycle = str(item.get("lifecycle_state") or "").strip()
     if lifecycle == "fading":
         return "fading", "single_fading_resurfacing"
+    effective_wake_at = str((sidecar or {}).get("wake_at") or item.get("wake_at") or "").strip()
     if sidecar:
         state = str(sidecar.get("state") or "").strip()
         if state in {"foreground", "background", "resolved"}:
             return state, "sidecar_attention"
         if state == "snoozed":
-            return ("foreground", "snooze_due") if _due(sidecar.get("wake_at", ""), now) else ("snoozed", "sidecar_snoozed")
+            return ("foreground", "snooze_due") if _due(effective_wake_at, now) else ("snoozed", "sidecar_snoozed")
     if lifecycle in {"foreground", "background"}:
         return lifecycle, f"lifecycle_{lifecycle}"
-    return ("foreground", "legacy_active") if item.get("status") == "active" else ("snoozed", "authoritative_snoozed")
+    if item.get("status") == "active":
+        return "foreground", "legacy_active"
+    if _due(effective_wake_at, now):
+        return "foreground", "snooze_due"
+    return "snoozed", "authoritative_snoozed"
 
 
 def select_open_loops(
@@ -62,9 +80,9 @@ def select_open_loops(
     user_message: str = "",
     mode: str = "shadow",
     char_budget: int = 3200,
-    foreground_limit: int = 6,
-    related_limit: int = 3,
-    due_limit: int = 2,
+    foreground_limit: Optional[int] = None,
+    related_limit: Optional[int] = None,
+    due_limit: Optional[int] = None,
     store: Optional[AffectStore] = None,
     trace_id: str = "",
     now: str = "",
@@ -96,12 +114,14 @@ def select_open_loops(
         if status in {"resolved", "expired"}:
             omitted.append({"loop_id": loop_id, "reason": status})
             continue
-        state, state_reason = _attention(item, sidecars.get(loop_id), now_value)
+        sidecar = sidecars.get(loop_id)
+        state, state_reason = _attention(item, sidecar, now_value)
         if state == "resolved":
             omitted.append({"loop_id": loop_id, "reason": "sidecar_resolved"})
             continue
+        effective_wake_at = str((sidecar or {}).get("wake_at") or item.get("wake_at") or "").strip()
         if state == "snoozed":
-            if _due((sidecars.get(loop_id) or {}).get("wake_at", ""), now_value):
+            if _due(effective_wake_at, now_value):
                 state, state_reason = "foreground", "snooze_due"
             else:
                 omitted.append({"loop_id": loop_id, "reason": "snoozed_not_due"})
@@ -114,33 +134,49 @@ def select_open_loops(
     foreground = [item for item in active if item.get("attention_state") == "foreground"]
     background = [item for item in active if item.get("attention_state") == "background"]
     fading = [item for item in active if item.get("attention_state") == "fading"]
+    due_items = [item for item in active if item.get("attention_reason") == "snooze_due"]
+
+    foreground.sort(key=_recency_key, reverse=True)
+    due_items.sort(key=_recency_key, reverse=True)
+
     query_tokens = _tokens(user_message)
     related: list[tuple[int, dict[str, Any]]] = []
+    other_background: list[dict[str, Any]] = []
+    explicit_related_cap = related_limit is not None and int(related_limit) > 0
     for item in background:
         score = len(query_tokens & _tokens(str(item.get("content") or "")))
         if score:
             related.append((score, item))
         else:
-            omitted.append({"loop_id": item.get("id"), "reason": "background_not_related"})
-    related.sort(key=lambda pair: (-pair[0], str(pair[1].get("updated_at") or pair[1].get("created_at") or "")))
+            other_background.append(item)
+            if explicit_related_cap:
+                omitted.append({"loop_id": item.get("id"), "reason": "background_not_related"})
+    related.sort(key=lambda pair: _recency_key(pair[1]), reverse=True)
+    related.sort(key=lambda pair: pair[0], reverse=True)
+    other_background.sort(key=_recency_key, reverse=True)
 
-    due_items = [item for item in active if item.get("attention_reason") == "snooze_due"]
     candidates: list[tuple[dict[str, Any], str]] = []
     seen: set[str] = set()
     for item in fading[:1]:
         candidates.append((item, "fading"))
         seen.add(str(item.get("id")))
-    for item in due_items[: max(0, int(due_limit))]:
-        candidates.append((item, "snooze_due"))
-        seen.add(str(item.get("id")))
-    for item in foreground[: max(0, int(foreground_limit))]:
+    for item in _apply_optional_limit(due_items, due_limit):
+        if str(item.get("id")) not in seen:
+            candidates.append((item, "snooze_due"))
+            seen.add(str(item.get("id")))
+    for item in _apply_optional_limit(foreground, foreground_limit):
         if str(item.get("id")) not in seen:
             candidates.append((item, "foreground"))
             seen.add(str(item.get("id")))
-    for _, item in related[: max(0, int(related_limit))]:
+    for _, item in _apply_optional_limit(related, related_limit):
         if str(item.get("id")) not in seen:
             candidates.append((item, "background_related"))
             seen.add(str(item.get("id")))
+    if not explicit_related_cap:
+        for item in other_background:
+            if str(item.get("id")) not in seen:
+                candidates.append((item, "background"))
+                seen.add(str(item.get("id")))
 
     selected: list[dict[str, Any]] = []
     used_chars = 0

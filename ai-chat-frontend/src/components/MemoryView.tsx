@@ -25,7 +25,7 @@ function MemoryView({onBack}: {onBack:()=>void}) {
         <p>事件、发展脉络与原话，各自有迹可循。</p>
       </header>
       <nav className="memory-tabs" aria-label="记忆分类">
-        {([['memories','Memory V2'],['archive','旧资料 · 只读'],['timeline','时间轴']] as const).map(([tab,label])=>
+        {([['memories','事件记忆'],['archive','历史档案 · 只读'],['timeline','时间轴']] as const).map(([tab,label])=>
           <button type="button" key={tab} className={`memory-tab ${memory.memoryTab===tab?'active':''}`} onClick={()=>{setSelected(null);memory.changeTab(tab);}}>{label}</button>)}
       </nav>
       {memory.memoryTab==='timeline'?<div className="memory-library-timeline"><TimelineView/></div>:<div className="memory-library-workspace">
@@ -47,7 +47,7 @@ function MemoryView({onBack}: {onBack:()=>void}) {
           {memory.partial&&<p role="alert" className="memory-library-notice">部分旧资料无法读取；当前列表不是完整档案。</p>}
           {memory.memoryError?<div className="memory-library-empty" role="alert"><h3>这次没有读到记忆</h3><p>{memory.memoryError}</p><button type="button" onClick={memory.refresh}>重新读取</button></div>
             :memory.memoryLoading?<div className="memory-library-empty" role="status">正在读取这一页，原始记忆不会因翻页改变…</div>
-            :memory.total===0?<div className="memory-library-empty"><h3>{memory.query?'没有匹配的摘要':'还没有可展示的条目'}</h3><p>{memory.query?'可以换个词，或清空筛选查看全部。':'未就绪或读取失败会单独显示，不会被当作空记忆。'}</p></div>
+            :memory.total===0?<div className="memory-library-empty"><h3>{memory.query?'没有匹配的摘要':'还没有沉淀下来的记忆'}</h3><p>{memory.query?'可以换个词，或清空筛选查看全部。':'完成一段对话后点击「聊到这里」，或经历一天结束的日结后，真实记忆会自动留在这里。'}</p></div>
             :<div className="memory-library-grid">
               {memory.memories.map(card=><button type="button" key={card.id} className="memory-library-card" onClick={()=>setSelected(card)}>
                 <span className="memory-library-card-top"><span className="memory-library-kind" data-kind={card.kind}>{kindLabels[card.kind]||'记忆'}</span><span aria-hidden="true">↗</span></span>

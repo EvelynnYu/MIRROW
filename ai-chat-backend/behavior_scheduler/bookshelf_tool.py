@@ -7,6 +7,33 @@ from .base_tool import BaseTool, ToolResult, ToolStatus
 logger = logging.getLogger(__name__)
 
 
+_FULL_DAY_RE = re.compile(r"^(\d{4})(?:[-/.](\d{1,2})[-/.](\d{1,2})|年(\d{1,2})月(\d{1,2})日?)$")
+_YEAR_MONTH_RE = re.compile(r"^(\d{4})(?:[-/.](\d{1,2})|年(\d{1,2})月?)$")
+
+
+def _normalize_date_or_month(raw_date: Any, raw_month: Any = "") -> tuple[str, str]:
+    """Normalize YYYY-MM-DD / YYYY-MM (including YYYY年M月[D日]) into (value, kind)."""
+    raw = str(raw_date or raw_month or "").strip()
+    if not raw:
+        return "", ""
+    day_match = _FULL_DAY_RE.match(raw)
+    if day_match:
+        y = int(day_match.group(1))
+        m = int(day_match.group(2) or day_match.group(4))
+        d = int(day_match.group(3) or day_match.group(5))
+        try:
+            return date(y, m, d).isoformat(), "day"
+        except ValueError:
+            return raw, "raw"
+    month_match = _YEAR_MONTH_RE.match(raw)
+    if month_match:
+        y = int(month_match.group(1))
+        m = int(month_match.group(2) or month_match.group(3))
+        if 1 <= m <= 12:
+            return f"{y:04d}-{m:02d}", "month"
+    return raw, "raw"
+
+
 def empty_shelf(text):
     return ToolResult(status=ToolStatus.SUCCESS, content=text, extra_data={'shelf_empty': True})
 
@@ -81,7 +108,7 @@ class BookshelfTool(BaseTool):
     flash_description = '深搜记忆摘要并按需展开原话，或按日期/分区翻生活档案；记忆深搜的 query 只保留问题本身，不复制另列的线索；明确列出的多条线索按序提取为 stage_queries；body 读取身体结构与边界（detail=true 完整）；cognition 按对象/领域浏览认识主题，选 topic_id 后 detail=true 展开现行书页；自己的活动用 source=wander 按日期或大意查，event_id 展开细节；'
     pro_guide = '本轮自动召回是有界候选，不代表全部历史。没有想起来、候选含混、存在多次相似经历或人类伙伴要求列举时，主动深搜同一套 Memory V2 摘要；跨时段回忆需要分开查时，动作中保留完整问题，另用清晰分隔的2—4 条短检索线索按时间顺序列出起点与后续；未列出时只按完整问题深搜。需要原话、原因或过程时说明要展开来源。已知日期的原始私聊可按日期浏览，摘要仍无命中时也可兜底查原文。按事件查本次讨论原话或当时的大纲，按章节查章节计划，或查阅读范围、次数和历次感想。每轮最多展开一章完整正文和摘要。常驻画像是整体认识；更具体的认识可以浏览认知书的主题目录，展开现行书页；想起某个片段时可以描述线索搜索记忆。想回顾自己最近做过什么、当时怎么想，用 wander 按日期或大意查；需要一次活动的来龙去脉时用 event_id 展开。小红书互动可按日期翻本地经历索引，再按该索引展开原帖、评论和自己当时的回复；手机离线也可读取已存来源。'
     parameters_schema = {'type': 'object', 'properties': {'event_id': {'type': 'string', 'description': 'source=experiences, domain=xiaohongshu 可用互动索引ID展开本地原文'}, 'offset': {'type': 'integer', 'minimum': 0}, 'source': {'type': 'string', 'enum': ['all', 'memory', 'cognition', 'body', 'diary', 'calendar', 'events', 'bookmarks', 'conversation', 'open_loops', 'experiences', 'wander'], 'description': 'body=身体结构与能力边界；memory=主动深搜 Memory V2 摘要；cognition=按对象和主题浏览现行认知书；wander=AI 自己的漫想活动（做过什么、当时怎么想）；默认 all=过程记忆与原始档案；其他值限定档案分区'}, 'message_id': {'type': 'string', 'description': 'bookmarks 收藏的原消息编号，按编号翻看当时的对话。'},
-        'query': {'type': 'string', 'maxLength': 300, 'description': 'source=memory 时填写问题本身，即使有 stage_queries 也保留；不复制动作前缀或另列的线索清单。其他分区浏览可省略'}, 'domain': {'type': 'string', 'enum': ['music', 'game', 'xiaohongshu'], 'description': '仅 source=experiences 时可选，限定音乐、虚构游戏或小红书来源'}, 'stage_queries': {'type': 'array', 'items': {'type': 'string', 'maxLength': 120}, 'minItems': 2, 'maxItems': 4, 'description': '可选，仅动作明确列出多条检索线索时原样提取；按时间顺序排列，第一条是起点，其余是后续。未列出则省略'}, 'detail': {'type': 'boolean', 'description': 'memory/all：附带首个命中事件的精确原话邻窗；cognition：按 topic_id 展开现行书页；body：展开完整身体说明。默认 false'}, 'date': {'type': 'string', 'description': '日期 YYYY-MM-DD（diary 指定日期读正文，省略日期及关键词列目录 / conversation 按活跃日筛选，凌晨闭日前可能归前一天，带 query 同样生效 / wander 查某天活动 / experiences+xiaohongshu 查互动索引）'}, 'year': {'type': 'integer', 'description': '年份（calendar 列出某年纪念日，默认今年）'}, 'month': {'type': 'string', 'description': '月份 YYYY-MM（calendar 细化到月，可选）'}, 'collected_by': {'type': 'string', 'description': '收藏来源（bookmarks 过滤，user/k）'}, 'limit': {'type': 'integer', 'minimum': 1, 'maximum': 50, 'description': '浏览或搜索返回上限'}, 'min_score': {'type': 'number', 'minimum': 0, 'maximum': 100, 'description': '搜索强相关分数线，默认55；不是事实概率'}, 'session_id': {'type': 'string', 'description': '会话ID（conversation 翻指定会话，替代按日期）'}, 'subject_id': {'type': 'string', 'description': '仅 cognition：已登记的认识对象 ID；省略则浏览全部对象'}, 'area': {'type': 'string', 'description': '仅 cognition：书页已分类领域；省略也包含未分类旧认识'}, 'knowledge_type': {'type': 'string', 'enum': ['behavior', 'interest', 'belief', 'self_relation', 'knowledge_skill'], 'description': '仅 cognition：认识类型'}, 'topic_id': {'type': 'string', 'description': '仅 cognition：目录返回的主题 ID；detail=true 展开其完整当前书页'}, 'revision': {'type': 'string', 'description': '仅 cognition：可选，核对目录返回的书页版本'}}, 'required': []}
+        'query': {'type': 'string', 'maxLength': 300, 'description': 'source=memory 时填写问题本身，即使有 stage_queries 也保留；不复制动作前缀或另列的线索清单。其他分区浏览可省略'}, 'domain': {'type': 'string', 'enum': ['music', 'game', 'xiaohongshu'], 'description': '仅 source=experiences 时可选，限定音乐、虚构游戏或小红书来源'}, 'stage_queries': {'type': 'array', 'items': {'type': 'string', 'maxLength': 120}, 'minItems': 2, 'maxItems': 4, 'description': '可选，仅动作明确列出多条检索线索时原样提取；按时间顺序排列，第一条是起点，其余是后续。未列出则省略'}, 'detail': {'type': 'boolean', 'description': 'memory/all：附带首个命中事件的精确原话邻窗；cognition：按 topic_id 展开现行书页；body：展开完整身体说明。默认 false'}, 'date': {'type': 'string', 'description': '日期 YYYY-MM-DD 或年月 YYYY-MM（diary 传日期读正文、传年月列该月日记目录、均省略列最近目录；conversation 传 YYYY-MM-DD 翻整天、传 YYYY-MM 列该月活跃日清单，凌晨闭日前可能归前一天，带 query 时按日/按月筛选均生效 / wander 查某天活动 / experiences+xiaohongshu 查互动索引）'}, 'year': {'type': 'integer', 'description': '年份（calendar 列出某年纪念日，默认今年）'}, 'month': {'type': 'string', 'description': '月份 YYYY-MM（calendar/diary/conversation 按月筛选或列目录，可选）'}, 'collected_by': {'type': 'string', 'description': '收藏来源（bookmarks 过滤，user/k）'}, 'limit': {'type': 'integer', 'minimum': 1, 'maximum': 50, 'description': '浏览或搜索返回上限'}, 'min_score': {'type': 'number', 'minimum': 0, 'maximum': 100, 'description': '搜索强相关分数线，默认55；不是事实概率'}, 'session_id': {'type': 'string', 'description': '会话ID（conversation 翻指定会话，替代按日期）'}, 'subject_id': {'type': 'string', 'description': '仅 cognition：已登记的认识对象 ID；省略则浏览全部对象'}, 'area': {'type': 'string', 'description': '仅 cognition：书页已分类领域；省略也包含未分类旧认识'}, 'knowledge_type': {'type': 'string', 'enum': ['behavior', 'interest', 'belief', 'self_relation', 'knowledge_skill'], 'description': '仅 cognition：认识类型'}, 'topic_id': {'type': 'string', 'description': '仅 cognition：目录返回的主题 ID；detail=true 展开其完整当前书页'}, 'revision': {'type': 'string', 'description': '仅 cognition：可选，核对目录返回的书页版本'}}, 'required': []}
     parameters_schema['properties']['source']['enum'].append('essays')
     parameters_schema['properties']['source']['description'] += '；essays=已保存随笔，event_id 读取全文，query 可按题目、正文或灵感词检索'
 
@@ -208,9 +235,10 @@ class BookshelfTool(BaseTool):
         base_sources = {'conversation', 'bookmarks', 'events', 'diary'}
         sources = base_sources if source == 'all' else {source} & base_sources
         extras = []
+        date_filter, date_kind = _normalize_date_or_month(kw.get('date'), kw.get('month'))
         if source == 'wander':
             from .bookshelf_wander import wander_documents
-            extras.extend(await asyncio.to_thread(wander_documents, limit=min(500, max(50, int(kw.get('limit') or 10) * 10)), date=str(kw.get('date') or '')))
+            extras.extend(await asyncio.to_thread(wander_documents, limit=min(500, max(50, int(kw.get('limit') or 10) * 10)), date='' if date_kind == 'month' else date_filter))
         if source == 'experiences':
             from experience_recall import bookshelf_documents
             extras.extend(await asyncio.to_thread(bookshelf_documents, str(kw.get('domain') or '')))
@@ -247,7 +275,7 @@ class BookshelfTool(BaseTool):
             current_request = ''
         raw_min_score = kw.get('min_score')
         min_score = 55.0 if raw_min_score is None else float(raw_min_score)
-        result = await service.search(kw['query'], sources=sources, limit=max(1, min(int(kw.get('limit') or 5), 10)), min_score=max(0.0, min(min_score, 100.0)), extra_documents=extras, exclude_text=current_request, date=str(kw.get('date') or '').strip())
+        result = await service.search(kw['query'], sources=sources, limit=max(1, min(int(kw.get('limit') or 5), 10)), min_score=max(0.0, min(min_score, 100.0)), extra_documents=extras, exclude_text=current_request, date=date_filter)
         hits = result.get('hits') or []
         if not hits:
             room_scope = f"；本次范围为活跃日 {kw['date']}，凌晨闭日前的对话可能归前一日" if source == 'conversation' and kw.get('date') else ''
@@ -303,15 +331,24 @@ class BookshelfTool(BaseTool):
     async def _diary(self, kw: Dict[str, Any]) -> ToolResult:
         from event_chronicle import get_global_chronicle
         chronicle = get_global_chronicle()
-        date = kw.get('date', '')
-        if not date:
+        date_val, date_kind = _normalize_date_or_month(kw.get('date'), kw.get('month'))
+        if not date_val:
             entries = chronicle.list_diary_entries(limit=min(50, max(1, int(kw.get('limit') or 20))), offset=max(0, int(kw.get('offset') or 0)))
             if not entries:
                 return empty_shelf('本页没有日记。')
             return ToolResult(status=ToolStatus.SUCCESS, content='日记目录（按日期打开正文）\n' + '\n'.join(row.date for row in entries), extra_data={'shelf_catalog': True})
-        d = chronicle.get_diary_entry_by_date(date)
+        if date_kind == 'month':
+            days = chronicle.list_diary_dates_by_month(date_val)
+            if not days:
+                return empty_shelf(f'{date_val} 没有日记。')
+            return ToolResult(
+                status=ToolStatus.SUCCESS,
+                content=f'日记目录（{date_val}，共 {len(days)} 篇，传具体日期 YYYY-MM-DD 打开正文）\n' + '\n'.join(days),
+                extra_data={'shelf_catalog': True},
+            )
+        d = chronicle.get_diary_entry_by_date(date_val)
         if not d:
-            return empty_shelf(f'{date} 那天没有日记')
+            return empty_shelf(f'{date_val} 那天没有日记')
         content = _strip_diary_todo(d.content)
         return ToolResult(status=ToolStatus.SUCCESS, content=f'📔 {d.date} 的日记:\n{content}')
 
@@ -384,14 +421,28 @@ class BookshelfTool(BaseTool):
     async def _conversation(self, kw: Dict[str, Any]) -> ToolResult:
         from event_chronicle import get_global_chronicle
         chronicle = get_global_chronicle()
-        date = kw.get('date', '')
+        date_val, date_kind = _normalize_date_or_month(kw.get('date'), kw.get('month'))
         session_id = kw.get('session_id', '')
         if session_id:
             msgs = chronicle.get_messages_by_session_id(session_id, limit=500, desc=False)
             label = f'会话 {session_id}'
-        elif date:
-            msgs = chronicle.get_messages_by_date(date)
-            label = date
+        elif date_kind == 'month':
+            days = chronicle.list_conversation_dates_by_month(date_val)
+            if not days:
+                return empty_shelf(f'{date_val} 没有对话记录。')
+            day_lines = [f'{day}（{count}条）' for day, count in days]
+            return ToolResult(
+                status=ToolStatus.SUCCESS,
+                content=(
+                    f'📅 {date_val} 有对话的日期（共 {len(days)} 天）:\n'
+                    + '\n'.join(day_lines)
+                    + '\n要翻某一天的对话原话，请指定具体日期 date=YYYY-MM-DD。'
+                ),
+                extra_data={'shelf_catalog': True},
+            )
+        elif date_val:
+            msgs = chronicle.get_messages_by_date(date_val)
+            label = date_val
         else:
             sids = chronicle.get_recent_active_sessions(limit=1)
             if not sids:

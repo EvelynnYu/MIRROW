@@ -636,6 +636,7 @@
   .ambient-observation-body,
   .band-event-detail,
   .social-gift-event > p,
+  .social-gift-event > .workshop-event-steps,
   .music-library-event p,
   .tool-call-result-content
 ) {
@@ -649,6 +650,22 @@
   border: 0 !important;
   border-radius: 0 !important;
   box-shadow: inset 1.5px 0 0 rgba(18, 169, 196, 0.35) !important;
+}
+.app:not(.night-mode)[data-view="chat"] .chat-container .social-gift-event > .workshop-event-steps {
+  padding-left: 26px !important;
+}
+.app:not(.night-mode)[data-view="chat"] .chat-container .social-gift-event > .workshop-event-action {
+  margin: 4px 0 4px 21px;
+  padding: 3px 10px;
+  font-size: var(--ms-t-cap);
+  line-height: 1.45;
+  color: var(--ms-cyan-deep);
+  border: 1px solid rgba(18, 169, 196, 0.28);
+  border-radius: 999px;
+  background: rgba(255, 255, 255, 0.72);
+}
+.app:not(.night-mode)[data-view="chat"] .chat-container .social-gift-event > .workshop-event-action:hover {
+  background: rgba(255, 255, 255, 0.94);
 }
 
 /* 3.9 对话内富卡片：统一宽度（手机端齐边 calc(100vw - 48px)=342px，桌面端 420px）与琉璃质感 */
@@ -1131,10 +1148,15 @@
   border: 1px solid var(--ms-hair-2);
   box-shadow: 0 18px 42px -18px rgba(60, 90, 140, 0.45);
 }
-.app:not(.night-mode)[data-view="chat"] .chat-container .msg-search-types button[aria-pressed="true"] {
+.app:not(.night-mode)[data-view="chat"] .chat-container .msg-search-types button[aria-pressed="true"],
+.app:not(.night-mode)[data-view="chat"] .chat-container .msg-search-date-mode[aria-pressed="true"] {
   color: var(--ms-cyan);
   background: rgba(18, 169, 196, 0.1);
   border-color: rgba(18, 169, 196, 0.45);
+}
+.app:not(.night-mode)[data-view="chat"] .chat-container .msg-search-date-input {
+  background: rgba(255, 255, 255, 0.85);
+  color-scheme: light;
 }
 .app:not(.night-mode)[data-view="chat"] .chat-container .msg-search-item-snippet mark { color: var(--ms-violet); }
 
@@ -1223,7 +1245,7 @@
 .mirror-scene[data-activity="music"] .mirror-scene-glow { animation: ms-aurora 28s ease-in-out infinite alternate, ms-breathe 6s ease-in-out infinite; }
 
 /* 3.15 电脑端：对话柱居中，事件轨与卡片同宽齐整 */
-@media (min-width: 1024px) {
+@media (min-width: 769px) {
   .app:not(.night-mode)[data-view="chat"][data-platform="pc"] .chat-container { padding: 0 0 16px; max-width: none; }
   .app:not(.night-mode)[data-view="chat"][data-platform="pc"] .chat-container .session-title-bar { padding: 14px 28px 0; border: 0; }
   .app:not(.night-mode)[data-view="chat"][data-platform="pc"] .chat-container .messages { padding: 0 !important; }

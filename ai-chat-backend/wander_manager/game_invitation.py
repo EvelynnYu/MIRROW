@@ -4,6 +4,8 @@ from __future__ import annotations
 
 import asyncio
 import logging
+import threading
+import time
 from typing import Any
 
 from .cedartoy_client import CedarToyClient, CedarToyError, GAMES, configured, max_slots
@@ -13,6 +15,12 @@ from . import game_chat_gate
 logger = logging.getLogger(__name__)
 _drivers: dict[str, asyncio.Task] = {}
 _driver_wakes: dict[str, asyncio.Event] = {}
+_SAVES_TTL_SECONDS = 90.0
+_saves_cache: dict[str, Any] | None = None
+_saves_cached_at = 0.0
+_saves_refresh_task: asyncio.Task | None = None
+_history_cache_lock = threading.Lock()
+_history_cache: tuple[str, tuple[int, int, str], list[dict[str, Any]]] | None = None
 EVENT_TYPE = "ui_action:play_game"
 
 
@@ -179,7 +187,24 @@ def _history(rows: list[dict[str, Any]]) -> list[dict[str, Any]]:
     return sorted(groups.values(), key=lambda item: item["last_played_at"], reverse=True)
 
 
-async def dashboard(creator: Any) -> dict[str, Any]:
+def _cached_playthroughs(store: Any) -> list[dict[str, Any]]:
+    global _history_cache
+    sig_fn = getattr(store, "game_history_signature", None)
+    db_path = getattr(store, "db_path", None)
+    if callable(sig_fn) and db_path:
+        sig = sig_fn()
+        key_path = str(db_path)
+        with _history_cache_lock:
+            if _history_cache is not None and _history_cache[0] == key_path and _history_cache[1] == sig:
+                return [dict(item) for item in _history_cache[2]]
+        items = _history(store.list_game_history())
+        with _history_cache_lock:
+            _history_cache = (key_path, sig, items)
+            return [dict(item) for item in items]
+    return _history(store.list_game_history())
+
+
+def _read_local_dashboard(creator: Any) -> dict[str, Any]:
     runner = creator._ensure_runtime_runner()
     runner.initialize()
     active = runner.store.get_active_run()
@@ -189,24 +214,65 @@ async def dashboard(creator: Any) -> dict[str, Any]:
     active_nodes = runner.store.list_nodes(active_activity["activity_id"]) if active_activity else []
     active_game = invitation.get("game") or next((payload.get("game") for node in reversed(active_nodes)
         if isinstance((payload := node.get("source_payload")), dict) and payload.get("game") in GAMES), "")
-    data: dict[str, Any] = {
-        "configured": configured(), "games": [{"id": game, "name": name, "max_slots": max_slots(game)} for game, name in GAMES.items()],
-        "saves": [], "playthroughs": _history(runner.store.list_game_history()),
+    return {
+        "configured": configured(),
+        "games": [{"id": game, "name": name, "max_slots": max_slots(game)} for game, name in GAMES.items()],
+        "saves": [], "playthroughs": _cached_playthroughs(runner.store),
         "active": {"run_id": active["run_id"], "game": active_game, "state": active["state"],
                    "activity_type": active_activity.get("activity_type") if active_activity else "planning",
                    "invited": active.get("trigger_reason") == EVENT_TYPE}
                   if active else None,
         "remote_status": "unconfigured" if not configured() else "unavailable",
     }
-    if not configured():
+
+
+async def _fetch_remote_saves() -> list[dict[str, Any]]:
+    global _saves_cache, _saves_cached_at
+    client = CedarToyClient()
+    account, detroit = await asyncio.gather(client.my_saves(), client.play("detroit", "list_saves"))
+    entries = _save_entries(account.get("saves") if isinstance(account, dict) else {})
+    entries.extend(_save_entries(detroit.get("saves") if isinstance(detroit, dict) else [], "detroit"))
+    saves = list({(item["game"], item["slot"]): item for item in entries}.values())
+    _saves_cache = {"saves": saves, "remote_status": "ok"}
+    _saves_cached_at = time.monotonic()
+    return saves
+
+
+def _schedule_saves_refresh() -> None:
+    global _saves_refresh_task
+    if _saves_refresh_task is not None and not _saves_refresh_task.done():
+        return
+
+    async def _refresh() -> None:
+        try:
+            async with asyncio.timeout(10.0):
+                await _fetch_remote_saves()
+        except Exception:
+            pass
+
+    _saves_refresh_task = asyncio.create_task(_refresh())
+
+
+async def dashboard(creator: Any, *, refresh: bool = False) -> dict[str, Any]:
+    data = await asyncio.to_thread(_read_local_dashboard, creator)
+    if not data["configured"]:
+        return data
+    now = time.monotonic()
+    if not refresh and _saves_cache is not None:
+        data["saves"] = [dict(item) for item in _saves_cache["saves"]]
+        data["remote_status"] = _saves_cache["remote_status"]
+        if now - _saves_cached_at >= _SAVES_TTL_SECONDS:
+            _schedule_saves_refresh()
         return data
     try:
-        client = CedarToyClient()
-        account, detroit = await asyncio.gather(client.my_saves(), client.play("detroit", "list_saves"))
-        entries = _save_entries(account.get("saves") if isinstance(account, dict) else {})
-        entries.extend(_save_entries(detroit.get("saves") if isinstance(detroit, dict) else [], "detroit"))
-        data["saves"] = list({(item["game"], item["slot"]): item for item in entries}.values())
+        async with asyncio.timeout(4.0):
+            saves = await _fetch_remote_saves()
+        data["saves"] = [dict(item) for item in saves]
         data["remote_status"] = "ok"
-    except CedarToyError:
-        pass
+    except (CedarToyError, TimeoutError):
+        if _saves_cache is not None and not refresh:
+            data["saves"] = [dict(item) for item in _saves_cache["saves"]]
+            data["remote_status"] = _saves_cache["remote_status"]
+        else:
+            _schedule_saves_refresh()
     return data

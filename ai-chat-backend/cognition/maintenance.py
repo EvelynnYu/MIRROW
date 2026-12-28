@@ -6,6 +6,7 @@ the gap between the book commit and its audit record recoverable after a crash.
 import asyncio
 import json
 import secrets
+import threading
 from datetime import datetime
 from pathlib import Path
 from llm_usage_scope import usage_scope
@@ -19,6 +20,9 @@ from .maintenance_sources import (EXTRACTION, REVIEW, model_materials,
 
 _run_lock = asyncio.Lock()
 _instance = secrets.token_hex(12)
+_ORIG_PATH_READ_TEXT = Path.read_text
+_ITEM_CACHE_LOCK = threading.Lock()
+_ITEM_CACHE: dict[str, tuple[int, int, dict, str]] = {}
 
 # This is deliberately an internal caller policy, not an extraction-model
 # field.  Most maintenance proposals keep additive keyword metadata even when
@@ -43,7 +47,10 @@ def record_path(rid):
 
 
 def write(item):
-    books.atomic_text(record_path(item["id"]), json.dumps(item, ensure_ascii=False, indent=2))
+    path = record_path(item["id"])
+    books.atomic_text(path, json.dumps(item, ensure_ascii=False, indent=2))
+    with _ITEM_CACHE_LOCK:
+        _ITEM_CACHE.pop(str(path.resolve()), None)
 
 
 def get(rid):
@@ -57,19 +64,44 @@ def records():
     return record_report()["records"]
 
 
-def record_report():
+def record_report_with_revisions():
     with books.LOCK:
-        items, damaged = [], 0
+        items, revisions, damaged = [], {}, 0
+        can_cache = Path.read_text is _ORIG_PATH_READ_TEXT
         for path in (folder() / "items").glob("*.json"):
             try:
-                item = json.loads(path.read_text(encoding="utf-8"))
-                if not isinstance(item, dict) or any(k not in item for k in ("id", "status", "created_at", "proposal", "plan", "review", "reason", "source_date")):
-                    raise ValueError("invalid record")
+                resolved = path.resolve()
+                cache_key = str(resolved)
+                st = resolved.stat() if can_cache else None
+                cached = None
+                if st is not None:
+                    with _ITEM_CACHE_LOCK:
+                        entry = _ITEM_CACHE.get(cache_key)
+                        if entry is not None and entry[0] == st.st_mtime_ns and entry[1] == st.st_size:
+                            cached = (entry[2], entry[3])
+                if cached is not None:
+                    item, rev = cached
+                else:
+                    item = json.loads(resolved.read_text(encoding="utf-8"))
+                    if not isinstance(item, dict) or any(k not in item for k in ("id", "status", "created_at", "proposal", "plan", "review", "reason", "source_date")):
+                        raise ValueError("invalid record")
+                    rev = digest(item)
+                    if st is not None:
+                        with _ITEM_CACHE_LOCK:
+                            if len(_ITEM_CACHE) > 5000:
+                                _ITEM_CACHE.clear()
+                            _ITEM_CACHE[cache_key] = (st.st_mtime_ns, st.st_size, item, rev)
                 items.append(item)
+                revisions[item["id"]] = rev
             except (ValueError, OSError):
                 damaged += 1
-        return {"records": sorted(items, key=lambda i: (i["created_at"], i["id"]), reverse=True),
-                "damaged_records": damaged}
+        ordered = sorted(items, key=lambda i: (i["created_at"], i["id"]), reverse=True)
+        return {"records": ordered, "revisions": revisions, "damaged_records": damaged}
+
+
+def record_report():
+    report = record_report_with_revisions()
+    return {"records": [dict(i) for i in report["records"]], "damaged_records": report["damaged_records"]}
 
 
 def status():

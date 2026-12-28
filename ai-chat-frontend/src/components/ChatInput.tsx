@@ -11,7 +11,10 @@ import { useEffect, useRef, useState } from 'react';
 import { useLoungeFocus } from '../hooks/useLoungeFocus';
 import { useGameChatFocus } from '../hooks/useGameChatFocus';
 import { showToast } from './Toast';
+import { confirmDialog } from './ConfirmDialog';
+import MainModelQuickBadge from './MainModelQuickBadge';
 import {OutgoingPreparationError} from '../lib/outgoingMessage';
+import { dataUrlToImageFile, setIncomingShareDraft, useIncomingShareDraft } from '../lib/incomingShare';
 import { getPlatform } from '../config';
 import { getApiBase } from '../config';
 import VoiceRecordButton from './VoiceRecordButton';
@@ -24,14 +27,15 @@ type ChatInputProps = {
   model: ModelType;
   imageModel: ImageModelType;
   useMemory: boolean;
-  onSend: (messageText: string, imageFiles: File[], voiceData?: { voiceAttachment: VoiceAttachment; voiceProsody: Record<string, any> }, longTextCard?: LongTextCard) => false | void | Promise<void>;
+  onSend: (messageText: string, imageFiles: File[], voiceData?: { voiceAttachment: VoiceAttachment; voiceProsody: Record<string, any> }, longTextCard?: LongTextCard) => false | { blocked: string } | void | Promise<void>;
   sessionId?:string;
   onTopicEnd: () => void;
   inputDisabled?: boolean;  attachmentsEnabled?: boolean;
   onVoiceProcessingChange?: (active: boolean) => void;
+  onOpenModelSettings?: () => void;
 };
 
-function ChatInput({ isLoading, draftDisabled = false, model, imageModel, useMemory, onSend, onTopicEnd , inputDisabled = false, attachmentsEnabled = true, onVoiceProcessingChange }: ChatInputProps) {
+function ChatInput({ isLoading, draftDisabled = false, model, imageModel, useMemory, onSend, onTopicEnd , inputDisabled = false, attachmentsEnabled = true, onVoiceProcessingChange, onOpenModelSettings }: ChatInputProps) {
   const loungeBusy = useLoungeFocus();
   const gameBusy = useGameChatFocus();
   inputDisabled = inputDisabled || loungeBusy || gameBusy;
@@ -41,6 +45,7 @@ function ChatInput({ isLoading, draftDisabled = false, model, imageModel, useMem
   const [topicEndPending, setTopicEndPending] = useState(false);
   const [showPlusMenu, setShowPlusMenu] = useState(false);
   const [voiceMode, setVoiceMode] = useState(false);
+  const [voiceDraft, setVoiceDraft] = useState<VoiceResult | null>(null);
   const [longTextCard, setLongTextCard] = useState<LongTextCard | null>(null);
   const [musicEditor, setMusicEditor] = useState(false);
   const sendInFlightRef = useRef(false);
@@ -48,13 +53,51 @@ function ChatInput({ isLoading, draftDisabled = false, model, imageModel, useMem
   
   
   const musicDraft = useMusicDraft();
-  
-  
+  const incomingShareDraft = useIncomingShareDraft();
+  useEffect(() => {
+    if (!incomingShareDraft || !attachmentsEnabled) return;
+    const sharedText = (incomingShareDraft.text || '').trim();
+    if (sharedText) {
+      setInput(prev => prev.trim() ? `${prev.trimEnd()}\n${sharedText}` : sharedText);
+    }
+    if (incomingShareDraft.images?.length) {
+      const room = Math.max(0, 5 - selectedImages.length);
+      const accepted = incomingShareDraft.images
+        .map((item, idx) => dataUrlToImageFile(item, idx))
+        .filter((f): f is File => f !== null)
+        .slice(0, room);
+      if (accepted.length) {
+        const previews = accepted.map(file => URL.createObjectURL(file));
+        setSelectedImages(prev => [...prev, ...accepted].slice(0, 5));
+        setImagePreviews(prev => [...prev, ...previews].slice(0, 5));
+      }
+    }
+    setIncomingShareDraft(null);
+    showToast('success', '已填入分享内容');
+  }, [incomingShareDraft, attachmentsEnabled, selectedImages.length]);
   useEffect(() => {
     if (!musicDraft) return;
-    if (!attachmentsEnabled) { alert('歌曲卡片保留在草稿中，请回到与 AI 的主会话添加。'); return; }
-    if (longTextCard && !confirm('输入框已有一张卡片，要替换成这首歌吗？')) { setMusicDraft(null); return; }
-    setLongTextCard(musicDraft); setMusicDraft(null);
+    if (!attachmentsEnabled) {
+      showToast('error', '歌曲卡片保留在草稿中，请回到与 AI 的主会话添加。');
+      return;
+    }
+    if (!longTextCard) {
+      setLongTextCard(musicDraft);
+      setMusicDraft(null);
+      return;
+    }
+    const controller = new AbortController();
+    void confirmDialog({
+      title: '替换草稿卡片',
+      message: '输入框已有一张卡片，要替换成这首歌吗？',
+      confirmText: '替换',
+      signal: controller.signal,
+    }).then(confirmed => {
+      if (controller.signal.aborted) return;
+      if (confirmed) setLongTextCard(musicDraft);
+      setMusicDraft(null);
+    });
+    return () => { controller.abort(); };
   }, [musicDraft, attachmentsEnabled]);
   const [cardDraft, setCardDraft] = useState({ title: '', body: '' });
   const [cardEditorOpen, setCardEditorOpen] = useState(false);
@@ -65,6 +108,31 @@ function ChatInput({ isLoading, draftDisabled = false, model, imageModel, useMem
   const isMobile = getPlatform() === 'mobile';
   const createCardId = () => globalThis.crypto?.randomUUID?.()
     || `card_${Date.now()}_${Math.random().toString(36).slice(2, 10)}`;
+
+  const submitVoice = (result: VoiceResult) => {
+    const va: VoiceAttachment = { path: result.voicePath, text: result.text, duration: result.voiceDuration,
+      tone: result.tone, transcription_id: result.transcriptionId, transcription_status: result.transcriptionStatus };
+    const vp = { ...result.prosody, cochlea_json: result.cochleaJson };
+    setVoiceDraft(null);
+    try {
+      const send = onSend(result.text || '🔈 语音消息', [], { voiceAttachment: va, voiceProsody: vp });
+      if (send === false) {
+        setVoiceDraft(result);
+        showToast('error', '暂时无法发送，录音已留在草稿中');
+      } else if (send && typeof send === 'object' && 'blocked' in send) {
+        setVoiceDraft(result);
+        showToast('error', send.blocked);
+      } else if (send) {
+        void send.catch(error => {
+          if (error instanceof OutgoingPreparationError) setVoiceDraft(result);
+          showToast('error', error instanceof OutgoingPreparationError ? '发送准备失败，录音已保留，可重试' : '语音发送未完成，请先查看聊天记录');
+        });
+      }
+    } catch {
+      setVoiceDraft(result);
+      showToast('error', '发送准备失败，录音已保留');
+    }
+  };
 
   const handleTopicEndClick = () => {
     if (isLoading || sendInFlightRef.current || inputDisabled) return;
@@ -103,7 +171,7 @@ function ChatInput({ isLoading, draftDisabled = false, model, imageModel, useMem
 
   const handleLocalSend = async () => {
     if (sendInFlightRef.current || isLoading || inputDisabled) return;
-    if (longTextCard && !attachmentsEnabled) { alert('当前会话不支持卡片，请切回主会话。'); return; }
+    if (longTextCard && !attachmentsEnabled) { showToast('error', '当前会话不支持卡片，请切回主会话。'); return; }
     
     
     // The backend owns lounge admission. A second client-side fetch could
@@ -117,6 +185,10 @@ function ChatInput({ isLoading, draftDisabled = false, model, imageModel, useMem
       const send = onSend(input.trim(), selectedImages, undefined, longTextCard || undefined);
       if (send === false) {
         showToast('error', '上一条还在发送，消息已留在输入框');
+        return;
+      }
+      if (send && typeof send === 'object' && 'blocked' in send) {
+        showToast('error', send.blocked);
         return;
       }
       imagePreviews.forEach(url => URL.revokeObjectURL(url));
@@ -193,8 +265,13 @@ function ChatInput({ isLoading, draftDisabled = false, model, imageModel, useMem
         </div>
       )}
 
+      {voiceDraft && <div className="voice-draft">
+        <span>待发送录音 · {Math.round(voiceDraft.voiceDuration)} 秒</span>
+        <button type="button" disabled={isLoading || inputDisabled} onClick={() => submitVoice(voiceDraft)}>发送录音</button>
+        <button type="button" onClick={() => setVoiceDraft(null)}>取消</button>
+      </div>}
       <div className="input-row">
-        {/* 语音切换按钮 — 后宫模式隐藏 */}
+        {/* 语音切换按钮 */}
         {(
         <button
           className={`voice-mode-toggle ${voiceMode ? 'active' : ''}`}
@@ -208,24 +285,7 @@ function ChatInput({ isLoading, draftDisabled = false, model, imageModel, useMem
         {voiceMode ? (
           <VoiceRecordButton
             voiceMode={voiceMode}
-            onVoiceResult={async (result: VoiceResult) => {
-              const va: VoiceAttachment = { path: result.voicePath, text: result.text, duration: result.voiceDuration, tone: result.tone };
-              const vp = { ...result.prosody, cochlea_json: result.cochleaJson };
-              const send = onSend(result.text || '🔈 语音消息', [], { voiceAttachment: va, voiceProsody: vp });
-              if (send === false) {
-                setInput(result.text || '');
-                showToast('error', '上一条还在发送，语音转录已留在输入框');
-              } else if (send) {
-                void send.catch(error => {
-                  if (error instanceof OutgoingPreparationError) {
-                    setInput(current => current || result.text || '');
-                    setVoiceMode(false);
-                  }
-                  console.error('语音发送未完成:', error);
-                  showToast('error', '语音发送未完成，请先查看聊天记录');
-                });
-              }
-            }}
+            onVoiceResult={submitVoice}
             onVoiceModeChange={setVoiceMode}
             onProcessingChange={onVoiceProcessingChange}
             disabled={isLoading || inputDisabled}
@@ -270,7 +330,10 @@ function ChatInput({ isLoading, draftDisabled = false, model, imageModel, useMem
         <div className="input-controls">
           <div className="input-left">
             <div className="input-info">
-              当前模型: <strong>{model === 'deepseek' ? 'DeepSeek' : 'GLM'}</strong>
+              <MainModelQuickBadge
+                fallbackLabel={model === 'deepseek' ? 'DeepSeek' : 'GLM'}
+                onOpenApiSettings={onOpenModelSettings}
+              />
               {' · '}图像分析: <strong>{imageModel === 'glm' ? 'GLM 4V' : imageModel === 'flash-vision' ? 'DS Flash 多模态' : 'DS V4'}</strong>
               {useMemory && ' · 记忆功能已启用'}
             </div>
@@ -320,7 +383,7 @@ function ChatInput({ isLoading, draftDisabled = false, model, imageModel, useMem
               <span className="long-text-card-count">{cardDraft.body.length.toLocaleString()} 字</span>
               <div className="long-text-card-actions">
                 <button className="long-text-card-button secondary" type="button" onClick={() => setCardEditorOpen(false)}>先不写了</button>
-                <button className="long-text-card-button primary" type="button" disabled={!cardDraft.body.trim()} onClick={() => { if (longTextCard?.kind && !confirm('输入框已有一张卡片，要替换吗？')) return; setLongTextCard({ id: longTextCard && !longTextCard.kind ? longTextCard.id : createCardId(), title: cardDraft.title.trim(), body: cardDraft.body }); setCardEditorOpen(false); }}>装进小卡片</button>
+                <button className="long-text-card-button primary" type="button" disabled={!cardDraft.body.trim()} onClick={async () => { if (longTextCard?.kind && !(await confirmDialog({ title: '替换草稿卡片', message: '输入框已有一张卡片，要替换吗？', confirmText: '替换' }))) return; setLongTextCard({ id: longTextCard && !longTextCard.kind ? longTextCard.id : createCardId(), title: cardDraft.title.trim(), body: cardDraft.body }); setCardEditorOpen(false); }}>装进小卡片</button>
               </div>
             </footer>
           </section>
@@ -333,7 +396,7 @@ function ChatInput({ isLoading, draftDisabled = false, model, imageModel, useMem
           <label className="long-text-card-field"><span>卡片标题 <small>可选；不会当作 AI 已读内容</small></span><input value={xhsDraft.title} onChange={event => setXhsDraft(d => ({ ...d, title: event.target.value }))} maxLength={500} placeholder="给这篇帖子起个名字" /></label>
           <label className="long-text-card-field"><span>附言 <small>可选</small></span><textarea value={xhsDraft.body} onChange={event => setXhsDraft(d => ({ ...d, body: event.target.value }))} maxLength={2000} rows={4} placeholder="想告诉 AI 为什么分享给他……" /></label>
           {xhsError && <p role="alert">{xhsError}</p>}
-          <footer className="long-text-card-modal-footer"><small>链接仅作为分享，不代表 AI 已读帖子。</small><div className="long-text-card-actions"><button className="long-text-card-button secondary" type="button" onClick={() => setXhsEditorOpen(false)}>取消</button><button className="long-text-card-button primary" type="button" disabled={!xhsDraft.link.trim() || xhsBusy} onClick={async () => { if (longTextCard && longTextCard.kind !== 'xhs' && !confirm('输入框已有一张卡片，要替换吗？')) return; setXhsBusy(true); setXhsError(''); try { const response = await fetch(`${getApiBase()}/api/xhs-posts/resolve-preview`, { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ text: xhsDraft.link }) }); const resolved = await response.json(); if (!response.ok) throw new Error(resolved.detail || '分享链接未通过核对'); setLongTextCard({ id: longTextCard?.kind === 'xhs' ? longTextCard.id : createCardId(), kind: 'xhs', link: resolved.url, post_key: resolved.post_key, link_status: resolved.link_status, title: xhsDraft.title.trim(), body: xhsDraft.body }); setXhsEditorOpen(false); } catch (cause) { setXhsError(cause instanceof Error ? cause.message : '分享链接未通过核对'); } finally { setXhsBusy(false); } }}>{xhsBusy ? '正在核对…' : '装进小卡片'}</button></div></footer>
+          <footer className="long-text-card-modal-footer"><small>链接仅作为分享，不代表 AI 已读帖子。</small><div className="long-text-card-actions"><button className="long-text-card-button secondary" type="button" onClick={() => setXhsEditorOpen(false)}>取消</button><button className="long-text-card-button primary" type="button" disabled={!xhsDraft.link.trim() || xhsBusy} onClick={async () => { if (longTextCard && longTextCard.kind !== 'xhs' && !(await confirmDialog({ title: '替换草稿卡片', message: '输入框已有一张卡片，要替换吗？', confirmText: '替换' }))) return; setXhsBusy(true); setXhsError(''); try { const response = await fetch(`${getApiBase()}/api/xhs-posts/resolve-preview`, { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ text: xhsDraft.link }) }); const resolved = await response.json(); if (!response.ok) throw new Error(resolved.detail || '分享链接未通过核对'); setLongTextCard({ id: longTextCard?.kind === 'xhs' ? longTextCard.id : createCardId(), kind: 'xhs', link: resolved.url, post_key: resolved.post_key, link_status: resolved.link_status, title: xhsDraft.title.trim(), body: xhsDraft.body }); setXhsEditorOpen(false); } catch (cause) { setXhsError(cause instanceof Error ? cause.message : '分享链接未通过核对'); } finally { setXhsBusy(false); } }}>{xhsBusy ? '正在核对…' : '装进小卡片'}</button></div></footer>
         </section>
       </div>}
 

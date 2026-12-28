@@ -113,6 +113,8 @@ class RemoteSiteStore:
         site = RemoteSite(site_id or uuid.uuid4().hex, name, origin, human_key, ai_key,
                           enabled, existing.created_at if existing else now, now)
         self._write([site if row.id == site_id else row for row in rows] if existing else [*rows, site])
+        from .remote_client import invalidate_remote_me_cache
+        invalidate_remote_me_cache(site.id)
         return site
 
     def delete(self, site_id: str) -> None:
@@ -121,6 +123,8 @@ class RemoteSiteStore:
         if len(remaining) == len(rows):
             raise RemoteSiteError('social_site_not_found')
         self._write(remaining)
+        from .remote_client import invalidate_remote_me_cache
+        invalidate_remote_me_cache(site_id)
 
     @staticmethod
     def _decode(row: dict) -> RemoteSite:

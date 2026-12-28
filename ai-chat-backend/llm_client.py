@@ -628,7 +628,7 @@ async def call_sentinel_first_layer_flash(prompt) -> str:
     result = await call_flash_json_detailed(
         messages,
         temperature=0.0,
-        max_tokens=4096,
+        max_tokens=16384,
         json_mode=True,
         enable_thinking=False,
         route_label="sentinel_first_layer",

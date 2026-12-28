@@ -156,6 +156,8 @@ class Workshop:
     async def action(self, args):
         async with self.mutation:
             action = args.get('action', 'list')
+            if not action or action not in ('list', 'room', 'works', 'create', 'craft', 'publish', 'message', 'edit', 'confirm', 'answer', 'pause', 'cancel', 'delete', 'resume', 'reconcile', 'accept', 'share', 'finish', 'review', 'inspect'):
+                raise ValueError('unknown_workshop_action')
             command_key = 'action:' + str(args['request_id']) if args.get('request_id') and action not in ('list', 'room', 'works', 'create', 'inspect') else None
             if command_key:
                 with self.store.db() as db:
@@ -272,14 +274,18 @@ class Workshop:
                 artifacts = current_artifacts(self.store,job)
                 for row in artifacts:
                     self.artifact_path(row)
-                phase = 'awaiting_review' if artifacts and last['status'] == 'completed' else 'awaiting_confirmation' if job['plan_version'] != job['confirmed_version'] and job['plan'] else 'paused'
+                phase = ('awaiting_review' if artifacts and last['status'] == 'completed'
+                         else 'awaiting_confirmation' if job['plan_version'] != job['confirmed_version'] and job['plan']
+                         else 'executing' if job['confirmed_version'] and job['confirmed_version'] == job['plan_version']
+                         else 'discussing')
                 exhausted = self.store.settings()['budget_limits_enabled'] and job['tokens'] >= job['token_cap']
                 self.store.update(job_id, state='budget_paused' if exhausted else 'paused', resume_state=phase, reason='token_budget' if exhausted else 'reconciled')
                 self.store.event(job_id, 'reconciled', {'turn_status': last['status'], 'artifact_ids': [row['id'] for row in artifacts], 'resume_state': phase})
             elif action == 'accept':
-                if job['state'] != 'awaiting_review' or not args.get('artifact_id'):
+                if job['state'] != 'awaiting_review':
                     raise ValueError('current_artifact_review_required')
-                artifact = self.artifact(args['artifact_id'])
+                from .completion import resolve_artifact_id
+                artifact = self.artifact(resolve_artifact_id(self, job, args.get('artifact_id'), missing_reason='current_artifact_review_required'))
                 if artifact['job_id'] != job_id or artifact['revision'] != job['revision']:
                     raise ValueError('stale_artifact')
                 from .progress import current_artifacts
@@ -294,18 +300,22 @@ class Workshop:
                     **k_action('accept', job['revision'], artifact_id=artifact['id'])})
             elif action == 'share':
                 from .sharing import share
-                return {'share':share(self,job,[self.artifact(args['artifact_id'])],source='k',text=args.get('text','')), **self.snapshot()}
+                from .completion import resolve_artifact_id
+                artifact = self.artifact(resolve_artifact_id(self, job, args.get('artifact_id'), missing_reason='artifact_id_required'))
+                return {'share':share(self,job,[artifact],source='k',text=args.get('text','')), **self.snapshot()}
             elif action == 'finish':
                 from .completion import finish
                 return finish(self,job,args)
             elif action == 'review':
-                artifact = self.artifact(args['artifact_id'])
+                from .completion import resolve_artifact_id
+                artifact = self.artifact(resolve_artifact_id(self, job, args.get('artifact_id'), missing_reason='artifact_id_required'))
                 if artifact['job_id'] != job_id or artifact['revision'] != job['revision']:
                     raise ValueError('stale_artifact')
                 from .quality import enqueue
                 enqueue(self, artifact, retry=True)
             elif action == 'inspect':
-                artifact = self.artifact(args['artifact_id'])
+                from .completion import resolve_artifact_id
+                artifact = self.artifact(resolve_artifact_id(self, job, args.get('artifact_id'), missing_reason='artifact_id_required'))
                 if artifact['job_id'] != job_id:
                     raise ValueError('wrong_work_order')
                 path = self.artifact_path(artifact)
@@ -424,6 +434,8 @@ class Workshop:
                 if not result or (result.get('mutated') is False and result.get('reason') != 'already_persisted'):
                     continue
             elif receipt['kind'] == 'work_opened':
+                # Chat/cabinet opens feed AI's workshop snapshot and chat context
+                # without pushing extra event rows into chat history.
                 self.store.acknowledge([receipt['id']], projection=True)
                 continue
             elif receipt['kind'] == 'artifact_shared':
@@ -549,7 +561,7 @@ class Workshop:
                     reason='' if artifacts else 'execution_no_delivery', resume_state='' if artifacts else 'executing')
                 self.store.event(job['id'], 'ready' if artifacts else 'failed', {'revision': job['revision'],
                     'stage':'executing', 'reason':'' if artifacts else 'execution_no_delivery',
-                    'summary':'作品已交付，进入独立质检。' if artifacts else '制作回合结束但没有本版交付；请查看工具手最后回复与工具错误。方案确认保留，停止重复邀请，修复执行卡点后再恢复。',
+                    'summary':'作品已交付，进入适用检查。' if artifacts else '制作回合结束但没有本版交付；请查看工具手最后回复与工具错误。方案确认保留，停止重复邀请，修复执行卡点后再恢复。',
                     'artifact_ids': [item['id'] for item in artifacts], 'checks': [item['checks'] for item in artifacts]})
             else:
                 self.store.update(job['id'], state='awaiting_input')

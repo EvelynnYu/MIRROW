@@ -26,7 +26,7 @@ export function TaskItemRow({ task, onToggle, onDelete, onSkipOnce, isCheckup, i
         <span className="cal-task-copy">
           <span className="task-item-bar-title">{task.title}</span>
           <span className="cal-task-bar-sub">
-            {scheduleSummary} · {task.created_by === 'ai' ? 'K 创建' : '人类伙伴创建'}
+            {scheduleSummary} · {task.created_by === 'ai' ? 'AI 创建' : '人类伙伴创建'}
           </span>
         </span>
         {task.is_ai_generated && <span className="task-ai-badge">AI</span>}
@@ -52,7 +52,7 @@ export function TaskItemRow({ task, onToggle, onDelete, onSkipOnce, isCheckup, i
             )}
             {isSelfTask && task.tool_name && <span className="task-checkup-tool" title="将调用的工具">{task.tool_name}</span>}
             {isInconsistency && <span className="task-checkup-tool" title="系统查岗">查岗守护</span>}
-            <span className="task-creator">{task.created_by === 'ai' ? 'K 创建' : '人类伙伴创建'}</span>
+            <span className="task-creator">{task.created_by === 'ai' ? 'AI 创建' : '人类伙伴创建'}</span>
           </div>
           {task.last_triggered_at && !isSelfTask && (
             <div className="task-last-triggered">上次触发：{new Date(task.last_triggered_at).toLocaleString()}</div>
@@ -63,7 +63,7 @@ export function TaskItemRow({ task, onToggle, onDelete, onSkipOnce, isCheckup, i
             </div>
           )}
           <div className="task-item-actions">
-            {!isCheckup && (
+            {task.trigger_type === 'cron' && (
               <label className="task-toggle-label">
                 <input type="checkbox" checked={task.is_active} onChange={() => onToggle(task)} />
                 <span>{task.is_active ? '已启用' : '已停用'}</span>

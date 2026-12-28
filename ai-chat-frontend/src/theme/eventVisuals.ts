@@ -37,10 +37,10 @@ export function toolVisualEvent(
 ): { eventType: string; icon?: MirrorIconName } {
   const act = String(activityType || '').trim();
   const tool = String(toolName || '').trim().replace(/^[^\p{L}\p{N}_]+/u, '').trim();
-  if (act === 'browse_bookmarks' || tool === 'deep_recall' || tool === 'fetch_source_details' || shelfKinds.length > 0) {
+  if (act === 'browse_bookmarks' || tool === 'bookshelf' || tool === 'deep_recall' || tool === 'fetch_source_details' || shelfKinds.length > 0) {
     return { eventType: 'wander_activity', icon: shelfKinds.length === 1 && shelfKinds[0] === 'essays' ? 'essay' : 'book' };
   }
-  if (['user_tracking'].includes(act) || ['eyes', 'checkup_now', 'capture_screenshot', 'take_screenshot', '屏幕截取', 'GLM-4V场景分析'].includes(tool)) {
+  if (['user_tracking'].includes(act) || ['eyes', 'checkup_now', 'capture_camera', 'capture_screenshot', 'take_screenshot', '屏幕截取', 'GLM-4V场景分析'].includes(tool)) {
     return { eventType: 'checkup_observation' };
   }
   if (act === 'listen_music' || tool === 'cloud_music') return { eventType: 'music_library_event' };

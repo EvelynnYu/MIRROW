@@ -11,6 +11,21 @@ export function plainActivity(text: string) {
   return text.trim().replace(/^(?:\p{Extended_Pictographic}\uFE0F?\s*)+/u, '');
 }
 
+export function wanderLogOverview(
+  description: string | null | undefined,
+  eventType: string | null | undefined,
+  label: string,
+  nodes: Array<{ reflection?: string | null }> = [],
+) {
+  const summary = plainActivity(description || '');
+  if (!summary || summary === eventType || summary === label) return '';
+  if (nodes.length === 1) {
+    const singleReflection = plainActivity(String(nodes[0]?.reflection || ''));
+    if (singleReflection && summary === singleReflection) return '';
+  }
+  return summary;
+}
+
 export function activityVisual(id?: string, name = '', sources: string[] = []) {
   const label = plainActivity(name);
   const entry = activities[id || ''] ?? Object.values(activities).find(([, ...names]) => names.includes(label) || names.includes(id || ''));
@@ -37,7 +52,7 @@ export function wanderPresence(status: Partial<WanderStatus> | null) {
   if (state === 'blocked') return badge('⚠️', '漫想暂时受阻');
   if (state === 'planning') return badge('🗓️', '在安排接下来的活动');
   if (state === 'active') {
-    if (phase === 'settling') return badge(activity.icon, '在整理活动感想', activity.label);
+    if (phase === 'settling') return badge(activity.icon, '活动收尾中', activity.label);
     if (phase === 'node_review') return badge(activity.icon, '在回顾刚才的活动', activity.label);
     if (phase === 'active_wait') {
       if (status?.current_event_type === 'sleep') return badge(activity.icon, '休息中', dueTime(status.timer_ends_at));

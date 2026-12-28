@@ -1,5 +1,6 @@
 import { useCallback, useEffect, useMemo, useState } from 'react';
 import { getApiBase } from '../config';
+import { confirmDialog } from './ConfirmDialog';
 import OpenLoopLifecycle from './OpenLoopLifecycle';
 
 type AffectOwner = 'k_self' | 'human_resonance';
@@ -288,7 +289,7 @@ export function continuityInfo(value?: string, _continuity?: AffectComponent['ac
   return `已持续${duration}`;
 }
 
-function naturalText(value?: string, fallback = '目前没有更多可读理由。'): string {
+function naturalText(value?: string, fallback = '未知原因'): string {
   const text = String(value || '').trim();
   if (!text) return fallback;
   return text
@@ -343,7 +344,7 @@ function StickyCard({
       <span className="affect-sticky-tape" aria-hidden="true" />
       <span className="affect-sticky-emoji" aria-hidden="true">{affectEmoji(component.family, component.label)}</span>
       <span className="affect-sticky-label">{component.label || '未命名感受'}</span>
-      {primary && <span className="affect-sticky-reason">{naturalText(component.reason, '这份感受正在被真实材料慢慢描出。')}</span>}
+      {primary && <span className="affect-sticky-reason">{naturalText(component.reason)}</span>}
       {primary && <span className="affect-sticky-decay">{continuityInfo(component.episode_started_at, component.active_day_continuity, component.continuity_text)}</span>}
       {primary && <span className="affect-sticky-decay">{decay.text}</span>}
     </button>
@@ -450,7 +451,7 @@ export function AffectDetail({
     await mutate(`/api/affect/components/${encodeURIComponent(component.component_id)}/resolve`, {
       method: 'POST', headers: { 'Content-Type': 'application/json' },
       body: JSON.stringify({
-        natural_language_form: '人类伙伴主动结束这条情绪',
+        natural_language_form: '人类伙伴从当前心情中删除这条记录',
         idempotency_key: resolveKey,
       }),
     }, '这条情绪还没有结束。');
@@ -469,6 +470,7 @@ export function AffectDetail({
             <div><span>来自</span><b>{sources.length ? sources.join('、') : '有来源的记录'}</b></div>
             <div><span>开始</span><b>{formatDate(component.started_at)}</b></div>
             <div><span>持续</span><b>{continuityInfo(component.episode_started_at, component.active_day_continuity, component.continuity_text)}</b></div>
+            {typeof component.effective_intensity === 'number' && <div><span>当前强度</span><b>{component.effective_intensity.toFixed(2)} / 1</b></div>}
             <div><span>最近变化</span><b>{formatDate(component.last_reinforced_at || component.updated_at)}</b></div>
             <div><span>衰减</span><b>{decay.text}</b><span className="affect-decay-track" aria-label={`情绪余韵大致还剩 ${decay.width}%`}><i style={{ width: `${decay.width}%` }} /></span></div>
           </div>
@@ -477,8 +479,11 @@ export function AffectDetail({
             <p>{naturalText(renderer, '当前没有额外的自然语言情绪尾段。')}</p>
           </details>
           <button type="button" className="affect-correction-toggle" onClick={() => setCorrectionOpen(value => !value)} aria-expanded={correctionOpen}>
-            <span>这里识别偏了？</span><span aria-hidden="true">{correctionOpen ? '收起' : '展开'}</span>
+            <span>修改这条心情</span><span aria-hidden="true">{correctionOpen ? '收起' : '展开'}</span>
           </button>
+          <button type="button" className="affect-resolve-button" onClick={() => void resolve()} disabled={busy}>删除这条心情</button>
+          <p className="affect-form-hint">删除后，这条心情和理由会退出当前影响；历史记录保留。</p>
+          {error && <p className="affect-form-error" role="alert">{error}</p>}
           {correctionOpen && (
             <div className="affect-correction-form">
               <p className="affect-form-hint">这会留下一条人类伙伴的纠错记录，并保留原先识别作为参考。</p>
@@ -491,9 +496,7 @@ export function AffectDetail({
               </div>
               <p className="affect-form-hint">半衰期是情绪强度自然衰减到一半的大致时间，并不是到点立刻消失。</p>
               <label>想补充的话（可选）<textarea value={sourceText} onChange={event => setSourceText(event.target.value)} maxLength={1000} rows={2} placeholder="比如：我其实是在担心，不是生气。" /></label>
-              {error && <p className="affect-form-error" role="alert">{error}</p>}
               <div className="affect-form-actions"><button type="button" className="affect-secondary-button" onClick={() => setCorrectionOpen(false)} disabled={busy}>先不改</button><button type="button" className="affect-primary-button" onClick={() => void correct()} disabled={busy}>{busy ? '保存中…' : '保存这次纠正'}</button></div>
-              <button type="button" className="affect-resolve-button" onClick={() => void resolve()} disabled={busy}>结束这条情绪</button>
             </div>
           )}
         </div>
@@ -555,7 +558,7 @@ function AffectTools({
   };
   const deletePreset = async (preset: Preset) => {
     if (isBuiltinPreset(preset)) return;
-    if (!window.confirm(`删除“${preset.label} · ${presetReason(preset)}”这份有理由预设？已发生的记录会保留。`)) return;
+    if (!(await confirmDialog({ title: '删除预设', message: `删除“${preset.label} · ${presetReason(preset)}”这份有理由预设？已发生的记录会保留。`, confirmText: '删除', danger: true }))) return;
     setWorking(true); setError('');
     try {
       const response = await fetch(`${getApiBase()}/api/affect/presets/${encodeURIComponent(preset.preset_id)}`, { method: 'DELETE' });
@@ -893,7 +896,7 @@ export default function AffectBoard({ open, onClose }: Props) {
               {page === 'resonance' && <div className="affect-management-card"><div><span className="affect-checkin-icon" aria-hidden="true">⚙️</span><div><b>管理心情预设</b><small>预设只在这里编辑、新增或隐藏；真正上报请点人类伙伴消息头像下方的心形＋。</small></div></div><button type="button" className="affect-secondary-button" onClick={() => setToolsOpen(true)} disabled={busy}>打开管理</button></div>}
             </>}
           </div>
-          <footer className="affect-board-footer">{page === 'self' ? '当前活跃日的前景心情参与主位；跨日余韵和轻微感受保留在背景，以无理由的短描述进入上下文。' : page === 'resonance' ? '识别与共振传递彼此独立；关闭传递也能在这里检查识别结果。' : '未完心绪由 Open Loop 独立保存；这里仅展示生命周期，不把它当作情绪或记忆事实。'}</footer>
+          <footer className="affect-board-footer">{page === 'self' ? '有效强度足够的前景心情参与主位并随半衰期自然淡出；跨日延续会标注来源日，较弱或其余余韵保留在背景，以无理由的短描述进入上下文。' : page === 'resonance' ? '识别与共振传递彼此独立；关闭传递也能在这里检查识别结果。' : '未完心绪由 Open Loop 独立保存；这里仅展示生命周期，不把它当作情绪或记忆事实。'}</footer>
         </section>
       </div>
       {selected && <AffectDetail component={selected} renderer={contextRenderer} onClose={() => setSelected(null)} onRefresh={load} />}

@@ -58,6 +58,7 @@ logger = logging.getLogger(__name__)
 from shared_state import _latest_session_id, _latest_persona_prompt, _mirrow_page_visible, _mirrow_page_last_seen, _music_mode_active, _last_user_message_time, _pending_tasks, _pending_tasks_lock, set_latest_session_id, set_latest_persona_prompt, set_mirrow_page_visible, set_mirrow_page_last_seen, set_music_mode_active, set_last_user_message_time, set_phone_browse_paused, set_phone_browse_mode, get_phone_browse_mode, get_latest_session_id, get_active_session_id, get_latest_persona_prompt, get_mirrow_page_visible, get_mirrow_page_last_seen, get_music_mode_active, get_last_user_message_time, get_mobile_connected, set_last_private_chat_time, get_last_private_chat_time, set_wander_manager, get_wander_manager, get_last_wb_detection_date, set_last_wb_detection_date, get_wb_detection_ampm, set_wb_detection_ampm, get_session_op_lock, get_allowed_ips, set_allowed_ips, get_task_last_success, set_task_last_success, get_task_fail_count, incr_task_fail_count, _task_fail_count, get_task_last_error, set_task_last_error, get_cron_last_success, set_cron_last_success, get_cron_last_error, set_cron_last_error, get_last_reminder_injected_at, set_last_reminder_injected_at, get_recently_active_sessions, add_recently_active_session, discard_recently_active_session, _task_last_success, _task_last_error, _cron_last_success, _cron_last_error, _recently_active_sessions, get_context_scheduler, set_context_scheduler, get_scheduler, set_scheduler, set_on_topic_ended_callback
 from mobile_relay import get_mobile_relay_hub
 _diary_injected_date: str = ''
+_diary_source_audit_due = True
 _recent_messages: dict = {}
 _async_task_refs: set = set()
 
@@ -274,6 +275,9 @@ async def _run_tracked_once(task_id: str, coro, timeout: float=None, *, propagat
                 t['progress_visible'] = activation.started
             if getattr(e, 'failure_stage', '') in {'cognition', 'auxiliary'}:
                 t['failure_stage'] = e.failure_stage
+            if task_id == 'memory_v2_online_ingest':
+                from day_end_scheduling import memory_failure_metadata
+                t.update(memory_failure_metadata(e))
             if task_id == 'diary_backfill' and getattr(e, 'failed_dates', None):
                 t['failed_dates'] = list(e.failed_dates)
             _pending_tasks[task_id] = t
@@ -401,12 +405,20 @@ def _record_reminder_injected():
     from datetime import datetime as dt
     set_last_reminder_injected_at(dt.now().isoformat())
 
-async def _backfill_missing_diaries(max_days: int=30) -> int:
+async def _backfill_missing_diaries(max_days: int=30, *, closing_date: str='') -> int:
     """补全最近 max_days 天内缺失的日记；失败会传给任务追踪层。"""
     from event_chronicle import get_global_chronicle, generate_diary_entry
     from silicon_perception.analysis.daily_summary import build_sentinel_diary_section
     from topic_end_maintenance import backfill_missing_diaries
+    global _diary_source_audit_due
     chronicle = get_global_chronicle()
+    verify_dates = None
+    if closing_date and not _diary_source_audit_due:
+        from day_end_issues import read
+        verify_dates = {
+            t['date'] for t in read()['tasks'].values()
+            if t.get('lane') == 'diary_backfill' and t.get('status') in ('running', 'error')
+        }
 
     def report_review(dates):
         task = _pending_tasks.get('diary_backfill')
@@ -421,7 +433,10 @@ async def _backfill_missing_diaries(max_days: int=30) -> int:
                 record_task(date, 'diary_backfill', 'completed')
         except Exception:
             logger.warning('日记补全成功回执保存失败', exc_info=True)
-    return await backfill_missing_diaries(chronicle=chronicle, generate_diary=generate_diary_entry, flash_llm_func=call_llm_flash_for_long_text, build_sentinel_summary=build_sentinel_diary_section, max_days=max_days, logger=logger, on_review_required=report_review, on_date_completed=report_completed)
+    generated = await backfill_missing_diaries(chronicle=chronicle, generate_diary=generate_diary_entry, flash_llm_func=call_llm_flash_for_long_text, build_sentinel_summary=build_sentinel_diary_section, max_days=max_days, logger=logger, on_review_required=report_review, on_date_completed=report_completed, closing_date=closing_date, verify_dates=verify_dates)
+    if verify_dates is None:
+        _diary_source_audit_due = False
+    return generated
 
 def _memory_v2_online_task_running() -> bool:
     return _memory_v2_online_task is not None and (not _memory_v2_online_task.done())
@@ -494,7 +509,7 @@ async def _run_memory_v2_online_ingest(
         safe["event_count"],
         safe["refresh_status"],
     )
-    if trigger != "startup":
+    if safe.get("status") in {"processed", "up_to_date"}:
         try:
             from memory_v2.online_ingest import configuration_from_environment
             from memory_v2.period_service import run_due_period_updates
@@ -502,9 +517,11 @@ async def _run_memory_v2_online_ingest(
 
             cfg = configuration_from_environment()
             if cfg is not None:
+                remaining_unsettled = tuple(safe.get("remaining_unsettled_active_dates") or ())
+                period_cutoff = min((cutoff, *remaining_unsettled))
                 period_receipt = await run_due_period_updates(
                     cfg.memory_db_path,
-                    reference_date=cutoff,
+                    reference_date=period_cutoff,
                     max_candidates_per_kind=4,
                 )
                 if period_receipt.get("committed_summary_ids"):
@@ -512,12 +529,30 @@ async def _run_memory_v2_online_ingest(
                         refresh_context_shadow_for_source_commit,
                         (cfg.memory_db_path, cfg.authority_db_path),
                     )
-                logger.info(
-                    "Memory V2 due periods: status=%s reference=%s calls=%s committed=%s",
-                    period_receipt.get("status"),
-                    cutoff,
+                period_status = str(period_receipt.get("status") or "")
+                blocked_by_kind = period_receipt.get("blocked_by_kind") or {}
+                errors_by_kind = period_receipt.get("errors_by_kind") or {}
+                safe["period_updates"] = {
+                    "status": period_status,
+                    "reference_date": period_cutoff,
+                    "model_calls": period_receipt.get("model_calls", 0),
+                    "committed_count": len(period_receipt.get("committed_summary_ids") or ()),
+                    "blocked_by_kind": blocked_by_kind,
+                    "errors_by_kind": errors_by_kind,
+                }
+                log_fn = (
+                    logger.warning
+                    if period_status in {"blocked", "updated_with_blocked", "error", "partial_error"}
+                    else logger.info
+                )
+                log_fn(
+                    "Memory V2 due periods: status=%s reference=%s calls=%s committed=%s blocked=%s errors=%s",
+                    period_status,
+                    period_cutoff,
                     period_receipt.get("model_calls", 0),
                     len(period_receipt.get("committed_summary_ids") or ()),
+                    blocked_by_kind,
+                    errors_by_kind,
                 )
         except Exception as exc:
             logger.warning("Memory V2 due period updates failed (%s)", type(exc).__name__)
@@ -583,7 +618,7 @@ async def _on_topic_ended(session_id: str, trigger_type: str='auto', start_time:
     """
     global _last_topic_end_ts
     _last_topic_end_ts = datetime.now().strftime('%Y-%m-%d %H:%M:%S')
-    if trigger_type in ('manual', 'covenant'):
+    if trigger_type == 'manual':
         try:
             wander_manager.set_user_status('sleeping', '', source='topic_end')
         except Exception:
@@ -631,12 +666,12 @@ async def _on_topic_ended(session_id: str, trigger_type: str='auto', start_time:
         DailyAggregator(get_store()).aggregate(topic_date)
     agg_task = asyncio.create_task(_run_tracked('daily_aggregation', asyncio.to_thread(_agg_topic_date), timeout=60, propagate=True, source_date=topic_date))
 
-    async def _backfill_after_agg():
+    async def _backfill_other_dates():
+        if daily_close_eligible:
+            return await _backfill_missing_diaries(closing_date=topic_date)
         await agg_task
-        if diary_task is not None:
-            await asyncio.shield(diary_task)
         return await _backfill_missing_diaries()
-    asyncio.create_task(_run_tracked('diary_backfill', _backfill_after_agg(), timeout=300 if daily_close_eligible else 120, source_date=topic_date))
+    asyncio.create_task(_run_tracked('diary_backfill', _backfill_other_dates(), timeout=300 if daily_close_eligible else 120, source_date=topic_date))
     diary_task = None
     social_task = None
     if daily_close_eligible and daily_chronicle is not None:
@@ -667,13 +702,16 @@ async def _on_topic_ended(session_id: str, trigger_type: str='auto', start_time:
                     raise RuntimeError(f'朋友圈收尾缺少当日日记: {topic_date}')
                 material = daily_diary_material(entry, topic_date)
                 before_sources = material['source_snapshot']
+                import asyncio as _asyncio
+                from topic_end_social_feed import read_daily_social_context
+                affect_self, open_loops_text = await _asyncio.to_thread(read_daily_social_context, session_id)
 
                 async def verify_before_commit():
+                    from social_feed.daily_output import verify_material
                     current_entry = daily_chronicle.get_diary_entry_by_date(topic_date)
-                    if await _has_active_topics() or current_entry is None or current_entry.id != entry.id or (current_entry.content != entry.content) or (source_snapshot(topic_date) != before_sources):
-                        raise RuntimeError('朋友圈决策期间日记或原料变化，等待重新收尾')
-                return dict(diary_content=entry.content, current_body_facts=material['current_body_facts'], diary_body_updated=material['body_updated'], before_commit=verify_before_commit)
-            result = await decide_daily_social_post(target_date=topic_date, prepare_diary=prepare_diary, diary_content='', persona_prompt=_latest_persona_prompt or '你是 AI。', flash_llm_func=call_llm_flash_for_long_text, store=get_social_feed_store(), on_notification=lambda moment_id: _emit_ui_notification(session_id, moment_id, None, event_type='social_feed_update', content='💌 AI 发了一条共域动态'))
+                    verify_material(entry, current_entry, before_sources, source_snapshot(topic_date), await _has_active_topics())
+                return dict(diary_content=entry.content, current_body_facts=material['current_body_facts'], diary_body_updated=material['body_updated'], affect_self=affect_self, open_loops=open_loops_text, before_commit=verify_before_commit)
+            result = await decide_daily_social_post(target_date=topic_date, prepare_diary=prepare_diary, diary_content='', persona_prompt=get_latest_persona_prompt() or '你是 AI。', flash_llm_func=call_llm_flash_for_long_text, store=get_social_feed_store(), on_notification=lambda moment_id: _emit_ui_notification(session_id, moment_id, None, event_type='social_feed_update', content='💌 AI 发了一条共域动态'))
             logger.info('每日朋友圈收尾完成: date=%s action=%s replay=%s', topic_date, result.get('action'), bool(result.get('idempotent_replay')))
         social_task = asyncio.create_task(_run_tracked('social_feed_summary', _social_feed_after_diary(), timeout=180, source_date=topic_date))
     asyncio.create_task(_run_tracked('unified_analysis', _run_unified_post_topic_analysis(session_id, topic_date, habit_task=habit_task), timeout=420, source_date=topic_date))
@@ -983,12 +1021,10 @@ async def startup_event():
         print(f'情绪 quiet checkpoint 定时器启动失败（非关键）: {e}', flush=True)
     if BEHAVIOR_SCHEDULER_AVAILABLE:
         try:
-            from main_model_profiles import DEFAULT_PROFILE_ID, resolve_startup_profile
+            from main_model_profiles import resolve_startup_profile
             _main_profile = resolve_startup_profile()
-            if not _main_profile.available and _main_profile.id == DEFAULT_PROFILE_ID:
-                raise RuntimeError('没有可用的主聊天模型配置，请先检查 .env 中的 provider key')
-            behavior_scheduler = init_global_scheduler(call_llm_func=call_llm_for_behavior, glm_api_key=GLM_API_KEY, glm_api_url=GLM_API_URL, glm_model=GLM_MODEL, chrome_user_data=CHROME_USER_DATA, camera_device_name=CAMERA_DEVICE_NAME, use_agent_tools=True, llm_provider='deepseek', llm_api_key=DEEPSEEK_FLASH_API_KEY or DEEPSEEK_API_KEY, llm_base_url=(DEEPSEEK_FLASH_API_URL or DEEPSEEK_API_URL).rsplit('/v1', 1)[0] if '/v1' in (DEEPSEEK_FLASH_API_URL or DEEPSEEK_API_URL) else 'https://api.deepseek.com', llm_model=DEEPSEEK_FLASH_MODEL, pro_api_key=_main_profile.api_key, pro_model=_main_profile.model, pro_base_url=_main_profile.base_url, pro_provider=_main_profile.provider, pro_profile_id=_main_profile.id, pro_profile_label=_main_profile.label, pro_supports_vision=_main_profile.supports_vision)
-            print(f'行为调度器初始化成功 (主聊天: {_main_profile.label}; 内部 Flash 独立)')
+            behavior_scheduler = init_global_scheduler(call_llm_func=call_llm_for_behavior, glm_api_key=GLM_API_KEY, glm_api_url=GLM_API_URL, glm_model=GLM_MODEL, chrome_user_data=CHROME_USER_DATA, camera_device_name=CAMERA_DEVICE_NAME, use_agent_tools=True, llm_provider='deepseek', llm_api_key=DEEPSEEK_FLASH_API_KEY or DEEPSEEK_API_KEY, llm_base_url=(DEEPSEEK_FLASH_API_URL or DEEPSEEK_API_URL).rsplit('/v1', 1)[0] if '/v1' in (DEEPSEEK_FLASH_API_URL or DEEPSEEK_API_URL) else 'https://api.deepseek.com', llm_model=DEEPSEEK_FLASH_MODEL, pro_api_key=_main_profile.api_key if _main_profile else None, pro_model=_main_profile.model if _main_profile else None, pro_base_url=_main_profile.base_url if _main_profile else None, pro_provider=_main_profile.provider if _main_profile else None, pro_profile_id=_main_profile.id if _main_profile else '', pro_profile_label=_main_profile.label if _main_profile else '', pro_supports_vision=_main_profile.supports_vision if _main_profile else False)
+            print(f"行为调度器初始化成功 (主聊天: {_main_profile.label if _main_profile else '待选择'}; 内部 Flash 独立)")
             from shared_state import set_behavior_scheduler_available
             set_behavior_scheduler_available(True)
         except Exception as e:
@@ -1103,9 +1139,11 @@ async def startup_event():
             from wander_manager.user_tracking_service import UserTrackingService
             UserTrackingService.set_mirrow_check_callback(_is_mirrow_frontend_active)
             try:
-                from settings_manager import get_setting
-                _wander_on = get_setting('wander_enabled')
-                _wander_on = True if _wander_on is None else bool(_wander_on)
+                from settings_manager import get_settings
+                from setup_wizard import default_autonomous_enabled
+                _all_settings = get_settings()
+                _wander_on = _all_settings.get('wander_enabled')
+                _wander_on = default_autonomous_enabled(_all_settings) if _wander_on is None else bool(_wander_on)
             except Exception:
                 _wander_on = True
             if _wander_on:
@@ -2015,6 +2053,8 @@ from routers.config_router import router as config_router
 app.include_router(config_router)
 from api_sources.router import router as api_sources_router
 app.include_router(api_sources_router)
+from routers.setup_router import router as setup_router
+app.include_router(setup_router)
 from routers.social_feed_router import router as social_feed_router
 app.include_router(social_feed_router)
 from routers.social_sites_router import router as social_sites_router
@@ -2425,6 +2465,7 @@ async def chat(request: Request, message: Optional[str]=Form(None), model: str=F
             await _sop_lock.acquire()
             _sop_lock_owned = True
             scheduler_message_id = user_message_id or getattr(user_msg, 'id', '') or f'user_{now_iso()}'
+            _http_wander_lease = wander_manager.begin_foreground_turn() if wander_manager else None
             try:
                 from chat_image_retention import images_for_turn
                 _http_retained = await images_for_turn(session_id, scheduler_message_id, getattr(context_result, 'recalled_images', fallback_recalled_images))
@@ -2432,6 +2473,9 @@ async def chat(request: Request, message: Optional[str]=Form(None), model: str=F
             except Exception:
                 _turn_guard.fail(_http_turn_claim)
                 raise
+            finally:
+                if wander_manager and _http_wander_lease:
+                    wander_manager.end_foreground_turn(_http_wander_lease)
             reply_content = scheduler_result.final_response
             tool_calls = scheduler_result.tool_calls
             need_user_input = scheduler_result.need_user_input
@@ -2576,7 +2620,15 @@ async def websocket_behavior_chat(websocket: WebSocket):
     _receiver_task = asyncio.create_task(_ws_receiver())
     _focus_work = None
     _game_chat_work = None
+    _wander_fg_lease = None
     _active_ws_turn_claim = None
+
+    def _release_wander_fg():
+        nonlocal _wander_fg_lease
+        if _wander_fg_lease and wander_manager:
+            wander_manager.end_foreground_turn(_wander_fg_lease)
+        _wander_fg_lease = None
+
     try:
         while True:
             leave_work(_focus_work)
@@ -2584,6 +2636,7 @@ async def websocket_behavior_chat(websocket: WebSocket):
             from wander_manager import game_chat_gate
             game_chat_gate.leave_chat(_game_chat_work)
             _game_chat_work = None
+            _release_wander_fg()
             data = await _ws_queue.get()
             _active_ws_turn_claim = None
             if data is None:
@@ -2604,6 +2657,8 @@ async def websocket_behavior_chat(websocket: WebSocket):
                 _game_chat_work = None
                 await websocket.send_json({'error': str(error), 'code': 'admission_busy'})
                 continue
+            if wander_manager:
+                _wander_fg_lease = wander_manager.begin_foreground_turn()
             session_id = data.get('session_id')
             system_prompt = data.get('system_prompt')
             if system_prompt:
@@ -2925,6 +2980,7 @@ async def websocket_behavior_chat(websocket: WebSocket):
                 _focus_work = None
                 game_chat_gate.leave_chat(_game_chat_work)
                 _game_chat_work = None
+                _release_wander_fg()
                 behavior_scheduler.clear_status_callback_if(status_callback)
                 from chat_turn_outcome import finalize_chat_turn
                 turn_status = finalize_chat_turn(_turn_guard, _ws_turn_claim, result, session_id=session_id, turn_id=scheduler_message_id, persisted=bool(assistant_msg))
@@ -2960,6 +3016,7 @@ async def websocket_behavior_chat(websocket: WebSocket):
         leave_work(_focus_work)
         from wander_manager import game_chat_gate
         game_chat_gate.leave_chat(_game_chat_work)
+        _release_wander_fg()
         if _receiver_task and (not _receiver_task.done()):
             _receiver_task.cancel()
             try:
@@ -2974,10 +3031,17 @@ async def websocket_behavior_chat(websocket: WebSocket):
             set_phone_browse_paused(False)
 
 @app.post('/api/voice/stt')
-async def voice_stt_endpoint(file: UploadFile=File(...)):
+async def voice_stt_endpoint(file: UploadFile=File(...), async_native: bool=False, duration: float=0):
     """语音 STT — REST 风格（AionsHome 同款），POST FormData WAV → 三路并行分析 → JSON 结果"""
     import hashlib as _hashlib
     audio_bytes = await file.read()
+    if async_native:
+        from main_model_profiles import get_main_model_profiles
+        profile_id = getattr(behavior_scheduler, 'main_model_profile_id', '') if behavior_scheduler and behavior_scheduler.use_agent_tools else ''
+        profile = get_main_model_profiles().get(profile_id)
+        if profile and profile.available and profile.supports_audio:
+            from voice_manager.transcription_jobs import stage
+            return await stage(audio_bytes, max(0, min(duration, 60)))
     voice_hash = _hashlib.md5(audio_bytes).hexdigest()[:12]
     user_voice_dir = _os.path.join(_os.path.dirname(_os.path.abspath(__file__)), 'voice_manager', 'output', 'user')
     _os.makedirs(user_voice_dir, exist_ok=True)
@@ -4164,10 +4228,10 @@ async def _push_sentinel_message(payload: dict):
     checkup_parse_error = str(payload.get('checkup_parse_error') or '')
     if checkup_request is not None and (not checkup_parse_error):
         try:
-            from proactive_checkup import schedule_request
-            checkup_call, _ = await schedule_request(checkup_request)
+            from proactive_checkup import schedule_request, record_list
+            checkup_call, _ = await schedule_request(checkup_request, session_id=payload.get('session_id') or _latest_session_id or '')
             if checkup_call is not None:
-                tool_calls.append(checkup_call)
+                tool_calls.extend(record_list(checkup_call))
         except Exception as exc:
             logger.warning('[PUSH_SENTINEL] 定时查岗安排失败: %s', type(exc).__name__)
     target_session = payload.get('session_id') or _latest_session_id

@@ -99,7 +99,8 @@
 }
 
 .day-end-issues-hint,
-.day-end-issues-error {
+.day-end-issues-error,
+.day-end-issues-notice {
   margin: 12px 20px;
   font-size: 13px;
   line-height: 1.6;
@@ -110,6 +111,14 @@
   color: var(--ms-danger, #c2415a);
   background: var(--ms-danger-bg, rgba(255, 236, 240, 0.92));
   border: 1px solid rgba(194, 65, 90, 0.28);
+  border-radius: 10px;
+  padding: 8px 12px;
+}
+
+.day-end-issues-notice {
+  color: var(--ms-success, #159972);
+  background: rgba(21, 153, 114, 0.1);
+  border: 1px solid rgba(21, 153, 114, 0.28);
   border-radius: 10px;
   padding: 8px 12px;
 }
@@ -164,6 +173,34 @@
   font-family: var(--ms-mono, monospace);
   font-size: 11px;
   margin: 8px 0;
+}
+
+.day-end-issues-list .day-end-issues-retry-hint {
+  font-size: 12.5px;
+  line-height: 1.55;
+  color: var(--ms-ink-soft, #66768e);
+  margin: 8px 0 0;
+}
+
+.day-end-issues-list article > .day-end-issues-actions {
+  display: flex;
+  flex-wrap: wrap;
+  justify-content: flex-start;
+  align-items: center;
+  gap: 8px;
+  margin-top: 10px;
+}
+
+.day-end-issues-panel .day-end-issues-retry-btn {
+  border-color: rgba(18, 169, 196, 0.45);
+  background: rgba(236, 251, 253, 0.94);
+  color: var(--ms-cyan-deep, #0e8ba3);
+  font-weight: 600;
+}
+
+.day-end-issues-panel .day-end-issues-retry-btn:hover:not(:disabled) {
+  border-color: rgba(14, 139, 163, 0.65);
+  background: rgba(218, 246, 251, 0.98);
 }
 
 .day-end-issues-panel footer {

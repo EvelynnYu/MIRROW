@@ -38,13 +38,21 @@ def main():
         keys = ['C', 'C#', 'D', 'D#', 'E', 'F', 'F#', 'G', 'G#', 'A', 'A#', 'B']
         dominant_key = keys[int(np.argmax(chroma_mean))]
 
+        try:
+            from .structure_analyzer import analyze_audio_structure
+        except ImportError:
+            from structure_analyzer import analyze_audio_structure
+        structured = analyze_audio_structure(y, sr)
+
         seg_count = 6
-        seg_len = len(rms) // seg_count
+        seg_len = max(1, len(rms) // seg_count)
         segments = []
         for i in range(seg_count):
-            seg = rms[i * seg_len:(i + 1) * seg_len]
-            t0 = float(times_rms[i * seg_len])
-            t1 = float(times_rms[min((i + 1) * seg_len - 1, len(times_rms) - 1)])
+            start_i = min(i * seg_len, len(rms) - 1)
+            end_i = len(rms) if i == seg_count - 1 else min((i + 1) * seg_len, len(rms))
+            seg = rms[start_i:end_i]
+            t0 = float(times_rms[start_i])
+            t1 = float(times_rms[max(start_i, end_i - 1)])
             segments.append({
                 "start": round(t0, 1), "end": round(t1, 1),
                 "avgEnergy": round(float(np.mean(seg)), 4),
@@ -74,8 +82,16 @@ def main():
 
         result = {
             "songId": song_id, "name": song_name, "artist": song_artist,
-            "duration": round(duration, 1), "bpm": round(float(tempo)),
-            "key": dominant_key, "segments": segments,
+            "duration": round(duration, 1),
+            "bpm": structured.get("bpm") or round(float(tempo)),
+            "key": structured.get("key") or dominant_key,
+            "key_confidence": structured.get("key_confidence", 0.0),
+            "climax_sec": structured.get("climax_sec"),
+            "climax_ratio": structured.get("climax_ratio"),
+            "structure": structured.get("structure") or [],
+            "texture": structured.get("texture") or {},
+            "structure_summary": structured.get("structure_summary") or "",
+            "segments": segments,
             "spectrogram": str(img_path),
         }
         result_file.write_text(json.dumps(result, ensure_ascii=False, indent=1))

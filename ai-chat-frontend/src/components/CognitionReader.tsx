@@ -5,6 +5,7 @@ import CognitionMaintenance from './CognitionMaintenance';
 import { ReadingBody } from './CognitionReadingBody';
 export { ReadingBody } from './CognitionReadingBody';
 import { entityLabel, readingTitle, EntityIdentityDetails, type ReadingEntity } from './entityReadingNames';
+import { confirmDialog } from './ConfirmDialog';
 
 type Book = 'self' | 'other' | 'world';
 type Entry = CognitionDraft & { name: string; body: string; unread?: boolean; category?: string; keywords: string[]; subject_id: string; core?: boolean; source?: string; updated_at?: string; scope?: string; basis?: string; state?: string; expires_at?: string };
@@ -41,7 +42,7 @@ export default function CognitionReader({ book, interest = '', entryIds, initial
   useEffect(() => {
     let active = true;
     setLoading(true); setError('');
-    cognitionRequest(`/books/${book}`).then(data => {
+    cognitionRequest(`/books/${book}?compact=1`).then(data => {
       if (!Array.isArray(data.entries)) throw new Error('书籍目录读取未确认，请重试');
       if (active) {
         setEntries(data.entries);
@@ -50,7 +51,7 @@ export default function CognitionReader({ book, interest = '', entryIds, initial
       }
     }).catch(e => { if (active) setError(e.message); }).finally(() => { if (active) setLoading(false); });
     setIdentityError(false);
-    cognitionRequest('/other').then(data => {
+    cognitionRequest('/other?entities_only=1').then(data => {
       if (!active) return;
       const details = data.entities as Record<string,ReadingEntity>;
       setEntityDetails(details);
@@ -80,12 +81,13 @@ export default function CognitionReader({ book, interest = '', entryIds, initial
       .some(value => value.toLocaleLowerCase().includes(query.toLocaleLowerCase())))
   ) : [];
   function markDirty(value: boolean) { setDirty(value); onDirtyChange(value); }
-  function leaveEdit() {
-    if (dirty && !window.confirm('放弃尚未保存的修改？')) return;
+  async function leaveEdit() {
+    if (dirty && !(await confirmDialog({ title: '放弃修改', message: '放弃尚未保存的修改？', confirmText: '放弃', danger: true }))) return;
     markDirty(false); setEditing(false); setDraft(null);
   }
   async function removeEntry() {
-    if (!selected || !['self', 'world'].includes(book) || !window.confirm(`确定删除「${selected.name}」？`)) return;
+    if (!selected || !['self', 'world'].includes(book)) return;
+    if (!(await confirmDialog({ title: '删除条目', message: `确定删除「${selected.name}」？`, confirmText: '删除', danger: true }))) return;
     try {
       const data = await cognitionRequest(`/books/${book}/${encodeURIComponent(selected.name)}`, {revision:selected.revision}, 'DELETE');
       if (data.status !== 'deleted') throw new Error('删除未确认，请刷新核对');
@@ -119,7 +121,7 @@ export default function CognitionReader({ book, interest = '', entryIds, initial
       {loading && <p role="status">正在翻开书页…</p>}
       {book === 'other' && identityError && <p role="status">最新人物称呼暂时无法读取，当前显示原词条。<button onClick={()=>setGeneration(n=>n+1)}>重试称呼读取</button></p>}
       {error && <p role="alert">{error}<button onClick={() => setGeneration(n => n + 1)}>重试</button></p>}
-      {!loading && !error && visible.length === 0 && emptyOtherEntities.length === 0 && <div className="wb-empty-state"><span className="wb-empty-icon">📖</span><p>{entries.length ? '没有匹配的条目' : '还没有内容'}</p></div>}
+      {!loading && !error && visible.length === 0 && emptyOtherEntities.length === 0 && <div className="wb-empty-state"><span className="wb-empty-icon">📖</span><p>{entries.length ? '没有匹配的条目' : ({ self: '自我书还没有词条，会随日常对话和日结沉淀生长。', other: '他者书还没有词条，会随你们相处逐渐记录对你的认识。', world: '世界书还没有词条，会记录你们共同经历的长期脉络。' }[book])}</p></div>}
       {[...groups].map(([category, items]) => <div className="wb-group" key={category}><h3 className="wb-group-title">{book === 'other' ? entities[category] || category : category}</h3>{items.map(entry => <button className={`wb-entry-item ${selected?.name === entry.name ? 'active' : ''}`} key={entry.name} onClick={() => { setSelected(entry); setHistory(false); setNotice(''); }}><span className="wb-entry-name">{titleOf(entry)}{entry.unread&&<span className="cognition-unread-dot" aria-label="未读更新">●</span>}</span><small>{entry.updated_at ? new Date(entry.updated_at).toLocaleDateString('zh-CN') : entry.core ? '核心认识' : ''}</small></button>)}</div>)}
       {!loading && !error && emptyOtherEntities.map(([id, entity]) => <div className="wb-group" key={id}>
         <h3 className="wb-group-title">{entityLabel(entity)}</h3>
@@ -130,7 +132,7 @@ export default function CognitionReader({ book, interest = '', entryIds, initial
     </aside>
     <section className="reading-detail">
       {(selected || editing) ? <>
-        <button className="reading-mobile-back" onClick={() => { if (editing) leaveEdit(); else setSelected(null); }}>← 返回目录</button>
+        <button className="reading-mobile-back" onClick={() => { if (editing) void leaveEdit(); else setSelected(null); }}>← 返回目录</button>
         <article className="wb-entry-reader">
           <div className="entry-titlebar">
             {editing && draft ? <input aria-label="标题" placeholder="标题" value={draft.name} onChange={e => change({name:e.target.value})} /> : <h2 className="wb-entry-title">{selected && titleOf(selected)}</h2>}
@@ -141,7 +143,7 @@ export default function CognitionReader({ book, interest = '', entryIds, initial
             {book === 'other' && draft.revision === 'new' && <label>关于谁<select value={draft.subject_id} onChange={e => change({subject_id:e.target.value})}>{Object.entries(entities).filter(([id]) => !['k','shared','unknown'].includes(id)).map(([id,label]) => <option key={id} value={id}>{label}</option>)}</select></label>}
             <textarea className="entry-inline-text" aria-label="内容" placeholder="写下内容…" value={draft.body} onChange={e => change({body:e.target.value})} />
             <label className="entry-keyword-editor">关键词<input aria-label="关键词" placeholder="用逗号分开" value={keywordText} onChange={e => {setKeywordText(e.target.value); markDirty(true);}} /></label>
-            <button className="entry-cancel" disabled={saving} onClick={leaveEdit}>取消</button>
+            <button className="entry-cancel" disabled={saving} onClick={() => { void leaveEdit(); }}>取消</button>
           </> : selected && <>
           <div className="reading-tags">{selected.category && <span>{selected.category}</span>}{selected.core && <span>核心</span>}{book === 'other' && <span>AI 对 {entities[selected.subject_id] || selected.subject_id} 的认识</span>}{selected.state === 'inactive' && <span>已停用</span>}</div>
           <ReadingBody body={selected.body} />

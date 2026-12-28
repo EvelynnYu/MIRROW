@@ -26,6 +26,9 @@ public class MainActivity extends BridgeActivity {
     @Override protected void onNewIntent(Intent intent) {
         super.onNewIntent(intent);
         com.mirrow.app.miband.MiBandLocalImport.consume(this);
+        if (IncomingSharePolicy.capture(this, intent)) {
+            com.mirrow.app.plugins.MobileToolPlugin.notifyIncomingShare();
+        }
     }
     private static final int REQUEST_AUDIO = 100;
     private static final int REQUEST_LEGACY_IMAGE_STORAGE = 101;
@@ -41,6 +44,9 @@ public class MainActivity extends BridgeActivity {
         this.initialPlugins.add(com.mirrow.app.plugins.MiBandPlugin.class);
         super.onCreate(savedInstanceState);
         fileChooserController = new CameraFileChooserController(this);
+        if (IncomingSharePolicy.capture(this, getIntent())) {
+            com.mirrow.app.plugins.MobileToolPlugin.notifyIncomingShare();
+        }
 
         // 启动原生 relay Service（前台保活，替代 Capacitor WebView WebSocket）
         Intent relayIntent = new Intent(this, MirrowRelayService.class);

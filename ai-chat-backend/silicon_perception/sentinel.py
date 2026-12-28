@@ -95,14 +95,18 @@ class SiliconSentinel:
         self._current_phone_pkg: Optional[str] = None   # 当前手机 session app
         self._pc_session_start: Optional[str] = None
         self._phone_session_start: Optional[str] = None
-        # 从 settings.json 恢复开关状态（重启不丢失）
+        # 从 settings.json 恢复开关状态（重启不丢失；既有环境默认开启，全新部署默认暂停）
         try:
-            from settings_manager import get_setting
-            sentinel_cfg = get_setting("silicon_perception") or {}
+            from settings_manager import get_settings
+            from setup_wizard import default_autonomous_enabled
+            all_settings = get_settings()
+            sentinel_cfg = all_settings.get("silicon_perception") or {}
+            default_enabled = default_autonomous_enabled(all_settings)
         except Exception:
             sentinel_cfg = {}
+            default_enabled = True
         self._push_defer_seconds: int = sentinel_cfg.get("push_defer_seconds", 120)  # 延迟推送阈值
-        self._enabled = sentinel_cfg.get("enabled", True)
+        self._enabled = sentinel_cfg.get("enabled", default_enabled)
         self._gps_enabled = sentinel_cfg.get("gps_enabled", True)
         self._tick_interval = tick_interval  # 基础间隔
         self._hr_source: Optional[HeartRateSource] = None  # 在 _init_sources 中设置
@@ -331,16 +335,15 @@ class SiliconSentinel:
     def record_power_sleep_gap(self, *, slept_at: str = "", woke_at: str = "", wake_reason: str = "") -> None:
         """Reset stale pre-sleep snapshot deltas so S3/S4 gaps never cause false L1/L3 triggers."""
         self._deferred_push.clear()
-        if str(wake_reason or "") in {"scheduled", "alarm_early_wake"}:
-            try:
-                from .collection.raw_input_origin import get_input_origin_tracker
+        try:
+            from .collection.raw_input_origin import get_input_origin_tracker
 
-                get_input_origin_tracker().mark_unattended_power_resume(
-                    suppress_seconds=30.0,
-                    rollback_seconds=35.0,
-                )
-            except Exception:
-                pass
+            get_input_origin_tracker().mark_unattended_power_resume(
+                suppress_seconds=30.0,
+                rollback_seconds=35.0,
+            )
+        except Exception:
+            pass
         if self._current_pc_exe and self._pc_session_start and slept_at:
             try:
                 self._store.insert_app_session(
@@ -1178,7 +1181,7 @@ class SiliconSentinel:
             if self._last_snapshot.field_ts.get("remote_session"):
                 s.field_ts["remote_session"] = self._last_snapshot.field_ts["remote_session"]
 
-        # 手机姿态/运动/光线（SensorContextSource 1min，AionsHome 移植 2026-08-24）
+        # 手机姿态/运动/光线（SensorContextSource 1min，AionsHome 移植 2026-08-24，2026-12 对齐双光感）
         sc_dp = datapoints.get("sensor_context")
         if sc_dp and sc_dp.data:
             if sc_dp.data.get("available"):
@@ -1291,8 +1294,11 @@ class SiliconSentinel:
         """
         # 勿扰或未确认来源先于快照缺失；不能绕过发送准入。
         try:
-            from shared_state import should_suppress_proactive
+            from shared_state import should_suppress_proactive, get_last_calendar_reminder_age
             if should_suppress_proactive():
+                return True
+            cal_age = get_last_calendar_reminder_age()
+            if cal_age is not None and cal_age < 900:
                 return True
         except Exception:
             return True
@@ -1439,15 +1445,13 @@ class SiliconSentinel:
                 logger.warning(f"Sentinel: 延迟推送失败: {e}")
 
     async def _polish_message(self, template_msg: str, prompt_extra: str) -> Optional[str]:
-        """用 Flash 润色消息，保持 AI 的语气风格"""
-        prompt = f"""你是AI伴侣"AI"。哨兵系统检测到用户人类伙伴的异常状态，生成了以下关心消息模板：
+        """将哨兵感知事实交由 AI 按自身方式自然表达"""
+        prompt = f"""你是 AI。哨兵感知捕捉到了关于人类伙伴的一条状态变化：
 
-模板：{template_msg}
+感知摘要：{template_msg}
+补充事实：{prompt_extra}
 
-附加说明：{prompt_extra}
-
-请用你最自然的说话方式重新表达，保持语气：直白简洁、口语化、不说矫情话。如果用户可能不舒服，语气温柔但不夸张。
-只输出最终消息，不要前缀或解释。"""
+基于以上真实观测，用你自己此刻想对人类伙伴说的方式直接写一条消息正文，不附加前缀或解释。"""
         try:
             _st = get_truncation_limit("sentinel_tokens")
             result = await self._call_llm(prompt, temperature=0.6, max_tokens=_st if _st > 0 else 4096)

@@ -35,6 +35,9 @@ import androidx.camera.lifecycle.ProcessCameraProvider;
 import androidx.core.content.ContextCompat;
 import androidx.lifecycle.LifecycleOwner;
 
+import android.net.ConnectivityManager;
+import android.net.Network;
+import android.net.NetworkCapabilities;
 import com.getcapacitor.JSObject;
 import com.getcapacitor.Plugin;
 import com.getcapacitor.PluginCall;
@@ -42,10 +45,12 @@ import com.getcapacitor.PluginMethod;
 import com.getcapacitor.annotation.CapacitorPlugin;
 import com.mirrow.app.FloatingWidgetService;
 import com.mirrow.app.BuildConfig;
+import com.mirrow.app.IncomingSharePolicy;
 import com.mirrow.app.MainApplication;
 import com.mirrow.app.MirrowAccessibilityService;
 import com.mirrow.app.MirrowRelayService;
 import com.mirrow.app.PerceptionClock;
+import com.mirrow.app.network.AutoRoutePolicy;
 import com.mirrow.app.network.BackendEndpointPool;
 
 import com.google.common.util.concurrent.ListenableFuture;
@@ -75,15 +80,45 @@ public class MobileToolPlugin extends Plugin {
 
     // ⚡ 截图去重缓存——防止无障碍 takeScreenshot 返回 stale framebuffer
     private String _lastScreenshotHash = "";
+    private static volatile MobileToolPlugin activeInstance = null;
 
     @Override
     public void load() {
         Log.i(TAG, "MobileTool 插件已加载");
+        activeInstance = this;
         widgetPanel(getActivity().getIntent());
     }
 
     @Override protected void handleOnNewIntent(Intent intent) {
         widgetPanel(intent);
+        if (IncomingSharePolicy.capture(getContext(), intent)) {
+            notifyIncomingShare();
+        }
+    }
+
+    public static void notifyIncomingShare() {
+        MobileToolPlugin plugin = activeInstance;
+        if (plugin != null) {
+            plugin.notifyListeners("incomingShare", new JSObject(), true);
+        }
+    }
+
+    public static void notifyNetworkRouteChanged(
+        boolean hasWifi,
+        boolean hasCellular,
+        boolean hasVpn,
+        String preferredUrl,
+        String reason
+    ) {
+        MobileToolPlugin plugin = activeInstance;
+        if (plugin == null) return;
+        JSObject event = new JSObject();
+        event.put("hasWifi", hasWifi);
+        event.put("hasCellular", hasCellular);
+        event.put("hasVpn", hasVpn);
+        event.put("preferredUrl", preferredUrl == null ? "" : preferredUrl);
+        event.put("reason", reason == null ? "" : reason);
+        plugin.notifyListeners("networkRouteChanged", event, false);
     }
 
     private void widgetPanel(Intent intent) {
@@ -1199,6 +1234,61 @@ public class MobileToolPlugin extends Plugin {
                     result.put("content", url);
                     result.put("url", url);
                     result.put("success", true);
+                    break;
+                }
+
+                case "get_network_route_hint": {
+                    boolean hasWifi = false;
+                    boolean hasCellular = false;
+                    boolean hasVpn = false;
+                    try {
+                        ConnectivityManager cm = (ConnectivityManager) getContext().getSystemService(Context.CONNECTIVITY_SERVICE);
+                        if (cm != null) {
+                            Network active = cm.getActiveNetwork();
+                            if (active != null) {
+                                NetworkCapabilities caps = cm.getNetworkCapabilities(active);
+                                if (caps != null) {
+                                    hasWifi = caps.hasTransport(NetworkCapabilities.TRANSPORT_WIFI);
+                                    hasCellular = caps.hasTransport(NetworkCapabilities.TRANSPORT_CELLULAR);
+                                    hasVpn = caps.hasTransport(NetworkCapabilities.TRANSPORT_VPN);
+                                }
+                            }
+                            for (Network net : cm.getAllNetworks()) {
+                                NetworkCapabilities caps = cm.getNetworkCapabilities(net);
+                                if (caps == null) continue;
+                                if (caps.hasTransport(NetworkCapabilities.TRANSPORT_WIFI)
+                                        && caps.hasCapability(NetworkCapabilities.NET_CAPABILITY_INTERNET)) hasWifi = true;
+                                if (caps.hasTransport(NetworkCapabilities.TRANSPORT_CELLULAR)
+                                        && caps.hasCapability(NetworkCapabilities.NET_CAPABILITY_INTERNET)) hasCellular = true;
+                                if (caps.hasTransport(NetworkCapabilities.TRANSPORT_VPN)) hasVpn = true;
+                            }
+                        }
+                    } catch (Exception ignored) {}
+                    java.util.List<String> candidates = BackendEndpointPool.getCandidates(getContext());
+                    java.util.List<String> ordered = AutoRoutePolicy.orderedCandidates(candidates, hasWifi, hasCellular, hasVpn);
+                    String preferred = ordered.isEmpty() ? "" : ordered.get(0);
+                    org.json.JSONArray orderedArr = new org.json.JSONArray();
+                    for (String item : ordered) orderedArr.put(item);
+                    result.put("hasWifi", hasWifi);
+                    result.put("hasCellular", hasCellular);
+                    result.put("hasVpn", hasVpn);
+                    result.put("preferredUrl", preferred);
+                    result.put("candidates", orderedArr);
+                    result.put("reason", AutoRoutePolicy.routeReason(hasWifi, hasCellular, hasVpn, preferred));
+                    result.put("success", true);
+                    break;
+                }
+
+                case "consume_incoming_share": {
+                    org.json.JSONObject payload = IncomingSharePolicy.consumePending();
+                    if (payload == null) {
+                        result.put("has_share", false);
+                        result.put("success", true);
+                    } else {
+                        result.put("has_share", true);
+                        result.put("share", payload);
+                        result.put("success", true);
+                    }
                     break;
                 }
 

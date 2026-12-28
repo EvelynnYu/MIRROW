@@ -56,3 +56,10 @@ Memory V2 使用真实来源构建可追溯的经历与召回；认知书是派�
 - 哨兵与约定日结新增睡眠检测自动日结（`auto_sleep_day_end.py`）：在夜间窗内结合小米手环连续睡眠与设备静默触发可撤销缓冲期，缓冲期内活跃即取消；心率感知统一收敛为小米手环单一链路，前后端及 Android 原生层移除旧 BLE 直连心率（`mobile_heart_rate` / `mobile_ble_scan`）与 HMS 健康依赖，仍严格排除私人蓝牙硬件模块。
 - 日历系统新增离线节假日/传统节日/重要节气双轨同步（`calendar_manager/festivals.py`）、纪念日与连续生理期区间管理及周期提醒调度（`reminder_scheduler.py`），并保持 `"AI"` / `"人类伙伴"` / `"system"` 公开主体标识。
 - 公开认知三书与工作坊新增更新对比视图（`cognitionDiff.ts` / `CognitionDiffView.tsx`）、`.svg` 作品支持、`craft` 自写单文件直交、按需 Luna 质检开关及作品打开回执（`recent_opens`）；所有面向界面与回执的称呼保持公开规范。
+
+## 2026-12-28 公开模块同步边界
+
+- 首次安装与主模型配置收口为 `setup_router`、`QuickSetupWizard` 与 `EmptyChatOnboarding` 导引流程：`main_model_profiles` 过滤 `.env` 占位密钥并纳入公开自定义 OpenAI 兼容站点，未配置时不再强绑定单一默认档位。
+- 记忆体系与日结运维同步 Memory V3.13、`formal_box_day` / `formal_day_nodes`、时期画像与 `day_end_issue_retry` 单路重跑；认知维持自我／他者／世界三书与公开事件来源（不含 SCP 及其他未公开渠道），`session_router` 与 `message_search` 新增按日期区间检索与工坊行脱敏。
+- 语音与音频感知同步原声输入与异步转写队列（`transcription_jobs`）、双耳空间语音（`binaural`）、ElevenLabs 适配、声学测读与音乐结构分析。
+- 工作坊补齐公开封面预览、工单合集卡片与主聊天非阻塞确认/提示交互；Android 与桌面端同步原生网络探活路由切换回退、外部文本/图文分享接收及桌面端布局适配，公开边界继续维持零私有路由、零宿主隐私与单机独立验证。

@@ -32,6 +32,10 @@ _RESULT_GUIDANCE = {
         "scan 是通知发现，read 才包含实际原帖评论；previewed 只预览，"
         "published 才表示平台核验回复，提交未知沿原 reply_id 核验。"
     ),
+    "craft_html": (
+        "互动 HTML 作品已保存进工作坊作品柜并附在本条消息下方；"
+        "依据回执中的标题、沙箱检查与存档支持状态自然向人类伙伴介绍，不复述源码。"
+    ),
 }
 
 _BOOK_GUIDANCE = (

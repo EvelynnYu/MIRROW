@@ -1,8 +1,8 @@
 /* PC reading room. Keep native/mobile styling and all business state untouched. */
-@media (min-width: 1024px) {
+@media (min-width: 769px) {
   #root:has(.app[data-platform="pc"]) {
     width: 100%; max-width: 1800px; border: 0; margin: 0 auto;
-    text-align: left; min-height: 100dvh;
+    text-align: left; min-height: 100vh; min-height: 100dvh;
   }
   .app[data-platform="pc"] {
     --bg-primary: #fcfaf6;
@@ -17,7 +17,7 @@
     --assistant-bg: #fffdf9;
     --shadow: 0 4px 20px #493b2710;
     --radius: 14px;
-    height: 100dvh; min-height: 0;
+    height: 100vh; height: 100dvh; min-height: 0;
     font-family: "Segoe UI", "Microsoft YaHei UI", sans-serif;
     font-size: 15px; line-height: 1.6;
     background: var(--bg-primary); color: var(--text-primary);
@@ -169,10 +169,17 @@
     scrollbar-width: thin; scrollbar-color: #c6bbaa transparent;
   }
 }
-@media (min-width: 1024px) and (max-width: 1399px) {
+@media (min-width: 769px) and (max-width: 1399px) {
   .app[data-platform="pc"] .header:not(.harem-header) { flex-wrap: wrap; gap: 10px; padding: 12px 22px; }
   .app[data-platform="pc"] .header-left { flex-basis: 100%; }
   .app[data-platform="pc"] .header-controls { margin-left: auto; }
   .app[data-platform="pc"] .sidebar { width: 220px; flex-basis: 220px; padding: 18px 12px; }
   .app[data-platform="pc"] .input-controls { flex-wrap: wrap; }
+}
+@media (min-width: 769px) and (max-width: 1023px) {
+  .app[data-platform="pc"] .header { padding: 10px 14px; gap: 8px; min-height: 56px; }
+  .app[data-platform="pc"] .header-left { gap: 12px; }
+  .app[data-platform="pc"] .tab { padding: 6px 9px; font-size: 12px; }
+  .app[data-platform="pc"] .sidebar { width: 196px; flex-basis: 196px; padding: 14px 10px; }
+  .app[data-platform="pc"] .chat-container { padding: 12px 14px 12px; }
 }

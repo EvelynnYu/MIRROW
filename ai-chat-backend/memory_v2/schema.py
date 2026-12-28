@@ -320,6 +320,8 @@ CREATE TABLE IF NOT EXISTS day_continuation_candidates (
 );
 CREATE INDEX IF NOT EXISTS idx_day_continuation_source_version
     ON day_continuation_candidates(source_version_digest);
+CREATE INDEX IF NOT EXISTS idx_day_continuation_settlement
+    ON day_continuation_candidates(settlement_id);
 
 CREATE TABLE IF NOT EXISTS continuation_revisions (
     id TEXT PRIMARY KEY,

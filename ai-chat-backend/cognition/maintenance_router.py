@@ -17,27 +17,31 @@ def signature(plan):
 
 
 @router.get("")
-def listing():
-    report = safe_call(service.record_report)
+def listing(domain: str = "", compact: bool = False):
+    report = safe_call(service.record_report_with_revisions)
     items = report["records"]
+    revisions = report["revisions"]
     from .world_evolution import is_world, UNRESOLVED, legacy_hints
+    selected = [i for i in items if not domain or i.get("proposal", {}).get("domain") == domain]
+    show_world = not domain or domain == "world"
     return {"world_mode": "automatic_evolution",
-            "world_unresolved": sum(is_world(i) and i["status"] in UNRESOLVED for i in items),
-            "world_recovering": sum(is_world(i) and i["status"] == 'applying' for i in items),
-            "legacy_world_hints": safe_call(legacy_hints),
-            "records": [{**i, "status": "observing" if is_world(i) and i["status"] == "pending" else i["status"],
-                          "item_revision": service.digest(i),
+            "world_unresolved": sum(is_world(i) and i["status"] in UNRESOLVED for i in selected) if show_world else 0,
+            "world_recovering": sum(is_world(i) and i["status"] == 'applying' for i in selected) if show_world else 0,
+            "legacy_world_hints": safe_call(legacy_hints) if show_world else [],
+            "records": [{**{k: v for k, v in i.items() if k != "input_source_ids" and not (compact and k == "raw_candidate")},
+                          "status": "observing" if is_world(i) and i["status"] == "pending" else i["status"],
+                          "item_revision": revisions.get(i["id"]) or service.digest(i),
                           "evidence_warning": (
                               "只有 助手 的音乐感想，没有设备或歌单操作回执；这条建议不能作为外部事实采纳。"
                               if service.music_note_only_world(i, i.get("plan", {}).get("domain")) else "")}
-                         for i in items],
+                         for i in selected],
             "run": safe_call(service.status), "damaged_records": report["damaged_records"]}
 
 
 @router.get('/counts')
 def pending_counts():
     """Navigation needs counts, not historical proposals or source bodies."""
-    report = safe_call(service.record_report)
+    report = safe_call(service.record_report_with_revisions)
     counts = {}
     for item in report['records']:
         domain = item['proposal'].get('domain')
@@ -72,7 +76,7 @@ def decide(rid: str, data: dict):
 
 async def analyse_current(source_date: str = ""):
     """跑一天的认知整理。给 source_date 可补跑指定活跃日（如失败留下的 backlog），
-    省略则跑最新活跃日。四路已改串行，整轮耗时比并发长，故放宽等待上限。"""
+    省略则跑最新活跃日。三路已改串行，整轮耗时比并发长，故放宽等待上限。"""
     from datetime import datetime
     from shared_state import get_active_session_id
     from event_chronicle import get_global_chronicle

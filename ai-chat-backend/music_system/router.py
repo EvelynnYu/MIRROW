@@ -181,9 +181,9 @@ async def import_playlist(body: PlaylistImportBody):
 
 
 @router.get("/playlists")
-async def playlists():
+async def playlists(refresh: bool = False):
     try:
-        return {"playlists": await get_service().provider.playlists(), "bindings": get_service().store.bindings()}
+        return {"playlists": await get_service().provider.playlists(force=refresh), "bindings": get_service().store.bindings()}
     except MusicSystemError as error:
         raise _error(error) from error
 

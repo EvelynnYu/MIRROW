@@ -32,7 +32,7 @@ async def collect(local, sites, *, actor='human', client=None, limit=30, with_he
 
     async def remote(site):
         try:
-            async with asyncio.timeout(18):
+            async with asyncio.timeout(6):
                 async with gate:
                     if with_heads:
                         me,page=await asyncio.gather(client.request(site,role,'GET','/social/v1/me',params={'arrival':'false'}),

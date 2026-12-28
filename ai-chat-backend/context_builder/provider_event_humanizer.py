@@ -146,6 +146,11 @@ def clean_wander_projection_text(text: str) -> str:
         "活动状态：未成功",
         cleaned,
     )
+    cleaned = re.sub(
+        r"执行：running(?=\s+\d+|[；。\n]|$)",
+        "执行：执行中",
+        cleaned,
+    )
     cleaned = _collapse_punctuation(cleaned)
     cleaned = _dedupe_adjacent_semicolon_clauses(cleaned)
     return cleaned
@@ -293,14 +298,14 @@ def _compact_ui_workshop_invite(text: str) -> str:
     if m_note:
         note = m_note.group(1).strip()
     note_part = f"（附言：{note}）" if note else ""
-    return f"{prefix} 人类伙伴通过快捷按钮邀请你去小机手工作坊看看{note_part}。（界面快捷操作，非人类伙伴手写私聊）"
+    return f"{prefix} 人类伙伴点按钮邀你去工作坊看看{note_part}。"
 
 
 def _compact_xhs_forward_text(text: str) -> str:
     cleaned = re.sub(r"^🍠\s*", "[小红书转发] ", text.strip())
     if not cleaned.startswith("[小红书转发]"):
         cleaned = f"[小红书转发] {cleaned}"
-    cleaned = re.sub(r"(?<![A-Za-z0-9_])K\s*已把", "你已把", cleaned)
+    cleaned = re.sub(r"(?<![A-Za-z0-9_])AI\s*已把", "你已把", cleaned)
     return cleaned.replace("转发到你的小红书私信", "转发到人类伙伴的小红书私信")
 
 
@@ -384,7 +389,7 @@ def humanize_provider_events(
 
         if etype == "music_library_event":
             cleaned = text.replace("[事件记录] AI已确认把", "[歌单记录] 你已把")
-            cleaned = re.sub(r"^\[事件记录\]\s*K\s*", "[歌单记录] 你", cleaned)
+            cleaned = re.sub(r"^\[事件记录\]\s*AI\s*", "[歌单记录] 你", cleaned)
             item["content"] = cleaned
             continue
 
@@ -426,17 +431,17 @@ _WANDER_TELEMETRY_LINE_RE = re.compile(
 def _normalize_wander_memory_labels(text: str) -> str:
     cleaned = text
     for before, after in (
-        ("K 当时对本轮的判断（主观原述）：", "当时判断："),
-        ("K 当时留下的感受（原话）：", "当时感受："),
-        ("K 当时的回顾（原话）：", "当时回顾："),
-        ("K当时的感想（K原述）：", "当时感想："),
+        ("AI 当时对本轮的判断（主观原述）：", "当时判断："),
+        ("AI 当时留下的感受（原话）：", "当时感受："),
+        ("AI 当时的回顾（原话）：", "当时回顾："),
+        ("AI当时的感想（AI原述）：", "当时感想："),
         ("你当时留下的感想（原话）：", "当时感想："),
         ("你当时的回顾（原话）：", "当时回顾："),
         ("AI 的漫想事件：", "你当时的漫想："),
         ("AI 的虚构游戏漫想事件：", "你当时的虚构游戏漫想："),
         ("AI的活动材料：", "你当时的活动："),
-        ("K 翻看了", "你翻看了"),
-        ("K 细读了", "你细读了"),
+        ("AI 翻看了", "你翻看了"),
+        ("AI 细读了", "你细读了"),
         ("AI 写下", "你写下"),
     ):
         cleaned = cleaned.replace(before, after)

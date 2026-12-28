@@ -49,7 +49,7 @@ def project_tool_event(receipt: Mapping[str, Any] | Any) -> str:
     name = str(receipt.get("tool") or receipt.get("name") or "").strip()
     if name == 'book_choices':
         return ''  # Keep the candidate replies attached to AI's message.
-    if name in ('essay_card', 'reading_illustration'):
+    if name in ('essay_card', 'reading_illustration', 'craft_html'):
         return ''  # The shared work stays attached to AI's communication.
     if (not name or name in _NON_CONTEXT_TOOLS
             or name in _INDEPENDENT_EVENT_TOOLS):
@@ -78,16 +78,19 @@ def project_tool_event(receipt: Mapping[str, Any] | Any) -> str:
     if name == 'publish_xiaohongshu' and extra.get('xhs_publication'):
         from xhs_publish.service import experience
         return experience(extra['xhs_publication'])
+    if name == 'band_touch' and extra.get('band_notice_id'):
+        return ''  # The separately persisted notification owns this fact.
     if name == 'band_touch':
         from .compact_tool_receipt import band_fact
         return '[工具事件] ' + band_fact(receipt, _safe_text)
     if (extra.get("music_card") or extra.get("attachment_kind") == "music"
-            or extra.get("xhs_comment") or extra.get("xhs_post_card")):
+            or extra.get("xhs_comment") or extra.get("xhs_post_card")
+            or extra.get("workshop")):
         return ""  # Existing domain cards own these specialized event facts.
     status = _tool_fact_status(dict(receipt))
     from .compact_tool_receipt import compact_fact
     if name == "send_voice":
-        return '[语音事件] ' + ('AI发送了一段语音。' if status == '成功' else f'K生成语音：{status}。')
+        return '[语音事件] ' + ('AI发送了一段语音。' if status == '成功' else f'AI生成语音：{status}。')
     label = _TOOL_LABELS.get(name, "执行一项操作")
     if name in _RETRIEVAL_TOOLS:
         subject = _query_subject(receipt.get("parameters"))

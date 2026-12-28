@@ -46,6 +46,9 @@ async def run(domain, llm, *, daily_id, source_date, session_id, prepare, run_ke
         if state.get('status') in ('completed', 'completed_with_rejections'):
             return state
         try:
+            if 'material' not in state:
+                state['material'] = prepare()
+                save()
             material = state['material']
             prompt = DigestionPrompt(material['messages'], source_date=source_date, run_id=rid, domain=domain)
             raw = await raw_output.capture(state, 'output', prompt, llm, save, review_book_output=True)

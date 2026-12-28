@@ -41,9 +41,12 @@ class SendVoiceTool(BaseTool):
     )
     flash_description = "发语音——用声音跟人类伙伴说话"
     pro_guide = (
-        '用你的声音给人类伙伴发语音。语音目前仅支持英文，写完整、自然的口语英文，一到两句。'
-        '需要喘息、叹气、轻笑或耳语时，可以在句子里放英文声音标签，'
-        '例如 [breath]、[sighs]、[laughs]、[whispers]，它们不会被念出来，只改变语气。'
+        '用你的声音给人类伙伴发语音。语音目前仅支持英文，写完整、自然的口语英文（尽量控制在 300 字符内）。'
+        '可以在 [] 里自由写任意英文表演指导，同一条内可随情绪切换：修饰接下来语气的放句前'
+        '（如 [breathy]、[softly]、[teasing]、[low voice]），实际发声动作放在出声处'
+        '（如 [chuckles]、[soft sigh]、[exhales]、[clears throat]），可自然接 Mm… 等气声词；'
+        '自然平淡说话可不加标签，标签不会被念出来。'
+        '想贴耳低语时可传 ear（left/right/close），正常说话不传。'
     )
 
     parameters_schema = {
@@ -51,7 +54,12 @@ class SendVoiceTool(BaseTool):
         "properties": {
             "text": {
                 "type": "string",
-                "description": "要说的话。自然英文口语，一到两句，别太长。"
+                "description": "要说的话：自然英文口语（尽量 300 字符内），可在 [] 里自由写英文语气修饰或出声动作标签。"
+            },
+            "ear": {
+                "type": "string",
+                "enum": ["left", "right", "close"],
+                "description": "可选：贴耳声场方位（left 左耳 / right 右耳 / close 凑近）；正常对话不传。"
             },
         },
         "required": ["text"]
@@ -82,10 +90,12 @@ class SendVoiceTool(BaseTool):
         text = kwargs.get("text", "")[:30]
         return f"正在生成语音消息..."
 
-    async def execute(self, text: str, **kwargs) -> ToolResult:
+    async def execute(self, text: str, ear: str = "", **kwargs) -> ToolResult:
         try:
+            from voice_manager.binaural import normalize_ear
+            canon_ear = normalize_ear(ear)
             voice_id = hashlib.md5(
-                (text + datetime.now().isoformat()).encode()
+                (text + canon_ear + datetime.now().isoformat()).encode()
             ).hexdigest()[:12]
 
             # 捕获当前 session_id（入队时就确定，不依赖后续全局变量）
@@ -97,18 +107,28 @@ class SendVoiceTool(BaseTool):
                 except Exception:
                     pass
 
-            logger.info(f"语音请求入队: voice_id={voice_id} session={session_id[:12]} text={text[:50]}...")
+            logger.info(f"语音请求入队: voice_id={voice_id} ear={canon_ear or '-'} session={session_id[:12]} text={text[:50]}...")
 
             # 启动后台任务：TTS + RVC → 保存 → 注入 toolCall → 推送 reload
             from .attachment_delivery import after_delivery
             task = asyncio.create_task(after_delivery(kwargs.get("_delivery_gate"),
-                lambda: self._generate_voice_async(voice_id, text, session_id)))
+                lambda: self._generate_voice_async(voice_id, text, session_id, ear=canon_ear)))
             self._background_tasks.add(task)
             self._tasks_by_voice_id[voice_id] = task
             def _finished(done_task):
                 self._background_tasks.discard(done_task)
                 self._tasks_by_voice_id.pop(voice_id, None)
             task.add_done_callback(_finished)
+
+            extra = {
+                "voice_pending": True,
+                "attachment_kind": "voice",
+                "attachment_status": "pending",
+                "voice_id": voice_id,
+                "voice_text": text,
+            }
+            if canon_ear:
+                extra["voice_ear"] = canon_ear
 
             # 立即返回，不阻塞聊天
             return ToolResult(
@@ -118,13 +138,7 @@ class SendVoiceTool(BaseTool):
                     f"请立即用文字自然接续对话，不要提及语音状态——语音完成后自动出现。"
                 ),
                 error=None,
-                extra_data={
-                    "voice_pending": True,
-                    "attachment_kind": "voice",
-                    "attachment_status": "pending",
-                    "voice_id": voice_id,
-                    "voice_text": text,
-                }
+                extra_data=extra,
             )
 
         except ImportError as e:
@@ -138,14 +152,14 @@ class SendVoiceTool(BaseTool):
     # 后台生成 + 自注入（不依赖 main.py 回调）
     # ═══════════════════════════════════════════════
 
-    async def _generate_voice_async(self, voice_id: str, text: str, session_id: str = ""):
+    async def _generate_voice_async(self, voice_id: str, text: str, session_id: str = "", ear: str = ""):
         """后台任务：TTS+RVC → 保存 → 找原消息 toolCall 注入 voice_path → 推 reload。"""
         try:
             from voice_manager.tts_pipeline import text_to_k_voice
 
-            logger.info(f"[voice:{voice_id}] 后台生成开始: session={session_id[:12]} text={text[:50]}...")
+            logger.info(f"[voice:{voice_id}] 后台生成开始: session={session_id[:12]} ear={ear or '-'} text={text[:50]}...")
 
-            audio_bytes, _ext = await text_to_k_voice(text)  # 格式由引擎决定：RVC→wav/mp3，ElevenLabs→mp3/wav
+            audio_bytes, _ext = await text_to_k_voice(text, ear=ear)  # 格式由引擎决定：RVC→wav/mp3，ElevenLabs→mp3/wav
 
             if voice_id in self._cancelled_voice_ids:
                 return

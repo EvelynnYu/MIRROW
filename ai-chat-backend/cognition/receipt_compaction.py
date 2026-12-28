@@ -24,12 +24,11 @@ RUNS_STRIP_KEYS: tuple[str, ...] = (
     "habit_report_repair",
     "historical_suggestions_not_evidence",
 )
-RUNS_EXTRACTION_KEEP_KEYS: tuple[str, ...] = (
-    "habit_mode",
-    "habit_cycle_policy",
-    "factual_source_contract",
-    "factual_topic_contract",
-    "_compacted",
+RUNS_EXTRACTION_STRIP_KEYS: tuple[str, ...] = (
+    "payload",
+    "review_requests",
+    "space",
+    "snapshot",
 )
 SUBJECTIVE_STRIP_KEYS: tuple[str, ...] = (
     "extraction_material",
@@ -92,8 +91,8 @@ def _compact_world_or_self_run(
 
     em = out.get("extraction_material")
     if isinstance(em, dict):
-        if any(k not in RUNS_EXTRACTION_KEEP_KEYS for k in em):
-            kept = {k: em[k] for k in RUNS_EXTRACTION_KEEP_KEYS[:-1] if k in em}
+        if any(k in em for k in RUNS_EXTRACTION_STRIP_KEYS):
+            kept = {k: v for k, v in em.items() if k not in RUNS_EXTRACTION_STRIP_KEYS}
             kept["_compacted"] = True
             out["extraction_material"] = kept
             changed = True
@@ -271,7 +270,7 @@ def compact_cognition_receipts(
 
 
 __all__ = [
-    "RUNS_EXTRACTION_KEEP_KEYS",
+    "RUNS_EXTRACTION_STRIP_KEYS",
     "RUNS_STRIP_KEYS",
     "SUBJECTIVE_STRIP_KEYS",
     "TERMINAL_STATUSES",

@@ -3,7 +3,9 @@ from __future__ import annotations
 
 import copy
 import json
+import re
 from typing import Literal
+from urllib.parse import urlsplit
 
 from pydantic import BaseModel, ConfigDict, Field, field_validator
 
@@ -71,6 +73,9 @@ def covered_routes(policy: PersonaExpressionPolicy) -> frozenset[str]:
 
 def is_covered(config, route: str) -> bool:
     policy = getattr(config, "persona_expression", None)
+    overrides = getattr(config, "overrides", None) or {}
+    if route in overrides and route in PERSONA_INTERNAL_ROUTES:
+        return False
     return bool(policy and route in covered_routes(policy))
 
 
@@ -152,10 +157,15 @@ def profile_to_source(profile, config, env: dict[str, str], *, ordinal: int, now
             continue
         if profile.station_id and station.id != profile.station_id:
             continue
+        station_key = str(env.get(station.key_env, "") or "").strip()
         if True:
             if station.base_url.rstrip("/") != profile.base_url.rstrip("/"):
                 continue
-            if env.get(station.key_env, "") != profile.api_key:
+            is_local_station = (urlsplit(station.base_url).hostname or "").lower() in {"localhost", "127.0.0.1", "::1"}
+            key_matches = (station_key == profile.api_key) or (
+                is_local_station and not station_key and profile.api_key == "local"
+            )
+            if not key_matches:
                 continue
         matched = next(
             (m for m in station.models if m.enabled and m.model == profile.model and m.id == profile.id),
@@ -168,7 +178,7 @@ def profile_to_source(profile, config, env: dict[str, str], *, ordinal: int, now
             return {
                 "station": copy.deepcopy(station.model_dump()),
                 "model": model_dict,
-                "api_key": env.get(station.key_env, ""),
+                "api_key": station_key or profile.api_key,
                 "ordinal": ordinal,
                 "selection": selection_extra,
                 "availability_managed": True,
@@ -176,8 +186,9 @@ def profile_to_source(profile, config, env: dict[str, str], *, ordinal: int, now
             }
 
     kind = _profile_kind(profile)
+    safe_model_id = re.sub(r"[^a-zA-Z0-9_-]", "_", profile.id)[:80] or "main_profile"
     station_dict = {
-        "id": profile.station_id or f"main_{profile.id}",
+        "id": profile.station_id or f"main_{safe_model_id}",
         "name": profile.station_name or profile.source_label or profile.label,
         "base_url": profile.base_url,
         "protocol": expected_protocol,
@@ -186,7 +197,7 @@ def profile_to_source(profile, config, env: dict[str, str], *, ordinal: int, now
         "models": [],
     }
     model_dict = ModelSource(
-        id=profile.id.replace(".", "_"),
+        id=safe_model_id,
         label=profile.label,
         model=profile.model,
         profile=kind,
@@ -208,18 +219,22 @@ def profile_to_source(profile, config, env: dict[str, str], *, ordinal: int, now
     }
 
 
-def ref_to_source(ref: str, config, env: dict[str, str], indexed: dict, *, ordinal: int, now=None) -> dict | None:
+def ref_to_source(ref: str, config, env: dict[str, str], indexed: dict, *, ordinal: int, now=None, profiles=None, route: str | None = None) -> dict | None:
     from .credentials import credential_state
 
     if ref.startswith("profile:"):
-        from main_model_profiles import get_main_model_profiles
-        profile = get_main_model_profiles(_effective_env(config, env)).get(ref[8:])
+        if profiles is None:
+            from main_model_profiles import get_main_model_profiles
+            profiles = get_main_model_profiles(_effective_env(config, env))
+        profile = profiles.get(ref[8:])
         return profile_to_source(profile, config, env, ordinal=ordinal, now=now)
 
     pair = indexed.get(ref)
     if pair is None:
         return None
     station, model = pair
+    if route and model.allowed_nodes and route not in model.allowed_nodes:
+        return None
     if not station.enabled or not model.enabled:
         return None
     station_dict = copy.deepcopy(station.model_dump())
@@ -245,20 +260,23 @@ def resolve_persona_chain(
     *,
     now=None,
     preferred_source: str | None = None,
+    profiles=None,
 ) -> tuple[list[dict], int]:
     from main_model_profiles import get_main_model_profiles, resolve_startup_profile
 
     policy = config.persona_expression
     indexed = {model.id: (station, model) for station in config.stations for model in station.models}
     effective_env = _effective_env(config, env)
-    known_profiles = set(get_main_model_profiles(effective_env).keys())
+    if profiles is None:
+        profiles = get_main_model_profiles(effective_env)
+    known_profiles = set(profiles.keys())
 
     refs: list[str] = []
     if preferred_source and _valid_ref(preferred_source, set(indexed.keys()), known_profiles):
         refs.append(preferred_source)
 
     if policy.mode == "unified":
-        active = resolve_startup_profile(effective_env)
+        active = resolve_startup_profile(effective_env, profiles=profiles)
         if active is not None:
             refs.append(f"profile:{active.id}")
     elif policy.mode == "separate" and policy.secondary_source_id:
@@ -271,7 +289,7 @@ def resolve_persona_chain(
     result: list[dict] = []
     seen: set[tuple[str, str, str]] = set()
     for ref in refs:
-        source = ref_to_source(ref, config, env, indexed, ordinal=len(result) + 1, now=now)
+        source = ref_to_source(ref, config, env, indexed, ordinal=len(result) + 1, now=now, profiles=profiles, route=route)
         if source is None:
             continue
         signature = (source["station"]["id"], source["station"]["protocol"], source["model"]["model"])
@@ -294,7 +312,7 @@ def resolve_persona_chain(
     return result, config.timeout_seconds
 
 
-def public_catalog(config, env: dict[str, str], revision: str) -> dict:
+def public_catalog(config, env: dict[str, str], revision: str, *, profiles=None) -> dict:
     from main_model_profiles import get_main_model_profiles, resolve_startup_profile
     from .catalog import NODE_DETAILS, NODE_LABELS
     from .config import _resolve_loaded_chain
@@ -302,9 +320,9 @@ def public_catalog(config, env: dict[str, str], revision: str) -> dict:
     from .google_official import OFFICIAL_STATION_IDS
 
     effective_env = _effective_env(config, env)
-    profiles = get_main_model_profiles(effective_env)
-    active = resolve_startup_profile(effective_env)
-    covered = covered_routes(config.persona_expression)
+    if profiles is None:
+        profiles = get_main_model_profiles(effective_env)
+    active = resolve_startup_profile(effective_env, profiles=profiles)
     selected_refs = {
         ref for ref in (config.persona_expression.secondary_source_id, *config.persona_expression.fallback_source_ids)
         if ref
@@ -364,7 +382,7 @@ def public_catalog(config, env: dict[str, str], revision: str) -> dict:
     def node_rows(routes: tuple[str, ...]) -> list[dict]:
         rows: list[dict] = []
         for route in routes:
-            sources, _ = _resolve_loaded_chain(route, config, env, revision, now=None)
+            sources, _ = _resolve_loaded_chain(route, config, env, revision, now=None, profiles=profiles)
             first = next(iter(sources), None)
             rows.append({
                 "id": route,
@@ -374,7 +392,7 @@ def public_catalog(config, env: dict[str, str], revision: str) -> dict:
                 "model": first["model"]["model"] if first else None,
                 "model_label": first["model"]["label"] if first else None,
                 "source_name": first["station"]["name"] if first else None,
-                "managed_by_persona": route in covered,
+                "managed_by_persona": is_covered(config, route),
             })
         return rows
 

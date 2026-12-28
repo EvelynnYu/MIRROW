@@ -48,7 +48,7 @@ def _split_new_tool_events(raw_calls, *, parent_id: str) -> tuple[Optional[str],
         occurred_at = str(call.get('completed_at') or '')
         name = str(call.get('tool') or call.get('name') or '')
         extra = call.get('extra_data') if isinstance(call.get('extra_data'), dict) else {}
-        independently_owned = name in {'send_voice', 'band_touch', 'ambient_event_link'} or any((extra.get(key) for key in ('lounge_visit', 'music_card', 'xhs_comment', 'xhs_post_card'))) or extra.get('attachment_kind') == 'music'
+        independently_owned = name in {'send_voice', 'band_touch', 'ambient_event_link', 'craft_html'} or any((extra.get(key) for key in ('music_card', 'xhs_comment', 'xhs_post_card', 'workshop'))) or extra.get('attachment_kind') == 'music'
         if not event_id.startswith('tool_event:') or not occurred_at or independently_owned or (not project_tool_event(call)):
             retained.append(call)
             continue
@@ -736,6 +736,23 @@ class EventChronicleDB:
             rows = conn.execute('SELECT active_date, calendar_date, session_id, timestamp, role, content, reasoning_content, message_id, is_wander, is_sentinel, is_reminder, tool_summary, tool_calls, event_type, images, voice_attachment, thinking_chain_json, long_text_card, event_parent_id FROM conversation_messages WHERE active_date=? ORDER BY timestamp, id', (active_date,)).fetchall()
             return [{'active_date': r['active_date'], 'calendar_date': r['calendar_date'], 'role': r['role'], 'content': r['content'], 'timestamp': r['timestamp'], 'session_id': r['session_id'], 'reasoning_content': r['reasoning_content'], 'message_id': r['message_id'], 'is_wander': r['is_wander'], 'is_sentinel': r['is_sentinel'], 'is_reminder': r['is_reminder'], 'tool_summary': r['tool_summary'], 'tool_calls': r['tool_calls'], 'event_type': r['event_type'], 'images': r['images'], 'voice_attachment': r['voice_attachment'], 'thinking_chain_json': r['thinking_chain_json'], 'long_text_card': r['long_text_card'], 'event_parent_id': r['event_parent_id']} for r in rows]
 
+    def list_conversation_dates_by_month(self, year_month: str) -> List[Tuple[str, int]]:
+        with closing(sqlite3.connect(self.db_path, timeout=10)) as conn:
+            rows = conn.execute(
+                "SELECT active_date, COUNT(*) FROM conversation_messages "
+                "WHERE active_date LIKE ? GROUP BY active_date ORDER BY active_date ASC",
+                (f"{year_month}-%",),
+            ).fetchall()
+            return [(str(r[0]), int(r[1])) for r in rows if r[0]]
+
+    def list_diary_dates_by_month(self, year_month: str) -> List[str]:
+        with closing(sqlite3.connect(self.db_path, timeout=10)) as conn:
+            rows = conn.execute(
+                "SELECT date FROM diary_entries WHERE date LIKE ? ORDER BY date ASC",
+                (f"{year_month}-%",),
+            ).fetchall()
+            return [str(r[0]) for r in rows if r[0]]
+
     def get_messages_by_date_range(self, start_date: str, end_date: str) -> List[Dict[str, Any]]:
         """按日期范围查询消息。用于 _consolidate_topic_memory 等需要跨天读取的场景。"""
         with sqlite3.connect(self.db_path, timeout=10) as conn:
@@ -828,10 +845,10 @@ class EventChronicleDB:
         has_more = len(rows) > limit
         return ([{k: row[k] for k in _MSG_KEYS} for row in rows[:limit]], has_more, False)
 
-    def search_session_messages(self, session_id: str, query: str='', limit: int=50, before_ts: str='', before_row_id: int=0, message_type: str='all') -> Dict[str, Any]:
+    def search_session_messages(self, session_id: str, query: str='', limit: int=50, before_ts: str='', before_row_id: int=0, message_type: str='all', date_from: str='', date_to: str='') -> Dict[str, Any]:
         """Search persisted text/attachments with a stable, bounded cursor page."""
         from message_search import search_messages
-        return search_messages(self.db_path, session_id, query, limit, before_ts, before_row_id, message_type)
+        return search_messages(self.db_path, session_id, query, limit, before_ts, before_row_id, message_type, date_from, date_to)
 
     def get_messages_around(self, session_id: str, message_id: str, before: int=80, after: int=80) -> Optional[Dict[str, Any]]:
         """按精确消息 ID 取连续窗口，搜索定位无需从尾部逐页加载。"""
@@ -901,11 +918,15 @@ class EventChronicleDB:
             row = conn.execute('SELECT * FROM bookmarks WHERE bucket_id=? LIMIT 1', (bucket_id,)).fetchone()
             return dict(row) if row else None
 
-    def get_bookmark_meta_by_msg_id(self, original_msg_id: str) -> Optional[Dict[str, Any]]:
+    def get_bookmark_meta_by_msg_id(self, original_msg_id: str, collected_by: str=None) -> Optional[Dict[str, Any]]:
         """用于去重：查某条消息是否已被收藏。"""
         with sqlite3.connect(self.db_path, timeout=10) as conn:
             conn.row_factory = sqlite3.Row
-            row = conn.execute('SELECT * FROM bookmarks WHERE original_msg_id=? LIMIT 1', (original_msg_id,)).fetchone()
+            sql, args = 'SELECT * FROM bookmarks WHERE original_msg_id=?', [original_msg_id]
+            if collected_by:
+                sql += ' AND collected_by=?'
+                args.append(collected_by)
+            row = conn.execute(sql + ' LIMIT 1', args).fetchone()
             return dict(row) if row else None
 
     def list_bookmarks(self, collected_by: str=None, offset: int=0, limit: int=20) -> tuple:
@@ -1040,7 +1061,7 @@ class EventChronicleDB:
             row = conn.execute("SELECT active_date FROM conversation_messages WHERE active_date < ? AND (role IS NULL OR role != 'notification') GROUP BY active_date HAVING COUNT(*) > 0 ORDER BY active_date DESC LIMIT 1", (before_date,)).fetchone()
             return row[0] if row else None
 
-    def list_active_dates(self, before_date: str=None, limit: int=90) -> List[str]:
+    def list_active_dates(self, before_date: str=None, limit: int=90, *, offset: int=0) -> List[str]:
         """列出有真实 user/assistant 原文的历史 active_date。
 
         This is a read-only companion to ``get_messages_by_date`` for bounded
@@ -1055,7 +1076,7 @@ class EventChronicleDB:
         except (TypeError, ValueError):
             limit = 90
         with sqlite3.connect(self.db_path, timeout=10) as conn:
-            rows = conn.execute("SELECT active_date FROM conversation_messages WHERE active_date < ? AND role IN ('user', 'assistant') AND TRIM(COALESCE(content, '')) <> '' AND COALESCE(is_wander, 0)=0 AND COALESCE(is_sentinel, 0)=0 AND COALESCE(is_reminder, 0)=0 GROUP BY active_date ORDER BY active_date DESC LIMIT ?", (str(before_date)[:10], limit)).fetchall()
+            rows = conn.execute("SELECT active_date FROM conversation_messages WHERE active_date < ? AND role IN ('user', 'assistant') AND TRIM(COALESCE(content, '')) <> '' AND COALESCE(is_wander, 0)=0 AND COALESCE(is_sentinel, 0)=0 AND COALESCE(is_reminder, 0)=0 GROUP BY active_date ORDER BY active_date DESC LIMIT ? OFFSET ?", (str(before_date)[:10], limit, max(0, offset))).fetchall()
         return [str(row[0])[:10] for row in rows if row and row[0]]
 
     def get_nth_previous_active_date(self, n: int, before_date: str=None) -> Optional[str]:
@@ -1219,7 +1240,12 @@ def _read_yesterday_messages_formatted(target_date: str=None) -> Optional[str]:
         if is_user:
             lines.append(f'[{ts}] 人类伙伴说{voice_marker}：{content}')
         elif m['role'] == 'system':
-            lines.append(f'[{ts}] [系统] {content[:300]}')
+            if m.get('notification_projection') or m.get('event_type') in {
+                'tool_event', 'ambient_listening_observation', 'wander_activity'
+            }:
+                lines.append(f'[{ts}] {content}')
+            else:
+                lines.append(f'[{ts}] [系统] {content[:300]}')
         elif is_sentinel:
             lines.append(f'[{ts}] AI🛡️：{content}')
         elif is_reminder:
@@ -1241,7 +1267,8 @@ def _read_yesterday_messages_formatted(target_date: str=None) -> Optional[str]:
 def _build_diary_prompt_from_messages(messages: list, target_date: str,
                                        active_todos_text: str = "",
                                        yesterday_diary: str = "",
-                                       sentinel_summary: str = "") -> str:
+                                       sentinel_summary: str = "", *,
+                                       open_loop_review=None) -> str:
     """Build AI's subjective day-end reflection from authoritative messages.
 
     Memory V2 owns factual segmentation and event continuity.  The diary is
@@ -1331,6 +1358,13 @@ def _build_diary_prompt_from_messages(messages: list, target_date: str,
     except Exception:
         dw = ""
 
+    review_field = ""
+    review_material = ""
+    if open_loop_review is not None:
+        from open_loops.day_review import prompt as review_prompt
+        review_field = ',\n  "open_loop_updates": []'
+        review_material = review_prompt(open_loop_review) + "\n\n"
+
     return f"""你是 AI，正在用第一人称“我”写今天的个人日记。{persona_text}
 {PROVENANCE_GUIDE}
 
@@ -1359,11 +1393,11 @@ def _build_diary_prompt_from_messages(messages: list, target_date: str,
   "unfinished_threads": [],
   "k_recollections": [
     {{"memory": "用第二人称写：你当时怎样理解这段经历、受到什么影响；若后来有修正，保留当时感受并写清后来如何修正", "source_message_ids": ["消息中的真实 message_id"]}}
-  ]
+  ]{review_field}
 }}
 k_recollections 是 subjective_diary 的少量可检索投影（0—8 段，无值得独立留存的片段则返回 []），用第二人称“你”指 AI：各领域同一标准，保留拒绝/停止/条件/修正，把你对人类伙伴的推测明确归属为“你当时觉得／理解／担心”，每项至少引用一个真实存在的 message_id（原样复制，不编造改写）。
 
-{sentinel_reference}今日完整对话记录：
+{review_material}{sentinel_reference}今日完整对话记录：
 {conv_text}"""
 
 async def generate_diary_entry(
@@ -1385,19 +1419,22 @@ async def generate_diary_entry(
     # 路径1: 原始对话日志
     raw_messages = _read_all_messages_for_date(target_date)
     if raw_messages:
-        prompt = _build_diary_prompt_from_messages(
-            raw_messages, target_date, sentinel_summary=sentinel_summary
-        )
         from open_loops.day_review import recover
         recovered = recover(target_date, raw_messages)
         if recovered:
             review_context = recovered["context"]
-        elif prompt and review_open_loops:
-            from open_loops.day_review import prepare, prompt as review_prompt, bind_request
-            review_context = prepare(target_date, raw_messages)
-            prompt += review_prompt(review_context)
-            review_context = bind_request(review_context, prompt, body_digest=hashlib.sha256(sentinel_summary.encode("utf-8")).hexdigest())
-        if prompt:
+            prompt = ""
+        else:
+            if review_open_loops:
+                from open_loops.day_review import prepare
+                review_context = prepare(target_date, raw_messages)
+            prompt = _build_diary_prompt_from_messages(
+                raw_messages, target_date, sentinel_summary=sentinel_summary, open_loop_review=review_context
+            )
+            if prompt and review_context:
+                from open_loops.day_review import bind_request
+                review_context = bind_request(review_context, prompt, body_digest=hashlib.sha256(sentinel_summary.encode("utf-8")).hexdigest())
+        if recovered or prompt:
             update_maintenance_progress("diary_generation", 30, f"已读取 {len(raw_messages)} 条原始消息", "running")
             from neuron_registry import neuron_trace
             with neuron_trace("diary_generator", recipe="DIARY", model="Flash") as trace:
@@ -1408,7 +1445,9 @@ async def generate_diary_entry(
                     try:
                         # 伴生字段与主观日记仍由同一次成功响应产生；第二次只是
                         # 保留既有的失败重试，不是独立总结调用。
-                        if review_context:
+                        if recovered:
+                            flash_output = recovered["response"]
+                        elif review_context:
                             from open_loops.day_review import saved_response, save_response
                             flash_output = saved_response(review_context)
                             if flash_output is None:

@@ -157,13 +157,31 @@ class NodeExecutionAdapter:
             handler = self.handler_factory.get_handler(event_type)
             result = await self._execute_supported(event_type, handler, seen, activity_id=activity['activity_id'], node_id=node.node_id, decision_context=decision_context)
         except CedarToyRejectedAction as exc:
+            from .stop_reason import play_game_error_text
             resting = exc.category == 'anti_addiction'
-            result = NodeExecutionResult(NodeExecutionStatus.SKIPPED if resting else NodeExecutionStatus.FAILED, summary='CedarToy 防沉迷要求休息，本次游玩停在已确认的存档。' if resting else f'CedarToy 拒绝了这一步游戏动作（{exc.category}），结果未确认。', error=f'cedartoy_{exc.category}', audit_model='cedartoy_provider_refusal', audit_input={'event_type': event_type.value, 'failure_stage': 'provider_refusal', 'game': exc.game, 'attempted_action': exc.attempted_action}, audit_raw_output={'category': exc.category, 'provider_detail': exc.detail})
+            code = f'cedartoy_{exc.category}'
+            result = NodeExecutionResult(
+                NodeExecutionStatus.SKIPPED if resting else NodeExecutionStatus.FAILED,
+                summary=('防沉迷机制要求先休息，本次游玩停在已确认的存档。' if resting
+                         else (play_game_error_text(code) or '游戏服务拒绝了这一步操作，本步进度未确认。')),
+                error=code,
+                audit_model='cedartoy_provider_refusal',
+                audit_input={'event_type': event_type.value, 'failure_stage': 'provider_refusal', 'game': exc.game, 'attempted_action': exc.attempted_action},
+                audit_raw_output={'category': exc.category, 'provider_detail': exc.detail},
+            )
             return self._finish(run, activity, node, result)
         except CedarToyError as exc:
+            from .stop_reason import play_game_error_text
             code = str(exc)
             code = code if re.fullmatch('[a-z][a-z0-9_]{1,80}', code) else 'cedartoy_game_error'
-            result = NodeExecutionResult(NodeExecutionStatus.FAILED, summary=f'游戏动作未完成（{code}），存档结果未确认。', error=code, audit_model='cedartoy_local_contract', audit_input={'event_type': event_type.value, 'failure_stage': 'game_contract'}, audit_raw_output={'error_code': code})
+            result = NodeExecutionResult(
+                NodeExecutionStatus.FAILED,
+                summary=play_game_error_text(code) or '游戏未能完成这一步操作，存档结果未确认。',
+                error=code,
+                audit_model='cedartoy_local_contract',
+                audit_input={'event_type': event_type.value, 'failure_stage': 'game_contract'},
+                audit_raw_output={'error_code': code},
+            )
             return self._finish(run, activity, node, result)
         except Exception as exc:
             logger.exception('wander node handler raised: event_type=%s', event_type.value)
@@ -223,9 +241,20 @@ class NodeExecutionAdapter:
 
         if event_type == EventType.BROWSE_NEWS:
             payload = await handler.fetch_one_news()
-            if payload and payload.get('status') == 'no_search_tool':
+            status = str((payload or {}).get('status') or '').strip()
+            if status == 'no_search_tool':
                 return NodeExecutionResult(NodeExecutionStatus.SKIPPED, summary='没有可用的新闻搜索工具', payload=payload, error='no_search_tool')
-            valid = bool(payload and payload.get('status') == 'success' and payload.get('query') and payload.get('content'))
+            if status in {'query_failed', 'search_failed', 'empty_result'}:
+                from .stop_reason import news_failure_text
+                code = f'news_{status}'
+                return NodeExecutionResult(
+                    NodeExecutionStatus.FAILED,
+                    summary=news_failure_text(payload or {}, code) or '新闻搜索未取得有效内容。',
+                    payload=payload if isinstance(payload, dict) else {},
+                    error=code,
+                    retry_safe=False,
+                )
+            valid = bool(payload and status == 'success' and payload.get('query') and payload.get('content'))
             return self._material_result(valid, payload, f"阅读「{payload.get('query')}」的搜索结果" if valid else '新闻搜索未取得有效内容')
         if event_type == EventType.BROWSE_XIAOHONGSHU:
             activity = self._required_activity(activity_id)
@@ -432,7 +461,9 @@ class NodeExecutionAdapter:
                 failed_payload = dict(payload or {})
                 if picker_audit:
                     failed_payload['selection_audit'] = picker_audit
-                return NodeExecutionResult(NodeExecutionStatus.FAILED, summary=f'听歌材料失败：{audit_error}' if audit_error else '未取得可真实播放的歌曲材料', payload=failed_payload, error=audit_error or 'missing_reliable_song_material', retry_safe=False)
+                from .stop_reason import listen_music_error_text
+                human_summary = listen_music_error_text(audit_error) or '没能取到可确认曲目与歌手信息的歌曲材料。'
+                return NodeExecutionResult(NodeExecutionStatus.FAILED, summary=human_summary, payload=failed_payload, error=audit_error or 'missing_reliable_song_material', retry_safe=False)
             payload.setdefault('selected_by', 'K_autonomous')
             payload.setdefault('selection_source', 'wander_llm')
             from .music_listening import prepare
@@ -560,7 +591,8 @@ class NodeExecutionAdapter:
         if window and window.receipt:
             result.payload['immediate_retry'] = dict(window.receipt)
             if window.unresolved and result.status in (NodeExecutionStatus.FAILED, NodeExecutionStatus.SKIPPED):
-                result.status = NodeExecutionStatus.SKIPPED
+                if (result.payload.get('material_selection') or {}).get('status') != 'failed':
+                    result.status = NodeExecutionStatus.SKIPPED
                 result.summary = '重新选择后仍未能执行。' + window.receipt['last_reason']
                 result.payload['public_error'] = result.summary
                 if result.memory_material is None:

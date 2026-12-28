@@ -229,7 +229,7 @@ def refine_events(execution, projection, rank=None, *, relaxed_fallback: bool = 
     if len(node_materials) != len(node_routed):
         return projection, {}
     hits = [h for h in visible if h.document.source_layer == 'event']
-    # The network sees just the current query and the same passages as K.
+    # The network sees just the current query and the same passages as AI.
     from .recall_context import _summary_blocks
     policy = RecallContextPolicy(private_dialogue=True, inline_original_images=True)
     blocks, _, _ = _summary_blocks(tuple(enumerate(visible, 1)), policy, 'k_second_person', '')
@@ -289,16 +289,29 @@ def refine_events(execution, projection, rank=None, *, relaxed_fallback: bool = 
         event_order = [i for i in order if i < event_count_n]
         node_order = [i - event_count_n for i in order if event_count_n <= i < node_end]
         sub_box_rescued = []
+        is_weak_hit = lambda hit: getattr(hit, 'contextual_reason', '') == 'weak_evidence_fallback'
         if scores is None:
-            kept_event_hits = [
-                hits[i] for i in event_order
-                if i in (set(event_order[:2]) | ({0} if hits else set())
-                         | {j for j, hit in enumerate(hits) if hit.direct_match or hit.contextual_reason})
-            ]
+            protected_non_weak = {
+                j for j, hit in enumerate(hits)
+                if not is_weak_hit(hit) and (hit.direct_match or hit.contextual_reason)
+            }
+            lead_non_weak = next((j for j, hit in enumerate(hits) if not is_weak_hit(hit)), 0 if hits else None)
+            keep = set(event_order[:2]) | ({lead_non_weak} if lead_non_weak is not None else set()) | protected_non_weak
+            weak_kept_count = 0
+            kept_event_hits = []
+            for i in event_order:
+                if i not in keep:
+                    continue
+                if is_weak_hit(hits[i]):
+                    if weak_kept_count >= 2:
+                        keep.discard(i)
+                        continue
+                    weak_kept_count += 1
+                kept_event_hits.append(hits[i])
             kept_node_materials = [node_materials[idx] for idx in node_order]
-            keep = set(event_order[:2]) | ({0} if hits else set())
-            keep.update(i for i, hit in enumerate(hits) if hit.direct_match or hit.contextual_reason)
         else:
+            if any(not isfinite(float(val)) for val in scores.values()):
+                raise ValueError('non_finite_score')
             min_score = _min_rerank_score()
             effective_min = min_score
             is_dated = bool(getattr(query, 'date_from', '') or getattr(query, 'date_to', ''))
@@ -307,6 +320,7 @@ def refine_events(execution, projection, rank=None, *, relaxed_fallback: bool = 
                 set() if relaxed_fallback else {
                     i for i, hit in enumerate(hits)
                     if hit.direct_match
+                    and not is_weak_hit(hit)
                     and not short_query
                     and getattr(hit, 'contextual_reason', '') != 'verbatim_source_match'
                 }
@@ -315,7 +329,10 @@ def refine_events(execution, projection, rank=None, *, relaxed_fallback: bool = 
             protected = {
                 i
                 for i, hit in enumerate(hits)
-                if getattr(hit, 'contextual_reason', '') in _PROTECTED_CONTEXT_REASONS
+                if (
+                    not is_weak_hit(hit)
+                    and getattr(hit, 'contextual_reason', '') in _PROTECTED_CONTEXT_REASONS
+                )
                 or (
                     i in direct_match_indices
                     and (is_dated or (allow_undated_direct and float(scores.get(i, 0.0)) >= 0.15))
@@ -333,7 +350,7 @@ def refine_events(execution, projection, rank=None, *, relaxed_fallback: bool = 
                 whole_score = float(scores.get(i, 0.0))
                 if whole_score >= effective_min:
                     passing_modes[i] = ('whole', whole_score, ())
-                elif i not in protected and i in sub_scores_by_event:
+                elif i not in protected and not is_weak_hit(hits[i]) and i in sub_scores_by_event:
                     winning_subs = [item for item in sub_scores_by_event[i] if item[2] >= effective_min]
                     if winning_subs:
                         passing_modes[i] = ('sub_box', max(item[2] for item in winning_subs), winning_subs)
@@ -349,25 +366,40 @@ def refine_events(execution, projection, rank=None, *, relaxed_fallback: bool = 
                     return 0.0
                 return 0.03 / (1.0 + days / 7.0)
 
-            ranked_passing = sorted(
-                passing_modes.keys(),
+            ranked_non_weak = sorted(
+                (i for i in passing_modes if not is_weak_hit(hits[i])),
                 key=lambda i: (-(passing_modes[i][1] + _rerank_recency_bonus(hits[i])), event_pos[i]),
             )
-            passing = []
-            for i in ranked_passing:
+            ranked_weak = sorted(
+                (i for i in passing_modes if is_weak_hit(hits[i])),
+                key=lambda i: (-(passing_modes[i][1] + _rerank_recency_bonus(hits[i])), event_pos[i]),
+            )
+            # Phase 1: determine non-weak passing, protected, and soft-rescued events
+            # independently so weak_evidence_fallback hits can never displace them.
+            non_weak_passing = []
+            for i in ranked_non_weak:
                 raw_score = passing_modes[i][1]
                 if raw_score >= STRONG_RERANK_SCORE:
-                    if len(passing) < MAX_STRONG_RERANK_EVENTS:
-                        passing.append(i)
-                elif len(passing) < MAX_MODERATE_RERANK_EVENTS:
-                    passing.append(i)
-            passing_set = set(passing)
-            base_keep = passing_set | {i for i in event_order if i in protected and i not in passing_set}
+                    if len(non_weak_passing) < MAX_STRONG_RERANK_EVENTS:
+                        non_weak_passing.append(i)
+                elif len(non_weak_passing) < MAX_MODERATE_RERANK_EVENTS:
+                    non_weak_passing.append(i)
+            non_weak_passing_set = set(non_weak_passing)
+            non_weak_base_keep = non_weak_passing_set | {
+                i for i in event_order if i in protected and i not in non_weak_passing_set
+            }
             soft_rescued_indices = []
             if not short_query and not relaxed_fallback:
                 def _has_strong_local_evidence(hit) -> bool:
+                    if is_weak_hit(hit):
+                        return False
                     return (
-                        getattr(hit, 'contextual_reason', '') in {'rare_stored_keyword', 'specific_topic_term'}
+                        getattr(hit, 'contextual_reason', '') in {
+                            'rare_stored_keyword',
+                            'specific_topic_term',
+                            'all_age_semantic_rescue',
+                            'exact_rare_lexical',
+                        }
                         or (
                             hit.direct_match
                             and query_norm_len >= 6
@@ -378,11 +410,11 @@ def refine_events(execution, projection, rank=None, *, relaxed_fallback: bool = 
                     )
 
                 for i in event_order:
-                    if i in base_keep:
+                    if i in non_weak_base_keep:
                         continue
                     if (
                         len(soft_rescued_indices) >= MAX_SOFT_RESCUE_EVENTS
-                        or len(base_keep) + len(soft_rescued_indices) >= MAX_STRONG_RERANK_EVENTS
+                        or len(non_weak_base_keep) + len(soft_rescued_indices) >= MAX_STRONG_RERANK_EVENTS
                     ):
                         break
                     if not _has_strong_local_evidence(hits[i]):
@@ -399,11 +431,22 @@ def refine_events(execution, projection, rank=None, *, relaxed_fallback: bool = 
                         if best_sub is not None and best_sub[2] > whole_score:
                             passing_modes[i] = ('sub_box', best_sub[2], [best_sub])
             soft_rescued_set = set(soft_rescued_indices)
-            kept_indices = [
-                *passing,
+            non_weak_kept_indices = [
+                *non_weak_passing,
                 *soft_rescued_indices,
-                *(i for i in event_order if i in protected and i not in passing_set and i not in soft_rescued_set),
+                *(i for i in event_order if i in protected and i not in non_weak_passing_set and i not in soft_rescued_set),
             ]
+            # Phase 2: fill remaining seats (up to 2 weak items) without displacing non-weak hits.
+            weak_kept_indices = []
+            for i in ranked_weak:
+                if len(weak_kept_indices) >= 2:
+                    break
+                raw_score = passing_modes[i][1]
+                cap = MAX_STRONG_RERANK_EVENTS if raw_score >= STRONG_RERANK_SCORE else MAX_MODERATE_RERANK_EVENTS
+                if len(non_weak_kept_indices) + len(weak_kept_indices) < cap:
+                    weak_kept_indices.append(i)
+
+            kept_indices = [*non_weak_kept_indices, *weak_kept_indices]
             keep = set(kept_indices)
             kept_event_hits = []
             for i in kept_indices:
@@ -424,10 +467,8 @@ def refine_events(execution, projection, rank=None, *, relaxed_fallback: bool = 
                 for i in order
                 if event_count_n <= i < node_end and float(scores.get(i, 0.0)) >= effective_min
             ]
-            total_kept = len(keep) + len(kept_node_materials)
             info.update(
                 min_score=min_score,
-                dropped=(len(hits) + len(node_materials)) - total_kept,
                 top_scores=[round(float(scores.get(i, 0.0)), 4) for i in order[:3]],
             )
             if sub_box_rescued:
@@ -441,24 +482,62 @@ def refine_events(execution, projection, rank=None, *, relaxed_fallback: bool = 
                 )
             if effective_min != min_score:
                 info['effective_min'] = effective_min
-        ordered = iter(kept_event_hits)
-        chosen = tuple(h for h in (next(ordered, None) if hit.document.source_layer == 'event' else hit
-                                   for hit in visible) if h is not None)
-        refined = build_recall_context(replace(execution.result, hits=chosen), execution.evidence, policy=policy)
-        if refined.rendered_hit_count != len(chosen) or refined.truncated:
-            raise ValueError('projection changed')
-        if kept_node_materials:
-            refined = _merge(replace(refined, hard_char_limit=projection.hard_char_limit), kept_node_materials)
-            if refined.truncated or len(refined.routed_materials) != len(kept_node_materials):
-                raise ValueError('projection changed')
+        # Phase 3: budget-safe projection & node merge; shed trailing weak hits before failing.
+        non_weak_event_hits = [h for h in kept_event_hits if not is_weak_hit(h)]
+        weak_event_hits = [h for h in kept_event_hits if is_weak_hit(h)]
+        hard_limit = projection.hard_char_limit or policy.max_total_chars
+        render_policy = replace(
+            policy,
+            max_summary_chars=min(policy.max_summary_chars, max(400, hard_limit)),
+            max_total_chars=max(600, min(policy.max_total_chars, hard_limit)),
+        )
+        refined = None
+        kept_weak_count = 0
+        last_exc: ValueError | None = None
+        for weak_count in range(len(weak_event_hits), -1, -1):
+            trial_events = [*non_weak_event_hits, *weak_event_hits[:weak_count]]
+            ordered = iter(trial_events)
+            chosen = tuple(
+                h for h in (
+                    next(ordered, None) if hit.document.source_layer == 'event' else hit
+                    for hit in visible
+                )
+                if h is not None
+            )
+            trial = build_recall_context(replace(execution.result, hits=chosen), execution.evidence, policy=render_policy)
+            if trial.rendered_hit_count != len(chosen) or trial.truncated:
+                last_exc = ValueError('projection changed')
+                continue
+            if kept_node_materials:
+                trial = _merge(replace(trial, hard_char_limit=hard_limit), kept_node_materials)
+                if trial.truncated or len(trial.routed_materials) != len(kept_node_materials):
+                    last_exc = ValueError('projection changed')
+                    continue
+            else:
+                trial = replace(trial, hard_char_limit=hard_limit)
+                if len(trial.text) > hard_limit:
+                    last_exc = ValueError('projection changed')
+                    continue
+            if (
+                not set(trial.rendered_source_message_ids).issubset(rendered_source_ids)
+                or not set(trial.rendered_event_ids).issubset(rendered_event_ids)
+            ):
+                last_exc = ValueError('projection changed')
+                continue
+            refined = trial
+            kept_weak_count = weak_count
+            break
+        if refined is None:
+            raise last_exc or ValueError('projection changed')
+        total_kept = len(non_weak_event_hits) + kept_weak_count + len(kept_node_materials)
+        if scores is None:
+            info['kept'] = total_kept
         else:
-            refined = replace(refined, hard_char_limit=projection.hard_char_limit)
-        if (
-            not set(refined.rendered_source_message_ids).issubset(rendered_source_ids)
-            or not set(refined.rendered_event_ids).issubset(rendered_event_ids)
-        ):
-            raise ValueError('projection changed')
-        info.update(status='ranked', kept=len(keep) + len(kept_node_materials))
+            info.update(
+                kept=total_kept,
+                dropped=(len(hits) + len(node_materials)) - total_kept,
+            )
+        info['status'] = 'ranked'
         return refined, info
     except (requests.RequestException, ValueError, TypeError, KeyError, AttributeError, OSError) as exc:
         detail = str(exc).strip() if isinstance(exc, ValueError) else ""

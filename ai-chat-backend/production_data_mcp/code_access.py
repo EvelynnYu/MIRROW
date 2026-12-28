@@ -106,7 +106,7 @@ class CodeAccess:
             raise ValueError("reparse/symlink targets are denied")
         return candidate
 
-    async def read(self, root: str, path: str, start_line: int = 1, end_line: int = 200) -> dict[str, Any]:
+    async def read(self, root: str, path: str, start_line: int = 1, end_line: int = 200, *, timeout: float = 0.75) -> dict[str, Any]:
         start_line = max(1, int(start_line))
         end_line = min(max(start_line, int(end_line)), start_line + 399)
 
@@ -124,7 +124,7 @@ class CodeAccess:
                 "trust": _trust_for_root(root),
             }
 
-        return await asyncio.wait_for(asyncio.to_thread(load), timeout=0.75)
+        return await asyncio.wait_for(asyncio.to_thread(load), timeout=timeout)
 
     def _search_root_fallback(self, root_name: str, query: str, limit: int) -> list[dict[str, Any]]:
         root = self.roots[root_name]

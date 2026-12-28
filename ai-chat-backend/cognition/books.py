@@ -47,8 +47,32 @@ def folder(domain: str) -> Path:
     return ROOT / DOMAINS[domain] / "entries"
 
 
-def _read(path: Path, domain: str) -> dict:
-    raw = path.read_text(encoding="utf-8")
+_ORIG_PATH_READ_TEXT = Path.read_text
+_READ_CACHE_LOCK = threading.Lock()
+_READ_CACHE: dict[tuple[str, str, str], tuple[int, int, dict]] = {}
+
+
+def _copy_entry(entry: dict) -> dict:
+    copied = dict(entry)
+    for key in ("aliases", "keywords", "maintenance_links", "topics"):
+        value = copied.get(key)
+        if isinstance(value, list):
+            copied[key] = list(value)
+    return copied
+
+
+def _read_cached_ref(path: Path, domain: str) -> dict:
+    base = folder(domain).resolve()
+    resolved = path.resolve()
+    cache_key = (domain, str(resolved), str(base))
+    can_cache = Path.read_text is _ORIG_PATH_READ_TEXT
+    st = resolved.stat() if can_cache else None
+    if st is not None:
+        with _READ_CACHE_LOCK:
+            cached = _READ_CACHE.get(cache_key)
+            if cached is not None and cached[0] == st.st_mtime_ns and cached[1] == st.st_size:
+                return cached[2]
+    raw = resolved.read_text(encoding="utf-8")
     post = frontmatter.loads(raw)
     meta = post.get("cognition", {})
     meta = meta if isinstance(meta, dict) else {}
@@ -56,7 +80,7 @@ def _read(path: Path, domain: str) -> dict:
     def terms(key):
         value = post.get(key, [])
         return [str(v) for v in value] if isinstance(value, list) else [str(value)]
-    return {
+    entry = {
         "name": name, "domain": domain, "body": strip_log(post.content), "body_full": post.content,
         "aliases": terms("aliases"), "keywords": terms("keywords"),
         "category": str(post.get("category", "")), "revision": revision(raw),
@@ -72,8 +96,38 @@ def _read(path: Path, domain: str) -> dict:
         "expires_at": meta.get("expires_at", ""),
         "topics": meta.get("topics", []),
         "redirect_to": meta.get("redirect_to"),
-        "entry_id": post.get("entry_id", revision(domain + ":" + path.relative_to(folder(domain)).as_posix())[:24]),
+        "entry_id": post.get("entry_id", revision(domain + ":" + resolved.relative_to(base).as_posix())[:24]),
     }
+    if st is not None:
+        with _READ_CACHE_LOCK:
+            if len(_READ_CACHE) > 5000:
+                _READ_CACHE.clear()
+            _READ_CACHE[cache_key] = (st.st_mtime_ns, st.st_size, entry)
+    return entry
+
+
+def _read(path: Path, domain: str) -> dict:
+    return _copy_entry(_read_cached_ref(path, domain))
+
+
+def unread_meta(domain: str, *, include_merged=False) -> list[dict]:
+    base = folder(domain)
+    if not base.exists():
+        return []
+    resolved_base = base.resolve()
+    result = []
+    for path in sorted(base.rglob("*.md")):
+        if not path.resolve().is_relative_to(resolved_base):
+            continue
+        entry = _read_cached_ref(path, domain)
+        if include_merged or entry['state'] != 'merged':
+            result.append({
+                "domain": entry["domain"],
+                "entry_id": entry["entry_id"],
+                "revision": entry["revision"],
+                "updated_at": entry["updated_at"],
+            })
+    return result
 
 
 def catalog(domain: str, *, include_merged=False) -> list[dict]:
@@ -140,10 +194,46 @@ def receipt_present(domain: str, name: str, receipt: str) -> bool:
     return receipt in frontmatter.load(path).get("cognition_receipts", [])
 
 
+_RESERVED_WINDOWS_NAMES = frozenset(
+    {"CON", "PRN", "AUX", "NUL", *(f"COM{i}" for i in range(10)), *(f"LPT{i}" for i in range(10))}
+)
+
+
+def _is_windows_safe_stem(name: str) -> bool:
+    return (
+        bool(name)
+        and not any(c in name for c in '\\/:*?"<>|')
+        and name not in {".", ".."}
+        and not name.endswith(".")
+        and name.split(".")[0].upper() not in _RESERVED_WINDOWS_NAMES
+    )
+
+
+def _entry_filename(domain: str, name: str) -> Path:
+    """Keep readable filenames when safe, decoupling display titles from OS limits."""
+    base = folder(domain).resolve()
+    if _is_windows_safe_stem(name):
+        candidate = (base / f"{name}.md").resolve()
+        if candidate.is_relative_to(base) and not candidate.exists():
+            return candidate
+    safe_stem = re.sub(r'[\\/:*?"<>|\s.]+', "_", name).strip("_")[:40]
+    if not _is_windows_safe_stem(safe_stem):
+        safe_stem = "entry"
+    digest = revision(domain + ":" + name)[:10]
+    candidate = (base / f"{safe_stem}_{digest}.md").resolve()
+    counter = 2
+    while candidate.exists():
+        candidate = (base / f"{safe_stem}_{digest}_{counter}.md").resolve()
+        counter += 1
+    if not candidate.is_relative_to(base):
+        raise BookError("词条路径无效")
+    return candidate
+
+
 def validate_name(name):
     if isinstance(name, str) and any(ord(char) < 32 for char in name):
         raise BookError("词条名不能包含换行或控制字符")
-    if not isinstance(name, str) or not name.strip() or name != name.strip() or len(name) > 100 or any(c in name for c in '\\/:*?"<>|') or name in {".", ".."} or name.endswith(".") or name.split(".")[0].upper() in {"CON", "PRN", "AUX", "NUL", *(f"COM{i}" for i in range(10)), *(f"LPT{i}" for i in range(10))}:
+    if not isinstance(name, str) or not name.strip() or name != name.strip() or len(name) > 100:
         raise BookError("词条名无效")
 
 
@@ -161,9 +251,9 @@ def save(domain: str, name: str, data: dict, *, receipt: str = "", editor: str =
             return _read(locate(domain, name), domain)
         if create:
             validate_name(name)
-            path = folder(domain) / (name + ".md")
-            if path.exists() or any(e["name"] == name or (domain == 'world' and title_key(e['name']) == title_key(name)) for e in catalog(domain)):
+            if any(e["name"] == name or (domain == 'world' and title_key(e['name']) == title_key(name)) for e in catalog(domain)):
                 raise RevisionConflict("词条已存在，请刷新后编辑")
+            path = _entry_filename(domain, name)
             raw, post = "", frontmatter.Post("", name=name)
         else:
             path = locate(domain, name)
@@ -253,6 +343,8 @@ def save(domain: str, name: str, data: dict, *, receipt: str = "", editor: str =
         if before_write is not None:
             before_write(path, serialized)
         atomic_text(path, serialized)
+        with _READ_CACHE_LOCK:
+            _READ_CACHE.pop((domain, str(path.resolve()), str(folder(domain).resolve())), None)
         if notify and domain in {'self', 'other', 'world'}:
             from .brief import invalidate
             invalidate()

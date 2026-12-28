@@ -154,6 +154,12 @@ class WanderManager:
         if self._on_status_change:
             self._on_status_change(self.get_status())
 
+    def begin_foreground_turn(self) -> str:
+        return self._mode_switch.begin_foreground_turn()
+
+    def end_foreground_turn(self, lease: Optional[str], *, refresh_idle: bool = True) -> None:
+        self._mode_switch.end_foreground_turn(lease, refresh_idle=refresh_idle)
+
     def get_away_info(self) -> Optional[Dict[str, Any]]:
         return self._away_info if self._away_pending else None
 

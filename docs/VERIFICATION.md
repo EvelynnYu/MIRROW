@@ -112,4 +112,23 @@
   - `privacy_scan.py` 全仓扫描仅保留既有 `ai-chat-frontend/tests/public-scope.test.mjs`（第 29–30、34–35 行负向断言）4 处既有匹配，其余文件零命中。
   - `origin/main..HEAD` 增量扫描：排除模块标识符仅在 `test_public_202612_sync.py` / `test_public_scope.py` 的负向断言与 `docs/ARCHITECTURE_BASELINE.md` 对已移除旧心率链路的说明中出现；`ai-chat-frontend/src` 新增 `dvh` 无缺失前置 `vh` 回退（`CalendarPanel.css` 均附带前置 `vh`）。
 
+## 2026-12-28 公开模块全面同步更新
+
+在独立公开副本（基线 `3ba76d67a36644fdfd66da26178854aa46b55cd9`）与 `git archive` 导出的隔离验收目录中执行了以下静态检查、单元测试、TypeScript 类型检查、Web 生产构建与全量增量扫描（未连接私人数据库、真实模型供应商、真实设备、Android Gradle 构建或推送远端）：
+
+- 同步范围与边界：
+  - 首次安装与文档：`README.md`、`install-and-start.bat`、`start-mirrow.sh`、`ai-chat-backend/requirements-core.txt`（补齐主入口、认知书、语音/音频、电源与跨平台必需核心启动依赖）与 `requirements.txt`、`ai-chat-backend/setup_wizard.py`、`routers/setup_router.py`、`main_model_profiles.py`（占位密钥过滤与公开自定义 OpenAI 兼容站点）、`QuickSetupWizard` / `EmptyChatOnboarding` / `MainModelQuickBadge` / `SetupModulesHub` 与 `docs/ARCHITECTURE_BASELINE.md`。
+  - 记忆体系与认知三书：Memory V3.13、`formal_box_day` / `formal_day_nodes`、`dated_day_fallback.py`、`habit_evolution.py`、`multi_question_recall.py`、`day_end_issue_retry.py`、`cognition` 维持 `self` / `other` / `world` 三书（不含 SCP 频道）、`session_router.py` 与 `message_search.py` 按日期区间检索及工坊隐私行脱敏；移除 `memory_v2/context_shadow.py` 与 `event_chronicle.py` 中残留的未公开渠道导入及过滤条目。
+  - 漫想、工作坊、语音与音乐：`wander_manager`、`context_builder`、`silicon_perception/sentinel.py`、`behavior_scheduler`（`cloud_music_tool.py` 增加跨平台 `win32*` 可选导入守卫，`recall_original.py`、`bookshelf_search.py` 与 `wander_event_projection.py` 展示标签统一为 `'AI'`）、`workshop`（公开封面预览、工单合集卡片、`artifact_storage.py`、`main_brain_craft.py`、`craft_html_tool.py`、`privacy.py`）、`voice_manager`（原生音频输入、`transcription_jobs` 异步转写、`binaural.py` 双耳空间语音、`acoustic_card.py`、`elevenlabs_tts.py`）与 `music_cochlea/structure_analyzer.py`。
+  - 移动端网络、桌面分享与 Web 界面：原生网络探活与 LAN / Tailscale 切换回退（`AutoRoutePolicy.java`、`autoRoutePolicy.ts`、`config.ts`）、外部图文分享接收与开屏旁路标志（`IncomingSharePolicy.java`、`incomingShare.ts`、`launchOverlayBypass.ts`），以及主聊天轻量确认弹窗、模型路由与主题样式调整（`MessageSearchPanel`、`App.css` 及全部新增 `dvh` 声明均附带 `vh` 前置回退，保留纯 CSS `MirrorLaunchOverlay` 与 `darkMode`，继续排除所有私用与黑名单模块）。
+- 后端静态与隔离单元测试（`PYTHONDONTWRITEBYTECODE=1 python -B`、`pytest -p no:cacheprovider`）：
+  - 全量 Python AST 语法解析（`1,219` 份 `.py` 文件）：0 错误。
+  - `pytest -p no:cacheprovider -q --tb=short ai-chat-backend/tests windows_power_mcp/tests`：`204 passed, 43 subtests passed`（0 failed，0 skipped）。
+- Web 前端与 Android 核对（隔离目录 `ai-chat-frontend` 执行 `npm ci --ignore-scripts` 安装 414 个依赖包）：
+  - `node --test tests/*.test.mjs`：26 项全部通过（含 `public-scope.test.mjs`、`backend-platform.test.mjs`、`mobile-route-stability.test.mjs`、`workshop-event-group-card.test.mjs`、`wander-display.test.mjs` 等）。
+  - `npx tsc -b`：0 错误退出；`npx vite build`：0 错误完成生产构建（601 个模块，存在默认 chunk 体积提示）。
+  - Android 源码（`AndroidManifest.xml`、网络路由与分享接收 Java 类）已完成差异与范围核对；本轮未执行 Android Gradle 构建或真机验证。
+- 隐私与增量扫描：针对 `3ba76d67a36644fdfd66da26178854aa46b55cd9..HEAD` 全部新增源码变更执行正则扫描，PII、SCP、未公开模块标识与宿主机路径均零泄漏（`workshop/privacy.py` 仅保留对既有历史记录的兼容脱敏匹配，对外输出统一为 `'AI 的保密工单'`）。
+- 首次安装脚本加固：将 `install-and-start.bat` 内 `where`、`.venv` 创建、`pip install` 与 `npm install` 错误码检查统一改为即时 `if errorlevel 1`（避免 Windows 未开启延迟变量展开导致 `!NPM_RC!` 误判及括号块内 `%ERRORLEVEL%` 读取旧值），将 `install-and-start.bat`、`start-mirrow.sh` 与 `README.md` 环境要求统一更新为 Python 3.11+、Node.js 22.12+，并在 Git 索引为 `start-mirrow.sh` 赋予 `100755` 可执行权限同时明确说明 `bash start-mirrow.sh` 启动方式；随后已重生成 `docs/SOURCE_MANIFEST.json` 并按最新提交重建干净下载验证目录。
+
 

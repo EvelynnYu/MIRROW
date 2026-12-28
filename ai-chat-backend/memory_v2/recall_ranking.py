@@ -15,6 +15,66 @@ _SHORT_GREETING_STOP = frozenset({
     "早安", "晚安", "午安", "拜拜", "再见", "谢谢", "没事",
     "好的", "好呀", "行吧", "嗯嗯", "收到", "知道",
 })
+_ENTITY_BOUNDARY_CHARS = frozenset("的了是在和与跟及也就都还把被对给从向到这那有没不着过吗呢呀啊吧叫")
+_ENTITY_LOOKUP_Q_RE = re.compile(
+    r"是谁|是什么|来着|叫什么|哪只|哪个|在哪|遇见|长什么样|什么东西|态度|看法|想起|记得"
+)
+
+
+def _is_standalone_entity_occurrence(term: str, text: str) -> bool:
+    """Return True when at least one match of ``term`` stands as its own entity mention."""
+    import unicodedata
+    import jieba.posseg as pseg
+
+    clean_term = str(term or "").strip()
+    clean_text = str(text or "")
+    if not clean_term or not clean_text:
+        return False
+
+    def _is_boundary(ch: str) -> bool:
+        if not ch or ch.isspace() or ch in _ENTITY_BOUNDARY_CHARS:
+            return True
+        return unicodedata.category(ch).startswith(("P", "S"))
+
+    for match in re.finditer(re.escape(clean_term), clean_text, re.I):
+        prev_ch = clean_text[match.start() - 1] if match.start() > 0 else ""
+        next_ch = clean_text[match.end()] if match.end() < len(clean_text) else ""
+        if _is_boundary(prev_ch) and _is_boundary(next_ch):
+            return True
+
+    tokens = [(w, t) for w, t in pseg.cut(clean_text) if w.strip()]
+    term_cf = clean_term.casefold()
+    pos = 0
+    spans: list[tuple[int, int, str, str]] = []
+    for w, t in tokens:
+        idx = clean_text.find(w, pos)
+        if idx < 0:
+            idx = pos
+        spans.append((idx, idx + len(w), w, t))
+        pos = idx + len(w)
+    for idx, (start, end, word, _tag) in enumerate(spans):
+        if word.casefold() != term_cf:
+            continue
+        prev_ch = clean_text[start - 1] if start > 0 else ""
+        next_ch = clean_text[end] if end < len(clean_text) else ""
+        prev_tok = spans[idx - 1] if idx > 0 else None
+        next_tok = spans[idx + 1] if idx + 1 < len(spans) else None
+        prev_ok = (
+            _is_boundary(prev_ch)
+            or prev_tok is None
+            or not (
+                prev_tok[3].startswith(("nr", "ns", "nt", "nz"))
+                or (len(prev_tok[2]) == 1 and prev_tok[3].startswith(("a", "b", "f", "n")))
+            )
+        )
+        next_ok = (
+            _is_boundary(next_ch)
+            or next_tok is None
+            or next_tok[3].startswith(("v", "p", "c", "u", "d", "r", "x", "y"))
+        )
+        if prev_ok and next_ok:
+            return True
+    return False
 
 
 @lru_cache(maxsize=2048)
@@ -79,16 +139,17 @@ def subject_reading(result, query, source, scorer):
     return replace(result, hits=tuple(ordered))
 
 
-def independent_evidence(document, query, semantic, context, matched, rarity, *, known_keywords=None, topic_terms=None):
+def independent_evidence(document, query, semantic, context, matched, rarity, *, known_keywords=None, topic_terms=None, lexical=0.0):
     """Choose the strongest independent, source-backed reason for a box."""
     if not query.private_dialogue:
         return '', 0.
-    if document.document_id in query.source_match_box_ids and query.exact_source_match:
+    is_event_layer = document.source_layer == 'event'
+    if is_event_layer and document.document_id in query.source_match_box_ids and query.exact_source_match:
         return 'matching_original_exchange', max(.85, semantic or 0.)
-    if query.located_box_id and query.located_box_id == document.document_id:
+    if is_event_layer and query.located_box_id and query.located_box_id == document.document_id:
         return query.located_box_reason or 'shared_statement', semantic or 0.
     scoped_topic_terms = matched if topic_terms is None else topic_terms
-    if any(rarity.get(term, 0.) >= .55 and
+    if is_event_layer and any(rarity.get(term, 0.) >= .55 and
            any(_term_matches(term, topic) for topic in document.topics)
            for term in scoped_topic_terms) and (semantic or 0.) >= .40:
         return 'specific_topic_term', max(.55, semantic)
@@ -96,33 +157,78 @@ def independent_evidence(document, query, semantic, context, matched, rarity, *,
         return known_keywords is None or term in known_keywords or _normalized(term) in known_keywords
 
     q_norm = _normalized(query.text)
-    if len(q_norm) >= 4 and (semantic or 0.) >= .40:
-        rare_terms = [
+    if len(q_norm) >= 4:
+        verbatim_terms = [
             term for term in matched
             if len(_normalized(term)) >= 2
-            and rarity.get(term, 0.) >= .62
             and _term_matches(term, document.semantic_text)
         ]
-        distinct_rare = []
-        for term in sorted(rare_terms, key=lambda t: (-len(_normalized(t)), t)):
+        distinct_verbatim = []
+        for term in sorted(verbatim_terms, key=lambda t: (-rarity.get(t, 0.), -len(_normalized(t)), t)):
             norm = _normalized(term)
-            if any(norm == _normalized(kept) or norm in _normalized(kept) for kept in distinct_rare):
+            if any(norm == _normalized(kept) or norm in _normalized(kept) for kept in distinct_verbatim):
                 continue
-            distinct_rare.append(term)
-        if (
-            any(len(_normalized(term)) >= 3 and rarity.get(term, 0.) >= .62 for term in distinct_rare)
-            or len(distinct_rare) >= 2
+            distinct_verbatim.append(term)
+        rare_tokens = [t for t in distinct_verbatim if rarity.get(t, 0.) >= .60]
+        if is_event_layer and (semantic or 0.) >= .40:
+            rare_terms = [t for t in distinct_verbatim if rarity.get(t, 0.) >= .62]
+            if (
+                any(len(_normalized(term)) >= 3 and rarity.get(term, 0.) >= .62 for term in rare_terms)
+                or len(rare_terms) >= 2
+                or (
+                    (semantic or 0.) >= .42
+                    and any(
+                        len(_normalized(term)) == 2 and _is_known_kw(term) and rarity.get(term, 0.) >= .68
+                        for term in rare_terms
+                    )
+                )
+            ):
+                return 'rare_stored_keyword', max(.55, semantic)
+        if document.source_layer in {'event', 'conversation'} and (
+            (lexical >= .22 and len(rare_tokens) >= 2)
             or (
-                (semantic or 0.) >= .42
-                and any(
-                    len(_normalized(term)) == 2 and _is_known_kw(term) and rarity.get(term, 0.) >= .68
-                    for term in distinct_rare
+                lexical >= .15
+                and sum(rarity.get(term, 0.) >= .72 for term in rare_tokens) >= 2
+            )
+            or (
+                lexical >= .20
+                and any(len(_normalized(term)) >= 3 and rarity.get(term, 0.) >= .68 for term in rare_tokens)
+            )
+            or (
+                any(
+                    len(_normalized(term)) == 2
+                    and rarity.get(term, 0.) >= .60
+                    and _normalized(term) not in _SHORT_GREETING_STOP
+                    and _is_standalone_entity_occurrence(term, query.text)
+                    and _is_standalone_entity_occurrence(term, document.semantic_text)
+                    for term in rare_tokens
+                )
+                and (
+                    lexical >= .30
+                    or (
+                        lexical >= .10
+                        and (semantic or 0.) >= .35
+                        and bool(_ENTITY_LOOKUP_Q_RE.search(query.text))
+                    )
+                    or (
+                        any(
+                            len(_normalized(term)) == 2
+                            and rarity.get(term, 0.) >= .72
+                            and _normalized(term) not in _SHORT_GREETING_STOP
+                            and _is_standalone_entity_occurrence(term, query.text)
+                            and _is_standalone_entity_occurrence(term, document.semantic_text)
+                            for term in rare_tokens
+                        )
+                        and (semantic or 0.) >= .48
+                        and bool(_ENTITY_LOOKUP_Q_RE.search(query.text))
+                    )
                 )
             )
         ):
-            return 'rare_stored_keyword', max(.55, semantic)
+            return 'exact_rare_lexical', max(.55, semantic or 0.)
     if (
-        2 <= len(q_norm) <= 3
+        is_event_layer
+        and 2 <= len(q_norm) <= 3
         and q_norm not in _STOP_TERMS
         and q_norm not in _SHORT_GREETING_STOP
         and (semantic or 0.) >= .45
@@ -131,11 +237,11 @@ def independent_evidence(document, query, semantic, context, matched, rarity, *,
         and (_is_known_kw(q_norm) or _is_short_content_phrase(q_norm))
     ):
         return 'rare_short_term', max(.55, semantic)
-    if (len(document.event_ids) == 1 and query.reply_reference
+    if (is_event_layer and len(document.event_ids) == 1 and query.reply_reference
             and query.date_from and query.date_from == query.date_to
             and (semantic or 0.) >= .43 and (context or 0.) >= .53):
         return 'dated_dialogue_reference', .5 * (semantic + context)
-    if query.requested_hours and (semantic or 0.) >= .48 and len(document.event_nodes) == 1:
+    if is_event_layer and query.requested_hours and (semantic or 0.) >= .48 and len(document.event_nodes) == 1:
         from .source_time import instant
         from zoneinfo import ZoneInfo
         node = document.event_nodes[0]
@@ -188,8 +294,11 @@ def check_box_passages(hits, query, scorer):
         return
     grams = _character_grams(cue)
     entries = []
+    skip_ids = getattr(query, 'skip_passage_event_ids', ())
     for i in shortlist:
         hit = hits[i]
+        if skip_ids and hit.document.event_ids and set(hit.document.event_ids).issubset(skip_ids):
+            continue
         if hit.contextual_reason or (not query.date_from and hit.lexical_score < .20 and not _broad_overlap(query, hit)):
             continue
         summary = hit.document.semantic_text

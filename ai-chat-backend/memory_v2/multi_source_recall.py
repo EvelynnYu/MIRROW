@@ -219,6 +219,45 @@ def _query_source_weight(layer: str, base: float, query: RecallQuery) -> float:
     return weight
 
 
+def _chunk_long_message(
+    content: str,
+    *,
+    target_chars: int = 400,
+    overlap_chars: int = 80,
+) -> list[tuple[int, int, str]]:
+    """Split an oversized single message into overlapping, boundary-aligned chunks."""
+    total = len(content)
+    if total <= 450:
+        return [(0, total, content)]
+
+    pieces: list[tuple[int, int, str]] = []
+    start = 0
+    while start < total:
+        hard_end = min(total, start + target_chars)
+        if hard_end < total:
+            window = content[start:hard_end]
+            split_offset = -1
+            for sep_re in (r"[。！？；;\n]", r"[，,]"):
+                for match in re.finditer(sep_re, window):
+                    if match.end() >= max(120, target_chars // 2):
+                        split_offset = match.end()
+            end = start + split_offset if split_offset > 0 else hard_end
+        else:
+            end = total
+        chunk_text = content[start:end]
+        if chunk_text.strip():
+            pieces.append((start, end, chunk_text))
+        if end >= total:
+            break
+        next_start = max(start + 1, end - overlap_chars)
+        if next_start < end:
+            tail_sep = re.search(r"[。！？；;\n，,]\s*", content[next_start:end])
+            if tail_sep and next_start + tail_sep.end() < end:
+                next_start += tail_sep.end()
+        start = next_start
+    return pieces
+
+
 class ConversationWindowRecallIndex(EventRecallIndex):
     """Project exact raw-message windows into the shared recall ranker."""
 
@@ -240,6 +279,8 @@ class ConversationWindowRecallIndex(EventRecallIndex):
         self.stride = stride
 
     def _load_documents(self) -> list[RecallDocument]:
+        from .conversation_source import digest_text
+
         grouped: dict[tuple[str, str], list[ConversationMessage]] = defaultdict(list)
         for message in self.source.read_all():
             grouped[(message.active_date, message.session_id)].append(message)
@@ -247,6 +288,50 @@ class ConversationWindowRecallIndex(EventRecallIndex):
         documents: list[RecallDocument] = []
         labels = {"user": "人类伙伴", "assistant": "AI"}
         for (active_date, session_id), messages in grouped.items():
+            for message in messages:
+                if len(message.content) <= 450:
+                    continue
+                speaker_tag = labels.get(message.role, message.role)
+                subject = "human" if message.role == "user" else "k"
+                msg_day = message.calendar_date or active_date
+                for span_start, span_end, raw_slice in _chunk_long_message(message.content):
+                    chunk_body = sanitize_archive_text(
+                        f"[{speaker_tag}] {raw_slice}",
+                        limit=len(raw_slice) + 32,
+                    )
+                    if not chunk_body:
+                        continue
+                    documents.append(
+                        RecallDocument(
+                            document_id=(
+                                f"conversation:{session_id}:{message.message_id}:span:{span_start}:{span_end}"
+                            ),
+                            event_ids=(),
+                            source_message_ids=(message.message_id,),
+                            summaries=(chunk_body,),
+                            subject_ids=(subject,),
+                            participant_ids=(subject,),
+                            event_types=((message.event_type,) if message.event_type else ()),
+                            facets=("conversation",),
+                            source_kinds=(message.source_kind,),
+                            active_date_from=active_date,
+                            active_date_to=active_date,
+                            date_from=msg_day,
+                            date_to=msg_day,
+                            importance=0.35,
+                            confidence=1.0,
+                            source_anchors=(
+                                RecallSourceAnchor(
+                                    message_id=message.message_id,
+                                    span_start=span_start,
+                                    span_end=span_end,
+                                    span_digest=digest_text(raw_slice),
+                                ),
+                            ),
+                            source_layer="conversation",
+                        )
+                    )
+
             for start in range(0, len(messages), self.stride):
                 window = messages[start : start + self.window_size]
                 if not window:
@@ -263,8 +348,13 @@ class ConversationWindowRecallIndex(EventRecallIndex):
                 )
                 summaries = tuple(
                     sanitize_archive_text(
+                        f"[{labels.get(message.role, message.role)}] {message.content[:450]}",
+                        limit=500,
+                    )
+                    if len(message.content) > 450
+                    else sanitize_archive_text(
                         f"[{labels.get(message.role, message.role)}] {message.content}",
-                        limit=900,
+                        limit=500,
                     )
                     for message in window
                 )
@@ -576,8 +666,9 @@ class MultiSourceRecallIndex(EventRecallIndex):
                     or (
                         conv_hit.lexical_score >= 0.20
                         and conv_hit.rarity_score >= 0.65
-                        and any(len(t) >= 3 for t in conv_hit.matched_terms)
+                        and (any(len(t) >= 3 for t in conv_hit.matched_terms) or len(conv_hit.matched_terms) >= 2)
                     )
+                    or conv_hit.contextual_reason == "exact_rare_lexical"
                 )
             ][:6]
             if strong_raw:
@@ -716,6 +807,8 @@ class MultiSourceRecallIndex(EventRecallIndex):
         )
         secondary_count = 0
         all_age_rescue_count = 0
+        exact_rare_lexical_count = 0
+        rejected_insufficient_hits: list[RecallHit] = []
         for hit in summary_hits:
             layer = hit.document.source_layer
             source_ids = set(hit.document.source_message_ids)
@@ -732,34 +825,20 @@ class MultiSourceRecallIndex(EventRecallIndex):
             if hit.document.document_id in other_occurrences:
                 pre_eliminated[identity] = 'different_numbered_occurrence'
                 continue
+            level = 'strong'
             if query.automatic:
                 from .recall_admission import recall_support_reason
                 level, reason = recall_support_reason(hit)
                 if level == 'none':
                     pre_eliminated[identity] = reason
+                    if reason == 'insufficient_query_support':
+                        rejected_insufficient_hits.append(hit)
                     continue
-                if level == 'secondary':
-                    if secondary_count < 4:
-                        secondary_count += 1
-                    else:
-                        age_days = (
-                            _document_age_days(hit.document, query.proximity_date)
-                            if (
-                                layer == 'event'
-                                and all_age_rescue_count < _ALL_AGE_SEMANTIC_RESCUE_LIMIT
-                                and hit.semantic_score is not None
-                                and hit.semantic_score >= 0.54
-                                and getattr(hit, 'lexical_support_allowed', True)
-                                and query.proximity_date
-                            )
-                            else None
-                        )
-                        if age_days is not None and age_days > _ALL_AGE_SEMANTIC_RESCUE_MIN_AGE_DAYS:
-                            hit = replace(hit, contextual_reason='all_age_semantic_rescue')
-                            all_age_rescue_count += 1
-                        else:
-                            pre_eliminated[identity] = 'secondary_candidate_limit'
-                            continue
+                if hit.contextual_reason == 'exact_rare_lexical':
+                    if exact_rare_lexical_count >= 3:
+                        pre_eliminated[identity] = 'exact_rare_lexical_limit'
+                        continue
+                    exact_rare_lexical_count += 1
             if layer == "legacy" and has_current_history:
                 pre_eliminated[identity] = "current_source_preferred_over_legacy"
                 continue
@@ -794,8 +873,27 @@ class MultiSourceRecallIndex(EventRecallIndex):
                 if duplicate:
                     pre_eliminated[identity] = "overlapping_source_evidence"
                     continue
-                if source_ids:
-                    episodic_source_sets.append((layer, source_ids))
+            if query.automatic and level == 'secondary':
+                if secondary_count < 4:
+                    secondary_count += 1
+                else:
+                    age_days = (
+                        _document_age_days(hit.document, query.proximity_date)
+                        if (
+                            layer == 'event'
+                            and all_age_rescue_count < _ALL_AGE_SEMANTIC_RESCUE_LIMIT
+                            and query.proximity_date
+                        )
+                        else None
+                    )
+                    if age_days is not None and age_days > _ALL_AGE_SEMANTIC_RESCUE_MIN_AGE_DAYS:
+                        hit = replace(hit, contextual_reason='all_age_semantic_rescue')
+                        all_age_rescue_count += 1
+                    else:
+                        pre_eliminated[identity] = 'secondary_candidate_limit'
+                        continue
+            if layer in {"event", "period", "group"} and source_ids:
+                episodic_source_sets.append((layer, source_ids))
             eligible_summary_hits.append(hit)
 
         from .recall_groups import group_hits
@@ -862,6 +960,32 @@ class MultiSourceRecallIndex(EventRecallIndex):
                     reason = "output_limit"
             decisions.append(RecallDecision(hit, "eliminated", reason))
 
+        remaining_summary_slots = max(0, summary_cap - len(selected))
+        if query.automatic and rejected_insufficient_hits and remaining_summary_slots > 0:
+            from .recall_admission import select_weak_fallback_hits
+
+            weak_hits = select_weak_fallback_hits(
+                query,
+                summary_hits,
+                rejected_insufficient_hits,
+                existing_selected=selected,
+                max_hits=min(2, remaining_summary_slots),
+            )
+            if weak_hits:
+                weak_identities = {
+                    (h.document.source_layer, h.document.document_id)
+                    for h in weak_hits
+                }
+                decisions = [
+                    d
+                    for d in decisions
+                    if (d.hit.document.source_layer, d.hit.document.document_id) not in weak_identities
+                ]
+                for weak_hit in weak_hits:
+                    selected.append(weak_hit)
+                    selected_summary_count += 1
+                    decisions.append(RecallDecision(weak_hit, "selected", "weak_evidence_fallback"))
+
         if selected:
             decision_budget = max(40, limit * 8)
             max_eliminated = max(0, decision_budget - len(selected))
@@ -908,15 +1032,42 @@ class MultiSourceRecallIndex(EventRecallIndex):
             # No summary view matched.  Return a tiny set of disjoint raw
             # windows so evidence expansion can still expose authoritative
             # source text without making raw chat the ordinary memory format.
-            raw_source_sets: list[set[str]] = []
+            def _raw_span_keys(doc):
+                anchors = getattr(doc, "source_anchors", ()) or ()
+                span_keys = set()
+                whole_ids = set()
+                for anc in anchors:
+                    if anc.span_start is not None and anc.span_end is not None:
+                        span_keys.add((anc.message_id, anc.span_start, anc.span_end))
+                    else:
+                        whole_ids.add(anc.message_id)
+                for mid in doc.source_message_ids:
+                    if not any(sk[0] == mid for sk in span_keys):
+                        whole_ids.add(mid)
+                return span_keys, whole_ids
+
+            def _spans_overlap(a_spans, a_wholes, b_spans, b_wholes) -> bool:
+                if a_wholes.intersection(b_wholes):
+                    return True
+                if a_wholes.intersection(mid for mid, _, _ in b_spans):
+                    return True
+                if b_wholes.intersection(mid for mid, _, _ in a_spans):
+                    return True
+                for mid_a, s_a, e_a in a_spans:
+                    for mid_b, s_b, e_b in b_spans:
+                        if mid_a == mid_b and min(e_a, e_b) > max(s_a, s_b):
+                            return True
+                return False
+
+            raw_source_sets: list[tuple[set[tuple[str, int, int]], set[str]]] = []
             for hit in conversation_hits:
                 if query.automatic:
                     from .recall_admission import has_recall_support
                     if not has_recall_support(hit):
                         decisions.append(RecallDecision(hit, 'eliminated', 'insufficient_query_support'))
                         continue
-                source_ids = set(hit.document.source_message_ids)
-                if any(source_ids.intersection(previous) for previous in raw_source_sets):
+                cur_spans, cur_wholes = _raw_span_keys(hit.document)
+                if any(_spans_overlap(cur_spans, cur_wholes, prev_s, prev_w) for prev_s, prev_w in raw_source_sets):
                     decisions.append(
                         RecallDecision(
                             hit=hit,
@@ -932,8 +1083,8 @@ class MultiSourceRecallIndex(EventRecallIndex):
                 ):
                     selected.append(hit)
                     selected_conversation_count += 1
-                    if source_ids:
-                        raw_source_sets.append(source_ids)
+                    if cur_spans or cur_wholes:
+                        raw_source_sets.append((cur_spans, cur_wholes))
                     decisions.append(
                         RecallDecision(
                             hit=hit,

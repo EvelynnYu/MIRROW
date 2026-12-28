@@ -5,7 +5,7 @@ import asyncio
 import re
 import sqlite3
 from contextlib import closing
-from datetime import datetime, timedelta
+from datetime import date, datetime, timedelta
 from itertools import islice
 from pathlib import Path
 from zoneinfo import ZoneInfo
@@ -23,6 +23,45 @@ _STAMP = re.compile(
     r"(\d{1,2})[:：](\d{2})(?![\d:：])"
 )
 _QUOTE = re.compile(r'“([^”\n]+)”|「([^」\n]+)」|"([^"\n]+)"|‘([^’\n]+)’')
+_DAY_RE = re.compile(r"(?<!\d)(\d{4})(?:年(\d{1,2})月(\d{1,2})日|-(\d{1,2})-(\d{1,2}))(?!\d)")
+_MONTH_RE = re.compile(r"(?<!\d)(\d{4})(?:年(\d{1,2})月|-(\d{1,2}))(?![-\d月])")
+
+
+def _extract_calendar_scope(body: str) -> tuple[str, str, str]:
+    """Extract an unquoted YYYY-MM-DD or YYYY-MM scope without touching quoted literals."""
+    masked_chars = list(body)
+    for qm in _QUOTE.finditer(body):
+        for i in range(qm.start(), qm.end()):
+            masked_chars[i] = "\x00"
+    masked = "".join(masked_chars)
+
+    for m in _DAY_RE.finditer(masked):
+        y = int(m.group(1))
+        mon = int(m.group(2) or m.group(4))
+        day = int(m.group(3) or m.group(5))
+        try:
+            iso_day = date(y, mon, day).isoformat()
+        except ValueError:
+            continue
+        cleaned = re.sub(
+            r"\s+",
+            " ",
+            body[:m.start()].rstrip(" ，,:：") + " " + body[m.end():].lstrip(" ，,:："),
+        ).strip()
+        return cleaned, iso_day, ""
+
+    for m in _MONTH_RE.finditer(masked):
+        y = int(m.group(1))
+        mon = int(m.group(2) or m.group(3))
+        if 1 <= mon <= 12:
+            cleaned = re.sub(
+                r"\s+",
+                " ",
+                body[:m.start()].rstrip(" ，,:：") + " " + body[m.end():].lstrip(" ，,:："),
+            ).strip()
+            return cleaned, "", f"{y:04d}-{mon:02d}"
+
+    return body, "", ""
 
 
 def _quoted(text):
@@ -101,8 +140,8 @@ def _spoken_text(row):
 
 
 def _matching_originals(db, session_id, current_id, terms, *, target=None, role='', mid='', earliest=False,
-                        images_only=False, excluded_ids=(), calendar_day='', exclude_active_date='',
-                        require_all_terms=False):
+                        images_only=False, excluded_ids=(), calendar_day='', calendar_month='',
+                        exclude_active_date='', require_all_terms=False):
     zone = ZoneInfo(TIMEZONE)
     clauses = ["session_id=?", "message_id<>?", "message_id<>''", "role IN ('user','assistant')"]
     args = [session_id, current_id]
@@ -112,7 +151,7 @@ def _matching_originals(db, session_id, current_id, terms, *, target=None, role=
     if mid:
         clauses.append("message_id=?")
         args.append(mid)
-    if exclude_active_date and not mid and not target and not calendar_day and _has_active_date_column(db):
+    if exclude_active_date and not mid and not target and not calendar_day and not calendar_month and _has_active_date_column(db):
         clauses.append("COALESCE(active_date, '')<>?")
         args.append(exclude_active_date)
     if target or calendar_day:
@@ -120,6 +159,12 @@ def _matching_originals(db, session_id, current_id, terms, *, target=None, role=
         day = target.date() if target else datetime.fromisoformat(calendar_day).date()
         clauses.extend(["timestamp>=?", "timestamp<?"])
         args.extend((day + timedelta(days=days)).isoformat() for days in (-1, 2))
+    elif calendar_month:
+        year_num, month_num = (int(part) for part in calendar_month.split("-"))
+        month_start = date(year_num, month_num, 1)
+        next_month = date(year_num + (month_num == 12), (month_num % 12) + 1, 1)
+        clauses.extend(["timestamp>=?", "timestamp<?"])
+        args.extend(((month_start - timedelta(days=1)).isoformat(), (next_month + timedelta(days=1)).isoformat()))
     if terms:
         joiner = " AND " if require_all_terms else " OR "
         clauses.append("(" + joiner.join("instr(lower(content), lower(?))>0" for _ in terms) + ")")
@@ -137,6 +182,8 @@ def _matching_originals(db, session_id, current_id, terms, *, target=None, role=
     for rowid, timestamp in db.execute(sql, args):
         stamp = parse_ts(timestamp).astimezone(zone)
         if calendar_day and stamp.date().isoformat() != calendar_day:
+            continue
+        if calendar_month and stamp.strftime('%Y-%m') != calendar_month:
             continue
         if target and stamp.replace(second=0, microsecond=0) != target:
             continue
@@ -238,17 +285,19 @@ def _expand_hit_neighbors(db, anchor_row, anchor_stamp, *, session_id, current_i
 
 
 def _read_originals(session_id, current_id, terms, *, target=None, role='', mid='', earliest=False,
-                    images_only=False, limit=5, db_path=None, excluded_ids=(), calendar_day=''):
+                    images_only=False, limit=5, db_path=None, excluded_ids=(), calendar_day='', calendar_month=''):
     with closing(_open_originals(db_path)) as db:
         matches = _matching_originals(db, session_id, current_id, terms, target=target, role=role, mid=mid,
                                       earliest=earliest, images_only=images_only,
-                                      excluded_ids=excluded_ids, calendar_day=calendar_day)
+                                      excluded_ids=excluded_ids, calendar_day=calendar_day,
+                                      calendar_month=calendar_month)
         return [_original_hit(*item, terms, 2400 if mid else 420) for item in islice(matches, limit)]
 
 
 def read_originals_with_context(session_id, current_id, terms, *, target=None, role='', mid='', earliest=False,
                                 images_only=False, limit=5, db_path=None, excluded_ids=(), calendar_day='',
-                                before=2, after=2, max_gap_seconds=900, exclude_current_active_day=True):
+                                calendar_month='', before=2, after=2, max_gap_seconds=900,
+                                exclude_current_active_day=True):
     """Return matched original messages together with up to ±before/after contiguous context turns."""
     with closing(_open_originals(db_path)) as db:
         exclude_active_date = _anchor_active_date(db, session_id, current_id) if exclude_current_active_day else ''
@@ -260,7 +309,7 @@ def read_originals_with_context(session_id, current_id, terms, *, target=None, r
             _matching_originals(db, session_id, current_id, terms, target=target, role=role, mid=mid,
                                 earliest=earliest, images_only=images_only,
                                 excluded_ids=excluded_ids, calendar_day=calendar_day,
-                                exclude_active_date=exclude_active_date),
+                                calendar_month=calendar_month, exclude_active_date=exclude_active_date),
             limit,
         ))
         if not matches:
@@ -306,14 +355,14 @@ def read_originals_with_context(session_id, current_id, terms, *, target=None, r
 
 
 def format_original_group(group):
-    """Format a hit or a merged chronological exchange window for K."""
+    """Format a hit or a merged chronological exchange window for AI."""
     if len(group) == 1:
         key, stamp, who, words, has_image, _is_hit = group[0]
         attachment = '〔有附图〕' if has_image else ''
         return f"{stamp} {'人类伙伴' if who == 'user' else 'AI'}（#{key}）{attachment}\n{words or '〔附图消息〕'}"
     lines = []
     for key, stamp, who, words, has_image, is_hit in group:
-        label = '人类伙伴' if who == 'user' else 'K'
+        label = '人类伙伴' if who == 'user' else 'AI'
         marker = '▶ ' if is_hit else ''
         attachment = '〔有附图〕' if (has_image and is_hit) else ''
         tag = '【命中原话】' if is_hit else ''
@@ -343,14 +392,18 @@ async def recall_original_message(query, limit, *, speaker=None, exclude_current
     if body.startswith('#') and not mid:
         return ToolResult(ToolStatus.ERROR, '', error='请在 # 后写上原消息编号。')
     target = None
+    calendar_day = ""
+    calendar_month = ""
     if not mid and (clock := _STAMP.match(body)):
         try:
             target = _minute(clock)
         except ValueError:
             return ToolResult(ToolStatus.ERROR, '', error='原消息的日期或时间无效。')
         body = body[clock.end():].lstrip(' ，,：:')
+    elif not mid:
+        body, calendar_day, calendar_month = _extract_calendar_scope(body)
     clues = () if mid else _extract_clues(body)
-    if not (clues or target or mid):
+    if not (clues or target or mid or calendar_day or calendar_month):
         return ToolResult(ToolStatus.ERROR, '', error='查原话需要一个可定位的线索。')
     cap = max(1, min(int(limit or 5), 10))
     if not target and not mid and 2 <= len(clues) <= 5:
@@ -358,6 +411,7 @@ async def recall_original_message(query, limit, *, speaker=None, exclude_current
         return await asyncio.to_thread(
             read_matching_turns, session_id, current_id, clues, role=role,
             earliest=earliest, limit=1 if earliest else cap,
+            calendar_day=calendar_day, calendar_month=calendar_month,
             exclude_current_active_day=exclude_current_active_day,
         )
     all_groups, all_hits = await asyncio.to_thread(
@@ -370,6 +424,8 @@ async def recall_original_message(query, limit, *, speaker=None, exclude_current
         mid=mid,
         earliest=earliest,
         limit=1 if earliest else max(cap, 2),
+        calendar_day=calendar_day,
+        calendar_month=calendar_month,
         before=2,
         after=2,
         exclude_current_active_day=exclude_current_active_day,
@@ -384,6 +440,8 @@ async def recall_original_message(query, limit, *, speaker=None, exclude_current
     ]
     if len(all_hits) > 1:
         content.append("要读其中一条及其附图，可以用「查原话 #消息编号」。")
+    if (calendar_day or calendar_month) and not clues and all_hits:
+        content.append("要按顺序读某天整天原话，可用 bookshelf 翻当天对话。")
     image_ids = ids if len(all_hits) == 1 and all_hits[0][4] else []
     result = ToolResult(ToolStatus.SUCCESS, '\n\n'.join(content) or '当前对话中没有找到符合这些线索的原消息。',
                         extra_data={'memory_v2_search': {'status': 'recalled' if ids else 'no_hits',

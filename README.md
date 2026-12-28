@@ -1,5 +1,7 @@
 # MIRROW · 本地单用户源码骨架
 
+2026-12-28 新增**一键安装启动脚本**（Windows `install-and-start.bat`、macOS/Linux `start-mirrow.sh`）、轻量核心依赖清单 `ai-chat-backend/requirements-core.txt` 与首次启动 **3 步快速配置向导**（称呼/人设、主力模型或本地 Ollama、新环境默认关闭自主漫想与感知并提供「设置 → 常规与对话」模块开关总览）；同步了近期记忆库 V3.12/3.13（仅保留公开认知三书，排除 SCP）、漫想停止原因与结果结算、工作坊主脑直做 HTML（不含本地 AGY/角色锚点）、语音 ElevenLabs/双耳声学后处理、消息与书柜检索、定时任务及移动端网络优选与外部分享更新。
+
 2026-12-17 同步已公开模块的近期迭代：包括 Web 前端「琉璃镜」界面与消息悬浮操作胶囊、`api_sources` 通用渠道与用量治理、语音异步转写、小红书行动回执与电源托管/游戏展示增量更新，以及 Android 心率中继线程化改造；私有、未公开与外设相关模块均未纳入。[本次更新说明](docs/RELEASE_20261217_UPDATE.md)。
 
 2026-12-14 新增**自主电源托管与 Windows 定时唤醒联动**（`windows_power_mcp` + `ai-chat-backend/power_manager` + 漫想 `POWER_SCHEDULE` + 哨兵 4 类苏醒触发与记忆召回 + 前端「AI 的身体 → 电源托管」设置页）。独立的零私有依赖 MCP 包发布在 [Windows Power MCP v0.3.0](https://github.com/EvelynnYu/MIRROW/releases/tag/windows-power-mcp-v0.3.0)（亦随仓库根目录 `windows_power_mcp/` 提供），可通过 MCP 工具或 MIRROW 前端的「AI 的身体 → 电源托管」页面统一管理策略、默认作息、定时计划与历史记录。
@@ -34,7 +36,7 @@ MIRROW 面向各自部署的本地单用户：主聊天、上下文、记忆与�
 
 前后端默认后端端口统一为 `8005`。主应用全部 HTTP/WebSocket 连接统一核验网络准入；浏览器额外核验显式来源，远程前端需配置 `ALLOWED_ORIGINS`。`CORS_ALLOW_ALL` 不再开放来源边界。主后端现行整合链以 Windows 为支持前提，其他平台需适配 Windows 设备工具，不能仅凭 Python 安装成功认定可用。
 
-- 后端入口在 `ai-chat-backend/main.py`，依赖清单在该目录的 `requirements.txt`。先创建独立虚拟环境并安装依赖，再按自己的模型、设备和可选服务配置运行。当前没有完成干净环境安装、完整主入口启动或日结生命周期联调，不能把源码检查结果当成开箱即用保证。
+- 后端入口在 `ai-chat-backend/main.py`，完整依赖清单在 `requirements.txt`，日常核心体验轻量清单在 `requirements-core.txt`。基础运行环境要求 Python 3.11+ 与 Node.js 22.12+；可直接运行根目录 `install-and-start.bat`（Windows）或 `bash start-mirrow.sh`（macOS/Linux，亦可直接 `./start-mirrow.sh`）自动创建虚拟环境并打开浏览器 3 步快速配置向导，`.env` 可先留空并在浏览器向导或「设置 → API 配置」填入模型密钥。当前没有完成干净环境安装、完整主入口启动或日结生命周期联调，不能把源码检查结果当成开箱即用保证。
 - Web 前端在 `ai-chat-frontend`。可执行 `npm ci --ignore-scripts`、`node --test tests/public-scope.test.mjs`、`npm run build`。桌面浏览器默认连接本机后端；手机端需要自行配置后端地址。参见该目录 `.env.example` 和 `README-public.md`。
 - 自主电源托管的称呼与 Windows 环境准备：
   - **称呼自定义**：公开版代码已将硬编码个人称呼替换为配置项。部署者可在后端环境变量（或 `.env`）设置 `MIRROW_USER_NAME`（默认 `人类伙伴`）与 `MIRROW_AI_NAME`（默认 `AI`），在 `ai-chat-frontend/.env` 设置 `VITE_USER_NAME` 与 `VITE_AI_NAME`，启动/构建前按需替换为你和 AI 的名字即可。

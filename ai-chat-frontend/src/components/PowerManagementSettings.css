@@ -67,6 +67,21 @@
   background: rgba(69, 155, 114, 0.08);
 }
 
+.power-banner-warn {
+  border: 1px solid rgba(212, 155, 99, 0.55);
+  background: rgba(212, 155, 99, 0.1);
+  color: var(--text-primary);
+}
+
+.power-banner-warn ul {
+  margin: 6px 0;
+  padding-left: 18px;
+}
+
+.power-banner-warn small {
+  color: var(--text-secondary);
+}
+
 .power-grid-meta {
   display: grid;
   grid-template-columns: repeat(auto-fit, minmax(180px, 1fr));

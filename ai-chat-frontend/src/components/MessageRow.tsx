@@ -41,6 +41,7 @@ import WanderReceiptDetails from './WanderReceiptDetails';
 import { bookshelfActivityTitle } from '../lib/wanderReceipt';
 import { hiddenBandReceipt, hiddenReceiptRow, receiptOnlyRow } from '../lib/chatReceipts';
 import { parsePersistedImageMessage } from '../lib/imageMessage';
+import { notifyToast } from '../lib/notifyToast';
 import '../pages/LoungePage.css';
 import { reminderCard } from '../lib/reminderCards';
 import { EventGlyph, MirrorIcon } from '../theme/MirrorIcon';
@@ -1366,7 +1367,7 @@ function MessageBody({
                 <span className="long-text-card-count">{longCardDraft.body.length.toLocaleString()} 字</span>
                 <div className="long-text-card-actions">
                   <button className="long-text-card-button secondary" type="button" onClick={() => setEditingLongCard(false)}>取消修改</button>
-                  <button className="long-text-card-button primary" type="button" disabled={!longCardDraft.body.trim()} onClick={async () => { const next={...localLongCard!,title:longCardDraft.title.trim(),body:longCardDraft.body}; const r=await fetch(`${getApiBase()}/api/messages/long-text-card`,{method:'PUT',headers:{'Content-Type':'application/json'},body:JSON.stringify({session_id:currentSessionId,message_id:message.id,long_text_card:next})}); if(!r.ok){alert((await r.json().catch(()=>({}))).detail||'保存失败');return;} setLocalLongCard(next);onLongTextCardUpdated(message.id,next);setEditingLongCard(false);}}>保存修改</button>
+                  <button className="long-text-card-button primary" type="button" disabled={!longCardDraft.body.trim()} onClick={async () => { const next={...localLongCard!,title:longCardDraft.title.trim(),body:longCardDraft.body}; const r=await fetch(`${getApiBase()}/api/messages/long-text-card`,{method:'PUT',headers:{'Content-Type':'application/json'},body:JSON.stringify({session_id:currentSessionId,message_id:message.id,long_text_card:next})}); if(!r.ok){notifyToast('error',(await r.json().catch(()=>({}))).detail||'保存失败');return;} setLocalLongCard(next);onLongTextCardUpdated(message.id,next);setEditingLongCard(false);}}>保存修改</button>
                 </div>
               </footer>
             </>

@@ -308,6 +308,39 @@ class SQLiteFTSCandidateSelector:
                 self._query_cache.popitem(last=False)
             return frozen.get(layer, ())
 
+    def search_document_keys(
+        self,
+        match_expression: str,
+        *,
+        date_from: str = "",
+        date_to: str = "",
+        layers: Sequence[str] = (),
+        limit: int = 300,
+    ) -> tuple[str, ...]:
+        """Return FTS-ranked document keys directly for exact source verification."""
+        if not match_expression or limit <= 0:
+            return ()
+        with self._lock:
+            conditions = ["recall_documents_fts MATCH ?"]
+            parameters: list[object] = [match_expression]
+            if date_from:
+                conditions.append("(active_date_to='' OR active_date_to>=?)")
+                parameters.append(date_from)
+            if date_to:
+                conditions.append("(active_date_from='' OR active_date_from<=?)")
+                parameters.append(date_to)
+            if layers:
+                placeholders = ",".join("?" for _ in layers)
+                conditions.append(f"source_layer IN ({placeholders})")
+                parameters.extend(layers)
+            rows = self._connection.execute(
+                "SELECT document_key FROM recall_documents_fts WHERE "
+                + " AND ".join(conditions)
+                + " ORDER BY rank, rowid LIMIT ?",
+                (*parameters, int(limit)),
+            ).fetchall()
+            return tuple(str(row["document_key"]) for row in rows)
+
     @staticmethod
     def _fallback_order(
         documents: Sequence[RecallDocument], query: RecallQuery

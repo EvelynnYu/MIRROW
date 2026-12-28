@@ -229,7 +229,7 @@ class MemoryV2ContextShadow:
                         extra_texts = [
                             doc.semantic_text
                             for doc in documents
-                            if doc.source_layer in {"legacy", "group"} and doc.semantic_text
+                            if doc.source_layer == "legacy" and doc.semantic_text
                         ]
                         if extra_texts:
                             try:
@@ -350,14 +350,15 @@ class MemoryV2ContextShadow:
     ) -> tuple[ShadowRecallExecution, RecallContextProjection]:
         """Search the shared summary index for automatic or active recall."""
 
+        from datetime import datetime, time
+        from .source_time import instant
+
         if not 1 <= int(limit) <= 20:
             raise ValueError("Memory V2 search limit must be within 1..20")
         anchor = next(iter(self.source.read_message_ids((current_message_id,))), None) if current_message_id else None
         current_active_dates = (anchor.active_date,) if anchor and anchor.active_date else ()
         private_dialogue = automatic and bool(context_policy and context_policy.private_dialogue)
         if anchor:
-            from .source_time import instant
-            from zoneinfo import ZoneInfo
             if anchor.active_date:
                 try:
                     reference_date = date.fromisoformat(anchor.active_date)
@@ -375,21 +376,65 @@ class MemoryV2ContextShadow:
             recent_messages,
             reference_date=reference_date,
         )
-        query_for_recall = (
-            query_envelope.effective_query
-            if automatic and query_envelope.is_turn_correction and query_envelope.effective_query
-            else query_text
+        before = (
+            instant(anchor.timestamp)
+            if anchor
+            else datetime.combine(reference_date, time.max, ZoneInfo(TIMEZONE))
         )
+        today = anchor.active_date if anchor else reference_date.isoformat()
+        anchor_local_day = ""
+        if anchor and anchor.timestamp:
+            try:
+                anchor_local_day = instant(anchor.timestamp).astimezone(ZoneInfo(TIMEZONE)).date().isoformat()
+            except (TypeError, ValueError):
+                anchor_local_day = ""
+        cutoff_day = max(
+            d for d in (
+                reference_date.isoformat(),
+                anchor.active_date if anchor else "",
+                anchor.calendar_date if anchor else "",
+                anchor_local_day,
+            ) if d
+        )
+        cutoff_ts = anchor.timestamp if (anchor and anchor.timestamp) else ""
+        if automatic and getattr(query_envelope, "topic_reset_query", ""):
+            query_for_recall = query_envelope.topic_reset_query
+            query_variants = ()
+            query_context_text = ""
+            query_support_text = ""
+        elif automatic and query_envelope.is_turn_correction and query_envelope.effective_query:
+            query_for_recall = query_envelope.effective_query
+            query_variants = (query_text,) if query_for_recall != query_text else ()
+            query_context_text = query_envelope.context_text
+            query_support_text = query_envelope.support_text
+        elif automatic and getattr(query_envelope, "referent_anchored_query", ""):
+            query_for_recall = query_envelope.referent_anchored_query
+            query_variants = (query_text,) if query_for_recall != query_text else ()
+            query_context_text = query_envelope.context_text
+            query_support_text = query_envelope.support_text
+        elif automatic and query_envelope.referent_resolved_query:
+            query_for_recall = query_envelope.referent_resolved_query
+            query_variants = (query_text,) if query_for_recall != query_text else ()
+            query_context_text = query_envelope.context_text
+            query_support_text = query_envelope.support_text
+        else:
+            query_for_recall = query_text
+            query_variants = ()
+            query_context_text = query_envelope.context_text
+            query_support_text = query_envelope.support_text if automatic else None
         query = RecallQuery(
             text=query_for_recall,
-            context_text=query_envelope.context_text,
-            support_text=query_envelope.support_text if automatic else None,
+            variants=query_variants,
+            context_text=query_context_text,
+            support_text=query_support_text,
             automatic=automatic,
             private_dialogue=private_dialogue,
             reply_reference=bool(private_dialogue and query_envelope.reply_to_question),
             exclude_message_ids=tuple(dict.fromkeys(str(mid) for mid in
                 (*excluded_message_ids, current_message_id) if mid)),
             exclude_active_dates=current_active_dates,
+            max_date=cutoff_day,
+            max_timestamp=cutoff_ts,
         )
         if automatic:
             from .material_recall import automatic_projection
@@ -397,26 +442,17 @@ class MemoryV2ContextShadow:
                 anchor, int(limit), context_policy, force_source_detail, recent_messages,
                 relax_required_hours=relax_required_hours)
         else:
+            import logging
+            import sqlite3
+
             execution = run_shadow_recall(self.index, self.source, query, reference_date=reference_date,
                 limit=int(limit), force_source_detail=force_source_detail, query_envelope=query_envelope)
             projection = build_recall_context(execution.result, execution.evidence, policy=context_policy)
             if self.semantic_index is not None:
-                from datetime import datetime, time
-                import logging
-                import sqlite3
-                from zoneinfo import ZoneInfo
-                from time_utils import TIMEZONE
                 from .episode_node_reading import apply_episode_node_overlay
                 from .material_recall import _merge
-                from .source_time import instant
 
                 full_policy = context_policy or RecallContextPolicy()
-                before = (
-                    instant(anchor.timestamp)
-                    if anchor
-                    else datetime.combine(reference_date, time.max, ZoneInfo(TIMEZONE))
-                )
-                today = anchor.active_date if anchor else reference_date.isoformat()
                 excluded = set(query.exclude_message_ids)
                 try:
                     projection, node_materials, _ = apply_episode_node_overlay(
@@ -440,6 +476,24 @@ class MemoryV2ContextShadow:
                         projection = _merge(projection, node_materials)
                 except (OSError, sqlite3.Error, ValueError, RuntimeError) as exc:
                     logging.getLogger(__name__).info("Episode node deep recall unavailable (%s)", type(exc).__name__)
+            try:
+                from .material_recall import _merge, quote_fragment_materials
+                frag_items = quote_fragment_materials(
+                    self,
+                    query_text,
+                    anchor,
+                    set(query.exclude_message_ids),
+                    int(limit),
+                    before=before,
+                    date_from=execution.routing.date_from if execution.routing and execution.routing.time_precision != "fuzzy" else "",
+                    date_to=execution.routing.date_to if execution.routing and execution.routing.time_precision != "fuzzy" else "",
+                    existing_mids=projection.rendered_anchor_message_ids,
+                    recent=recent_messages,
+                )
+                if frag_items:
+                    projection = _merge(projection, frag_items)
+            except (OSError, sqlite3.Error, ValueError, RuntimeError) as exc:
+                logging.getLogger(__name__).info("Quote fragment deep recall unavailable (%s)", type(exc).__name__)
         if current_message_id and update_session_cache:
             get_recall_session_cache().store(
                 (current_message_id,),
@@ -1275,22 +1329,38 @@ def _should_run_event_rerank(
     execution: ShadowRecallExecution | None,
     projection: RecallContextProjection | None,
 ) -> bool:
+    if not execution or not projection:
+        return False
+    rendered_doc_set = set(projection.rendered_documents)
+    rendered_hits = tuple(getattr(execution.result, "hits", ()) or ())
+    rendered_weak_count = sum(
+        1
+        for h in rendered_hits
+        if getattr(h, "contextual_reason", "") == "weak_evidence_fallback"
+        and (h.document.source_layer, h.document.document_id) in rendered_doc_set
+    )
+    non_weak_rendered_count = max(0, projection.rendered_hit_count - rendered_weak_count)
+    non_weak_event_hits = [
+        h
+        for h in rendered_hits
+        if h.document.source_layer == "event"
+        and getattr(h, "contextual_reason", "") != "weak_evidence_fallback"
+        and ("event", h.document.document_id) in rendered_doc_set
+    ]
+    non_weak_has_event = bool(non_weak_event_hits) or any(
+        item[0] == "event" for item in getattr(projection, "routed_materials", ())
+    )
     return bool(
-        execution
-        and projection
-        and (
-            projection.rendered_hit_count >= 2
-            or ("episode_node" in projection.rendered_layers)
-            or (
-                projection.rendered_hit_count == 1
-                and "event" in projection.rendered_layers
-                and (
-                    len(_normalized(query_text)) < 4
-                    or any(
-                        getattr(h, "contextual_reason", "") == "rare_stored_keyword"
-                        for h in execution.result.hits
-                        if ("event", h.document.document_id) in projection.rendered_documents
-                    )
+        non_weak_rendered_count >= 2
+        or ("episode_node" in projection.rendered_layers)
+        or (
+            non_weak_rendered_count == 1
+            and non_weak_has_event
+            and (
+                len(_normalized(query_text)) < 4
+                or any(
+                    getattr(h, "contextual_reason", "") == "rare_stored_keyword"
+                    for h in non_weak_event_hits
                 )
             )
         )
@@ -1848,7 +1918,7 @@ def search_memory_v2_from_environment(
     active_plan: ActiveQueryPlan | None = None,
     stage_metrics: Mapping[str, object] | None = None,
 ) -> tuple[dict[str, object], str]:
-    """Run K's active deep search over the same summary index as auto recall.
+    """Run AI's active deep search over the same summary index as auto recall.
 
     This is a read-only tool boundary, not another memory authority.  It uses a
     larger presentation budget than automatic injection and opens one exact

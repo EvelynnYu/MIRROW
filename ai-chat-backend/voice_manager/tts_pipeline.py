@@ -23,12 +23,15 @@ def tts_provider() -> str:
     return (os.getenv("MIRROW_TTS_PROVIDER") or "").strip().lower() or "rvc"
 
 
-def cache_tag() -> str:
-    """语音缓存身份。换引擎/音色/模型后，旧音频不能被复用。"""
+def cache_tag(ear: str = "") -> str:
+    """语音缓存身份。换引擎/音色/模型/耳位后，旧音频不能被复用。"""
+    base = "rvc:k_male_v2"
     if tts_provider() == _ELEVENLABS_PROVIDER:
         from .elevenlabs_tts import cache_tag as elevenlabs_tag
-        return elevenlabs_tag()
-    return "rvc:k_male_v2"
+        base = elevenlabs_tag()
+    from .binaural import normalize_ear
+    canon = normalize_ear(ear)
+    return f"{base}|ear={canon}" if canon else base
 
 _RVC_PYTHON = os.getenv('RVC_PYTHON', '').strip()
 _RVC_INFER = os.getenv('RVC_INFER_SCRIPT', '').strip()
@@ -83,17 +86,24 @@ async def _run_rvc(input_wav: str, output_wav: str, pitch: int) -> bool:
         return False
 
 
-async def text_to_voice(text: str, pitch: int = _DEFAULT_PITCH) -> tuple:
+async def text_to_voice(text: str, pitch: int = _DEFAULT_PITCH, ear: str = "") -> tuple:
     """文字 → AI 的语音音频，返回 (audio_bytes, ext)。
 
     引擎由 MIRROW_TTS_PROVIDER 决定：
     - elevenlabs：K1 克隆音色（仅英文），失败直接抛出 ElevenLabsError；
     - rvc：Edge TTS + RVC + EQ，RVC 失败回退原始 TTS（mp3）。
+    - ear: 可选贴耳双耳方位（left/right/close），空串不做空间后处理。
     2026-08-23：修复 RVC 回退时返回 mp3 字节却存 .wav 后缀导致无法播放的问题。
     """
+    from .binaural import apply_binaural, normalize_ear
+    canon_ear = normalize_ear(ear)
+
     if tts_provider() == _ELEVENLABS_PROVIDER:
         from .elevenlabs_tts import synthesize
-        return await synthesize(text)
+        audio_bytes, ext = await synthesize(text)
+        if canon_ear:
+            return await asyncio.to_thread(apply_binaural, audio_bytes, ext, canon_ear)
+        return audio_bytes, ext
 
     import edge_tts
     import soundfile as sf
@@ -137,7 +147,10 @@ async def text_to_voice(text: str, pitch: int = _DEFAULT_PITCH) -> tuple:
 
         with open(eq_path, "rb") as f:
             _ext = "wav" if ok else "mp3"  # RVC 成功→WAV；失败回退原始 TTS(mp3)
-            return f.read(), _ext
+            raw_bytes = f.read()
+            if canon_ear:
+                return apply_binaural(raw_bytes, _ext, canon_ear)
+            return raw_bytes, _ext
     finally:
         for p in [tts_path, rvc_path]:
             if os.path.isfile(p):
@@ -148,9 +161,9 @@ async def text_to_voice(text: str, pitch: int = _DEFAULT_PITCH) -> tuple:
             except OSError: pass
 
 
-def text_to_voice_sync(text: str, pitch: int = _DEFAULT_PITCH) -> tuple:
+def text_to_voice_sync(text: str, pitch: int = _DEFAULT_PITCH, ear: str = "") -> tuple:
     """同步包装：返回 (audio_bytes, ext)。"""
-    return asyncio.run(text_to_voice(text, pitch))
+    return asyncio.run(text_to_voice(text, pitch, ear=ear))
 
 text_to_k_voice = text_to_voice
 text_to_k_voice_sync = text_to_voice_sync
