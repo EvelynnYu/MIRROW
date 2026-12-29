@@ -2,12 +2,31 @@ import { useCallback, useEffect, useState } from 'react';
 import { getApiBase } from '../config';
 import './SetupModulesHub.css';
 
+export type SemanticMirrorMode = 'auto' | 'hf-mirror' | 'official';
+
+export interface SemanticMemoryStatus {
+  packages_installed: boolean;
+  faiss_available: boolean;
+  model_name: string;
+  model_downloaded: boolean;
+  snapshot_path: string;
+  memory_v2_enabled: boolean;
+  semantic_recall_enabled: boolean;
+  ready: boolean;
+  state: 'ready' | 'downloading' | 'verifying' | 'needs_download' | 'needs_enable' | 'missing_packages' | 'error';
+  progress_message: string;
+  last_error: string;
+  mirror: string;
+  dimension: number | null;
+}
+
 export type SetupTarget =
   | 'settings:api'
   | 'settings:interaction'
   | 'settings:general'
   | 'view:machineLife'
-  | 'modal:sentinel';
+  | 'modal:sentinel'
+  | 'wizard:semantic_memory';
 
 export interface SetupModuleItem {
   id: string;
@@ -26,6 +45,7 @@ export interface SetupStatusPayload {
   active_main_model_label: string;
   wander_enabled: boolean;
   sentinel_enabled: boolean;
+  semantic_memory?: SemanticMemoryStatus;
   modules: SetupModuleItem[];
 }
 
@@ -225,12 +245,18 @@ export default function SetupModulesHub({
                   </span>
                 </div>
                 <small>{item.summary}</small>
-                {onNavigateTarget && (
+                {(item.target === 'wizard:semantic_memory' ? onOpenWizard : onNavigateTarget) && (
                   <div className="setup-module-actions">
                     <button
                       type="button"
                       className="setup-module-btn"
-                      onClick={() => onNavigateTarget(item.target as SetupTarget)}
+                      onClick={() => {
+                        if (item.target === 'wizard:semantic_memory') {
+                          onOpenWizard?.();
+                        } else {
+                          onNavigateTarget?.(item.target as SetupTarget);
+                        }
+                      }}
                     >
                       {item.action_label}
                     </button>

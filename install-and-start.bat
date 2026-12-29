@@ -67,16 +67,16 @@ if not exist "%FRONTEND_DIR%\node_modules" (
 )
 
 echo [4/4] Starting MIRROW backend ^(port 8005^) and frontend ^(port 5173^)...
-start "MIRROW Backend" cmd /k "cd /d ""%BACKEND_DIR%"" && ""%VENV_PYTHON%"" main.py"
-timeout /t 3 /nobreak >nul
-start "MIRROW Frontend" cmd /k "cd /d ""%FRONTEND_DIR%"" && npm run dev"
-timeout /t 3 /nobreak >nul
-
-start "" http://127.0.0.1:5173
+"%VENV_PYTHON%" -B "%ROOT%\scripts\launch_verify.py" launch-windows --backend-dir "%BACKEND_DIR%" --frontend-dir "%FRONTEND_DIR%" --venv-python "%VENV_PYTHON%"
+if errorlevel 1 (
+    echo [ERROR] MIRROW failed startup verification. See details above.
+    pause
+    exit /b 1
+)
 
 echo.
-echo [OK] MIRROW is starting!
-echo      Your browser will open http://127.0.0.1:5173 automatically.
+echo [OK] MIRROW is ready at http://127.0.0.1:5173
 echo      First launch opens the 3-step Quick Setup wizard in your browser.
+echo      Semantic memory model download/verify/enable can be completed inside Step 3.
 echo.
 pause

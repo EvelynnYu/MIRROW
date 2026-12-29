@@ -12,7 +12,7 @@ export default defineConfig({
     cssTarget: 'chrome103',
   },
   server: {
-    host: '0.0.0.0',
+    host: process.env.MIRROW_FRONTEND_HOST || '127.0.0.1',
     port: 5173,
     strictPort: true,  // 5173 被占直接报错，不静默切 5174/5175
   },

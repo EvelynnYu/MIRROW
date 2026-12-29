@@ -34,6 +34,10 @@ class QuickSetupRequest(BaseModel):
     sentinel_enabled: bool | None = None
 
 
+class SemanticMemorySetupRequest(BaseModel):
+    mirror: Literal["auto", "hf-mirror", "official"] = "auto"
+
+
 def _is_localhost_url(raw_url: str) -> bool:
     try:
         host = (urlsplit(raw_url.strip()).hostname or "").lower()
@@ -92,6 +96,26 @@ def _build_status_payload(env_path: Path | None = None, repo_root: Path | None =
 
     onboarding_completed = bool(settings.get("onboarding_completed") is True)
     fresh = is_fresh_deployment(settings, has_main_model)
+    try:
+        from semantic_memory_setup import get_semantic_memory_status
+
+        semantic_status = get_semantic_memory_status(env_path=target_env_path)
+    except Exception:
+        semantic_status = {
+            "packages_installed": False,
+            "faiss_available": False,
+            "model_name": "BAAI/bge-small-zh-v1.5",
+            "model_downloaded": False,
+            "snapshot_path": "",
+            "memory_v2_enabled": False,
+            "semantic_recall_enabled": False,
+            "ready": False,
+            "state": "error",
+            "progress_message": "",
+            "last_error": "",
+            "mirror": "auto",
+            "dimension": None,
+        }
 
     return {
         "needs_onboarding": fresh,
@@ -100,6 +124,7 @@ def _build_status_payload(env_path: Path | None = None, repo_root: Path | None =
         "active_main_model_label": active_label,
         "wander_enabled": wander_enabled,
         "sentinel_enabled": sentinel_enabled,
+        "semantic_memory": semantic_status,
         "modules": build_module_readiness(
             settings,
             effective_env,
@@ -107,6 +132,7 @@ def _build_status_payload(env_path: Path | None = None, repo_root: Path | None =
             active_main_label=active_label,
             wander_enabled=wander_enabled,
             sentinel_enabled=sentinel_enabled,
+            semantic_status=semantic_status,
         ),
     }
 
@@ -115,6 +141,25 @@ def _build_status_payload(env_path: Path | None = None, repo_root: Path | None =
 async def get_setup_status():
     """Return onboarding status and metadata-only module readiness summary."""
     return await asyncio.to_thread(_build_status_payload)
+
+
+@router.get("/semantic-memory/status")
+async def get_semantic_memory_setup_status():
+    """Return current download, verification, and activation status for local semantic memory."""
+    from api_sources.config import ENV_PATH
+    from semantic_memory_setup import get_semantic_memory_status
+
+    return await asyncio.to_thread(get_semantic_memory_status, env_path=ENV_PATH)
+
+
+@router.post("/semantic-memory/setup")
+async def trigger_semantic_memory_setup(request: SemanticMemorySetupRequest | None = None):
+    """Start or retry local semantic model download, offline verification, and activation."""
+    from api_sources.config import ENV_PATH
+    from semantic_memory_setup import start_semantic_memory_setup
+
+    mirror = request.mirror if request is not None else "auto"
+    return await asyncio.to_thread(start_semantic_memory_setup, mirror, env_path=ENV_PATH)
 
 
 @router.post("/dismiss")

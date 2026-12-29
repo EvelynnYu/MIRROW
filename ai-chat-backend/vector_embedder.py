@@ -13,6 +13,10 @@ from concurrent.futures import ThreadPoolExecutor
 import threading
 from pathlib import Path
 
+# 模块导入前锁定离线标记，避免 huggingface_hub/transformers 初始化时联网抢跑下载到全局缓存。
+os.environ.setdefault("HF_HUB_OFFLINE", "1")
+os.environ.setdefault("TRANSFORMERS_OFFLINE", "1")
+
 # 尝试导入sentence-transformers，如果失败则提供备用方案
 try:
     from sentence_transformers import SentenceTransformer
@@ -41,16 +45,24 @@ class VectorSearchResult:
 class VectorEmbedder:
     """向量嵌入生成器"""
 
-    def __init__(self, model_name: str = "all-MiniLM-L6-v2", cache_dir: Optional[str] = None):
+    def __init__(
+        self,
+        model_name: str = "all-MiniLM-L6-v2",
+        cache_dir: Optional[str] = None,
+        *,
+        local_only: bool = False,
+    ):
         """
         初始化向量嵌入器
 
         Args:
             model_name: sentence-transformers模型名称
             cache_dir: 模型缓存目录
+            local_only: 仅允许加载已存在的本地快照，不触发任何在线下载
         """
         self.model_name = model_name
         self.cache_dir = cache_dir
+        self.local_only = bool(local_only)
         self.model = None
         self._lock = threading.Lock()
         self._executor = ThreadPoolExecutor(max_workers=1)
@@ -76,38 +88,20 @@ class VectorEmbedder:
             try:
                 print(f"正在加载向量模型: {self.model_name}")
                 # 直接用本地缓存路径，huggingface_hub 的 local_files_only 在 v1.x 有 bug
-                import os as _os
-                cache_root = self.cache_dir or _os.path.join(_os.path.expanduser("~"), ".cache", "huggingface", "hub")
-                requested = self.model_name.replace("\\", "/").strip()
-                namespace_name = (
-                    requested
-                    if "/" in requested
-                    else f"sentence-transformers/{requested}"
-                )
-                model_dir = _os.path.join(
-                    cache_root,
-                    "models--" + namespace_name.replace("/", "--"),
-                )
-                snapshots_dir = _os.path.join(model_dir, "snapshots")
-                local_path = self.model_name  # fallback
-                if Path(self.model_name).is_dir():
-                    local_path = self.model_name
-                if _os.path.isdir(snapshots_dir):
-                    snapshots = sorted(_os.listdir(snapshots_dir), reverse=True)
-                    for snap in snapshots:
-                        snap_path = _os.path.join(snapshots_dir, snap)
-                        has_weights = any(
-                            _os.path.isfile(_os.path.join(snap_path, filename))
-                            for filename in ("model.safetensors", "pytorch_model.bin")
-                        )
-                        if _os.path.isdir(snap_path) and has_weights:
-                            local_path = snap_path
-                            break
+                cache_root = self.cache_dir or os.path.join(os.path.expanduser("~"), ".cache", "huggingface", "hub")
+                local_path = self.model_name
+                if not Path(self.model_name).is_dir():
+                    local_path = _find_local_snapshot(self.model_name, cache_root) or self.model_name
+                if self.local_only and not Path(local_path).is_dir():
+                    raise FileNotFoundError(f"本地向量模型尚未下载: {self.model_name}")
                 print(f"使用本地路径: {local_path}")
                 # 确保离线标记在进程内生效（huggingface_hub 某些版本忽略 load_dotenv 设置）
                 os.environ.setdefault("HF_HUB_OFFLINE", "1")
                 os.environ.setdefault("TRANSFORMERS_OFFLINE", "1")
-                self.model = SentenceTransformer(local_path)
+                try:
+                    self.model = SentenceTransformer(local_path, local_files_only=True)
+                except TypeError:
+                    self.model = SentenceTransformer(local_path)
                 try:
                     self.dimension = self.model.get_embedding_dimension()
                 except AttributeError:
@@ -365,17 +359,64 @@ class VectorIndex:
 
 # 全局向量嵌入器实例
 _global_embedder = None
+_global_embedder_lock = threading.Lock()
+
+
+def _find_local_snapshot(model_name: str, cache_root: Union[str, Path]) -> Optional[str]:
+    """Return newest complete local snapshot path under cache_root if present."""
+    requested = str(model_name or "").replace("\\", "/").strip()
+    if not requested:
+        return None
+    namespace_name = requested if "/" in requested else f"sentence-transformers/{requested}"
+    snapshots_dir = Path(cache_root) / ("models--" + namespace_name.replace("/", "--")) / "snapshots"
+    if not snapshots_dir.is_dir():
+        return None
+    for snap in sorted(snapshots_dir.iterdir(), key=lambda p: p.name, reverse=True):
+        if snap.is_dir() and any(
+            (snap / filename).is_file() for filename in ("model.safetensors", "pytorch_model.bin")
+        ):
+            return str(snap)
+    return None
+
+
+def _resolve_global_model_name(backend_root: Path, cache_dir: Path) -> str:
+    """Prefer explicit env, existing legacy snapshot, or shared bge-small-zh-v1.5 snapshot."""
+    explicit = os.environ.get("MIRROW_EMBEDDER_MODEL", "").strip()
+    if explicit:
+        return explicit
+    if _find_local_snapshot("all-MiniLM-L6-v2", cache_dir) is not None:
+        return "all-MiniLM-L6-v2"
+    try:
+        from memory_v2.semantic_profile import discover_local_semantic_profile
+
+        profile = discover_local_semantic_profile(backend_root)
+        return str(profile.snapshot_path)
+    except Exception:
+        return "BAAI/bge-small-zh-v1.5"
+
+
+def reset_global_embedder() -> None:
+    """Reset cached global embedder so newly downloaded weights take effect live."""
+    global _global_embedder
+    with _global_embedder_lock:
+        _global_embedder = None
 
 
 def get_global_embedder() -> VectorEmbedder:
     """获取全局向量嵌入器实例"""
     global _global_embedder
-    if _global_embedder is None:
-        # 用项目路径避开中文用户名导致的 [Errno 22] Invalid argument
-        import os as _os
-        _cache_dir = _os.path.join(_os.path.dirname(_os.path.abspath(__file__)), "model_cache")
-        _global_embedder = VectorEmbedder(cache_dir=_cache_dir)
-    return _global_embedder
+    with _global_embedder_lock:
+        if _global_embedder is None:
+            # 用项目路径避开中文用户名导致的 [Errno 22] Invalid argument
+            backend_root = Path(__file__).resolve().parent
+            cache_dir = backend_root / "model_cache"
+            model_name = _resolve_global_model_name(backend_root, cache_dir)
+            _global_embedder = VectorEmbedder(
+                model_name=model_name,
+                cache_dir=str(cache_dir),
+                local_only=True,
+            )
+        return _global_embedder
 
 
 # 测试函数

@@ -159,8 +159,32 @@ def build_module_readiness(
     active_main_label: str,
     wander_enabled: bool,
     sentinel_enabled: bool,
+    semantic_status: Mapping[str, Any] | None = None,
 ) -> list[dict[str, str]]:
     """Return metadata-only module readiness cards (never exposes credentials or URLs)."""
+    sem = dict(semantic_status) if semantic_status is not None else {}
+    if not sem:
+        try:
+            from semantic_memory_setup import get_semantic_memory_status
+
+            sem = get_semantic_memory_status()
+        except Exception:
+            sem = {}
+    sem_state = str(sem.get("state") or ("ready" if sem.get("ready") else "needs_download"))
+    sem_ready = bool(sem.get("ready"))
+    sem_card_status = "ready" if sem_ready else ("needed" if sem_state in {"needs_download", "needs_enable", "error", "missing_packages"} else "optional")
+    if sem_ready:
+        dim = sem.get("dimension")
+        sem_summary = f"已下载并启用本地向量召回（{sem.get('model_name', 'BAAI/bge-small-zh-v1.5')}" + (f"，{dim} 维" if dim else "") + "）"
+    elif sem_state == "needs_enable":
+        sem_summary = "模型权重已就绪，点击去启用即可开启本地语义检索"
+    elif sem_state in {"downloading", "verifying"}:
+        sem_summary = str(sem.get("progress_message") or "正在准备本地语义记忆…")
+    elif sem_state == "missing_packages":
+        sem_summary = "缺少 sentence-transformers 依赖，请先重新运行安装脚本"
+    else:
+        sem_summary = f"尚未下载 {sem.get('model_name', 'BAAI/bge-small-zh-v1.5')}（约 95 MB），点击即可一键下载校验并启用"
+
     vision_ready = any(
         _non_empty_secret(env.get(key))
         for key in ("DEEPSEEK_API_KEY", "DEEPSEEK_FLASH_API_KEY", "GLM_API_KEY", "SILICONFLOW_API_KEY", "CRAZYROUTER_API_KEY")
@@ -181,6 +205,15 @@ def build_module_readiness(
             "summary": f"当前：{active_main_label}" if has_main_model else "尚未配置可用主模型",
             "target": "settings:api",
             "action_label": "切换/管理" if has_main_model else "去配置",
+        },
+        {
+            "id": "semantic_memory",
+            "title": "本地语义记忆",
+            "tier": "core",
+            "status": sem_card_status,
+            "summary": sem_summary,
+            "target": "wizard:semantic_memory",
+            "action_label": "查看" if sem_ready else ("准备中" if sem_state in {"downloading", "verifying"} else "下载并启用"),
         },
         {
             "id": "wander",

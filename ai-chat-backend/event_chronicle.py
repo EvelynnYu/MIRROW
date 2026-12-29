@@ -1053,6 +1053,31 @@ class EventChronicleDB:
             conn.execute('INSERT OR REPLACE INTO topic_state (session_id, is_active, start_time, message_count, round_count, last_activity_time, last_message_role, drift_detection_start, manually_ended, ended_at) VALUES (?,?,?,?,?,?,?,?,?,?)', (session_id, state.get('is_active', 0), state.get('start_time', ''), state.get('message_count', 0), state.get('round_count', 0), state.get('last_activity_time', ''), state.get('last_message_role', ''), state.get('drift_detection_start', 0), state.get('manually_ended', 0), state.get('ended_at', '')))
             conn.commit()
 
+    def get_earliest_activity_date(self) -> Optional[str]:
+        """返回最早有真实对话、活跃天数或日记记录的 YYYY-MM-DD 日期；空库返回 None。"""
+        candidates: List[str] = []
+        date_glob = "[0-9][0-9][0-9][0-9]-[0-9][0-9]-[0-9][0-9]"
+        queries = (
+            f"SELECT MIN(active_date) FROM conversation_messages WHERE active_date GLOB '{date_glob}' AND (role IS NULL OR role != 'notification')",
+            f"SELECT MIN(date) FROM conversation_days WHERE message_count > 0 AND date GLOB '{date_glob}'",
+            f"SELECT MIN(date) FROM diary_entries WHERE date GLOB '{date_glob}'",
+        )
+        conn = sqlite3.connect(self.db_path, timeout=10)
+        try:
+            for query in queries:
+                row = conn.execute(query).fetchone()
+                val = str(row[0] or "").strip() if row else ""
+                if not val:
+                    continue
+                try:
+                    datetime.strptime(val, "%Y-%m-%d")
+                except ValueError:
+                    continue
+                candidates.append(val)
+        finally:
+            conn.close()
+        return min(candidates) if candidates else None
+
     def get_last_active_date(self, before_date: str=None) -> Optional[str]:
         """返回 before_date 之前最后一个有消息的日期（从 conversation_messages 实时聚合）。"""
         if before_date is None:

@@ -66,6 +66,7 @@ async def backfill_missing_diaries(
     on_date_completed: Optional[Callable[[str], None]] = None,
     closing_date: str = '',
     verify_dates: set[str] | None = None,
+    earliest_date: Optional[str] = None,
 ) -> int:
     """补全最近日期，并把模型失败作为真实失败抛给任务追踪层。"""
 
@@ -73,6 +74,23 @@ async def backfill_missing_diaries(
     cursor = current - timedelta(days=max_days)
     end = datetime.strptime(current.strftime("%Y-%m-%d"), "%Y-%m-%d")
     cursor = datetime.strptime(cursor.strftime("%Y-%m-%d"), "%Y-%m-%d")
+
+    has_earliest_probe = earliest_date is not None or hasattr(chronicle, "get_earliest_activity_date")
+    resolved_earliest = earliest_date
+    if resolved_earliest is None and hasattr(chronicle, "get_earliest_activity_date"):
+        resolved_earliest = await asyncio.to_thread(chronicle.get_earliest_activity_date)
+    if has_earliest_probe:
+        cleaned_earliest = str(resolved_earliest or "").strip()
+        if not cleaned_earliest:
+            if logger:
+                logger.info("空库无历史对话记录，跳过日记补全")
+            return 0
+        try:
+            earliest_dt = datetime.strptime(cleaned_earliest[:10], "%Y-%m-%d")
+            if earliest_dt > cursor:
+                cursor = earliest_dt
+        except ValueError:
+            pass
     generated = 0
     failed_dates: list[str] = []
     stale_dates: list[str] = []

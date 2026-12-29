@@ -242,6 +242,328 @@ class Public202612SyncTests(unittest.TestCase):
             self.assertNotIn(optional_hw, core)
             self.assertIn(optional_hw, full)
 
+    def test_backfill_respects_earliest_activity_date_and_empty_db(self):
+        from contextlib import closing
+        from datetime import datetime
+        import gc
+        from event_chronicle import EventChronicleDB
+        import topic_end_maintenance
+
+        with tempfile.TemporaryDirectory() as raw:
+            db_path = Path(raw) / "chronicle.db"
+            chronicle = EventChronicleDB(str(db_path))
+            self.assertIsNone(chronicle.get_earliest_activity_date())
+
+            called_dates: list[str] = []
+
+            async def fake_ensure(date_str, *_args, **_kwargs):
+                called_dates.append(date_str)
+                return object(), True
+
+            async def noop(*_args, **_kwargs):
+                return ""
+
+            now = datetime(2026, 12, 29, 12, 0, 0)
+            try:
+                with patch("daily_close.ensure_diary", side_effect=fake_ensure):
+                    # 1. Empty DB -> 0 diaries fabricated
+                    gen_empty = asyncio.run(
+                        topic_end_maintenance.backfill_missing_diaries(
+                            chronicle=chronicle,
+                            generate_diary=noop,
+                            flash_llm_func=noop,
+                            max_days=30,
+                            now=now,
+                        )
+                    )
+                    self.assertEqual(gen_empty, 0)
+                    self.assertEqual(called_dates, [])
+
+                    # 2. Deployed today (first message 2026-12-29) -> 0 historical diaries
+                    with closing(sqlite3.connect(db_path)) as conn:
+                        conn.execute(
+                            "INSERT INTO conversation_messages (active_date, session_id, timestamp, role, content) "
+                            "VALUES ('2026-12-29', 's1', '2026-12-29T10:00:00', 'user', 'hi')"
+                        )
+                        conn.commit()
+                    self.assertEqual(chronicle.get_earliest_activity_date(), "2026-12-29")
+                    gen_today = asyncio.run(
+                        topic_end_maintenance.backfill_missing_diaries(
+                            chronicle=chronicle,
+                            generate_diary=noop,
+                            flash_llm_func=noop,
+                            max_days=30,
+                            now=now,
+                        )
+                    )
+                    self.assertEqual(gen_today, 0)
+                    self.assertEqual(called_dates, [])
+
+                    # 3. 3-day imported history -> backfills only 2026-12-26..28
+                    with closing(sqlite3.connect(db_path)) as conn:
+                        conn.execute(
+                            "INSERT INTO conversation_messages (active_date, session_id, timestamp, role, content) "
+                            "VALUES ('2026-12-26', 's1', '2026-12-26T10:00:00', 'user', 'old')"
+                        )
+                        conn.commit()
+                    self.assertEqual(chronicle.get_earliest_activity_date(), "2026-12-26")
+                    gen_3d = asyncio.run(
+                        topic_end_maintenance.backfill_missing_diaries(
+                            chronicle=chronicle,
+                            generate_diary=noop,
+                            flash_llm_func=noop,
+                            max_days=30,
+                            now=now,
+                        )
+                    )
+                    self.assertEqual(gen_3d, 3)
+                    self.assertEqual(called_dates, ["2026-12-26", "2026-12-27", "2026-12-28"])
+
+                    # 4. 45-day history -> still bounded to max_days=30
+                    called_dates.clear()
+                    with closing(sqlite3.connect(db_path)) as conn:
+                        conn.execute(
+                            "INSERT INTO diary_entries (id, date, content, summary_ids, generated_at) "
+                            "VALUES ('d1', '2026-11-14', 'hi', '[]', '2026-11-14T22:00:00')"
+                        )
+                        conn.commit()
+                    self.assertEqual(chronicle.get_earliest_activity_date(), "2026-11-14")
+                    gen_30d = asyncio.run(
+                        topic_end_maintenance.backfill_missing_diaries(
+                            chronicle=chronicle,
+                            generate_diary=noop,
+                            flash_llm_func=noop,
+                            max_days=30,
+                            now=now,
+                        )
+                    )
+                    self.assertEqual(gen_30d, 30)
+                    self.assertEqual(called_dates[0], "2026-11-29")
+                    self.assertEqual(called_dates[-1], "2026-12-28")
+            finally:
+                chronicle = None
+                gc.collect()
+
+    def test_semantic_memory_setup_lifecycle_router_and_embedder_fallback(self):
+        from fastapi import FastAPI
+        from fastapi.testclient import TestClient
+        import semantic_memory_setup as sms
+        import vector_embedder
+        from routers import setup_router
+
+        with tempfile.TemporaryDirectory() as raw, patch.dict(os.environ, {}, clear=True):
+            root = Path(raw)
+            env_path = root / ".env"
+            env_path.write_text("PORT=8005\n", encoding="utf-8")
+            sms.reset_worker_state_for_tests()
+            try:
+                with patch("api_sources.config.ENV_PATH", env_path), patch.object(sms, "_BACKEND_ROOT", root):
+                    init_st = sms.get_semantic_memory_status(root, env_path)
+                    self.assertEqual(init_st["state"], "needs_download")
+                    self.assertFalse(init_st["ready"])
+                    self.assertEqual(init_st["snapshot_path"], "")
+
+                    # Simulated download failure -> error state (retryable)
+                    def fail_dl(*_args, **_kwargs):
+                        raise RuntimeError("network_fail")
+
+                    err_st = sms.start_semantic_memory_setup(
+                        "hf-mirror", backend_root=root, env_path=env_path, blocking=True, downloader=fail_dl
+                    )
+                    self.assertEqual(err_st["state"], "error")
+                    self.assertIn("network_fail", err_st["last_error"])
+
+                    # Retry success -> creates snapshot, persists .env & memory_v2.db, relative path only
+                    def fake_dl(model_name, cache_root, _mirror):
+                        snap = cache_root / ("models--" + model_name.replace("/", "--")) / "snapshots" / "rev1"
+                        snap.mkdir(parents=True, exist_ok=True)
+                        (snap / "config.json").write_text("{}", encoding="utf-8")
+                        (snap / "modules.json").write_text("[]", encoding="utf-8")
+                        (snap / "model.safetensors").write_text("stub", encoding="utf-8")
+                        return "https://hf-mirror.com", snap
+
+                    def fake_verify(_root, _env=None):
+                        return {"model_name": "BAAI/bge-small-zh-v1.5", "revision": "rev1", "dimension": 512}
+
+                    ok_st = sms.start_semantic_memory_setup(
+                        "auto",
+                        backend_root=root,
+                        env_path=env_path,
+                        blocking=True,
+                        downloader=fake_dl,
+                        verifier=fake_verify,
+                        activator=lambda r, ep: {"updates": sms.persist_semantic_memory_env(r, ep), "warmup": {}},
+                    )
+                    self.assertEqual(ok_st["state"], "ready")
+                    self.assertTrue(ok_st["ready"])
+                    self.assertTrue(ok_st["verified"])
+                    self.assertEqual(ok_st["dimension"], 512)
+                    self.assertTrue(ok_st["snapshot_path"].startswith("model_cache/"))
+                    self.assertNotIn(str(root), ok_st["snapshot_path"])
+                    self.assertTrue((root / "events" / "memory_v2" / "memory_v2.db").is_file())
+                    self.assertTrue((root / "model_cache" / ".semantic_memory_verified.json").is_file())
+
+                    # Simulated process restart: in-memory worker state cleared, receipt + DB + .env keep ready=True
+                    sms.reset_worker_state_for_tests()
+                    restarted_st = sms.get_semantic_memory_status(root, env_path)
+                    self.assertTrue(restarted_st["ready"])
+                    self.assertTrue(restarted_st["verified"])
+                    self.assertEqual(restarted_st["state"], "ready")
+                    self.assertEqual(restarted_st["dimension"], 512)
+                    env_txt = env_path.read_text(encoding="utf-8")
+                    self.assertIn("PORT=8005", env_txt)
+                    self.assertIn("MIRROW_MEMORY_V2_CONTEXT_MODE=enabled", env_txt)
+                    self.assertIn("MIRROW_MEMORY_V2_SEMANTIC_ENABLED=1", env_txt)
+
+                    # Setup router endpoints return HTTP 200 cleanly
+                    app = FastAPI()
+                    app.include_router(setup_router.router)
+                    client = TestClient(app)
+                    with patch("settings_manager.get_settings", return_value={}), \
+                         patch("routers.setup_router.default_autonomous_enabled", return_value=False), \
+                         patch("routers.setup_router.is_fresh_deployment", return_value=True):
+                        r_status = client.get("/api/setup/status")
+                        self.assertEqual(r_status.status_code, 200)
+                        payload = r_status.json()
+                        self.assertTrue(payload["semantic_memory"]["ready"])
+                        self.assertIn("semantic_memory", {m["id"] for m in payload["modules"]})
+                        r_sem = client.get("/api/setup/semantic-memory/status")
+                        self.assertEqual(r_sem.status_code, 200)
+                        self.assertEqual(r_sem.json()["state"], "ready")
+
+                    # Embedder fallback picks bge-small-zh-v1.5 when MiniLM absent, keeps MiniLM when present
+                    selected = vector_embedder._resolve_global_model_name(root, root / "model_cache")
+                    self.assertIn("bge-small-zh-v1.5", selected)
+                    legacy_snap = root / "model_cache" / "models--sentence-transformers--all-MiniLM-L6-v2" / "snapshots" / "rev0"
+                    legacy_snap.mkdir(parents=True)
+                    (legacy_snap / "model.safetensors").write_text("stub", encoding="utf-8")
+                    self.assertEqual(
+                        vector_embedder._resolve_global_model_name(root, root / "model_cache"),
+                        "all-MiniLM-L6-v2",
+                    )
+            finally:
+                sms.reset_worker_state_for_tests()
+
+    def test_launch_verify_rejects_wrong_identity_and_dead_pids(self):
+        import importlib.util
+        import json
+        import socket
+        import threading
+        from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+
+        lv_path = ROOT.parent / "scripts" / "launch_verify.py"
+        spec = importlib.util.spec_from_file_location("launch_verify", lv_path)
+        lv = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(lv)
+
+        # 1. Occupied TCP port detection
+        sock = socket.socket(socket.AF_INET, socket.SOCK_STREAM)
+        sock.bind(("127.0.0.1", 0))
+        sock.listen(1)
+        bound_port = sock.getsockname()[1]
+        try:
+            self.assertEqual(lv.find_occupied_ports([bound_port]), [bound_port])
+        finally:
+            sock.close()
+        self.assertEqual(lv.find_occupied_ports([bound_port]), [])
+
+        # 2. HTTP 200 identity verification & PID death check
+        mode = {"type": "other_html"}
+
+        class FakeHandler(BaseHTTPRequestHandler):
+            def do_GET(self):
+                self.send_response(200)
+                if mode["type"] == "mirrow_be":
+                    self.send_header("Content-Type", "application/json")
+                    self.end_headers()
+                    self.wfile.write(json.dumps({"needs_onboarding": True, "modules": []}).encode("utf-8"))
+                elif mode["type"] == "mirrow_fe":
+                    self.send_header("Content-Type", "text/html")
+                    self.end_headers()
+                    self.wfile.write(b"<title>MIRROW</title><script src=\"/src/main.tsx\"></script>")
+                else:
+                    self.send_header("Content-Type", "text/html")
+                    self.end_headers()
+                    self.wfile.write(b"<title>Not Mirrow App</title>")
+
+            def log_message(self, *_args):
+                return
+
+        srv = ThreadingHTTPServer(("127.0.0.1", 0), FakeHandler)
+        t = threading.Thread(target=srv.serve_forever, daemon=True)
+        t.start()
+        url = f"http://127.0.0.1:{srv.server_port}/"
+        try:
+            self.assertFalse(lv.verify_service_identity("frontend", url)[0])
+            self.assertFalse(lv.verify_service_identity("backend", url)[0])
+
+            mode["type"] = "mirrow_fe"
+            self.assertTrue(lv.verify_service_identity("frontend", url)[0])
+            ok_live, _ = lv.wait_for_service("frontend", 12345, url, timeout=1.5, pid_checker=lambda _p: True)
+            self.assertTrue(ok_live)
+            # Exited PID must fail immediately even when HTTP 200 is healthy
+            ok_dead, msg_dead = lv.wait_for_service("frontend", 12345, url, timeout=1.5, pid_checker=lambda _p: False)
+            self.assertFalse(ok_dead)
+            self.assertIn("exited unexpectedly", msg_dead)
+
+            mode["type"] = "mirrow_be"
+            self.assertTrue(lv.verify_service_identity("backend", url)[0])
+            ok_be, _ = lv.wait_for_service("backend", 12345, url, timeout=1.5, pid_checker=lambda _p: True)
+            self.assertTrue(ok_be)
+        finally:
+            srv.shutdown()
+            srv.server_close()
+
+    def test_offline_startup_verified_receipt_proxy_and_host_defaults(self):
+        import semantic_memory_setup as sms
+        import vector_embedder
+
+        # 1. Strict offline startup guard: missing local weights must raise before touching SentenceTransformer
+        with tempfile.TemporaryDirectory() as raw, patch.dict(os.environ, {}, clear=True):
+            root = Path(raw)
+            env_path = root / ".env"
+            env_path.write_text("PORT=8005\n", encoding="utf-8")
+            with patch.object(vector_embedder, "SENTENCE_TRANSFORMERS_AVAILABLE", True), \
+                 patch.object(vector_embedder, "SentenceTransformer", side_effect=AssertionError("must not download on startup")) as mock_st:
+                with patch.object(vector_embedder, "__file__", str(root / "vector_embedder.py")):
+                    vector_embedder.reset_global_embedder()
+                    emb = vector_embedder.get_global_embedder()
+                    self.assertTrue(emb.local_only)
+                    with self.assertRaises(FileNotFoundError):
+                        emb._ensure_model_loaded()
+                    self.assertEqual(mock_st.call_count, 0)
+            vector_embedder.reset_global_embedder()
+
+            # 2. Files + .env + memory_v2.db WITHOUT verification receipt -> needs_enable (never ready=True)
+            sms.reset_worker_state_for_tests()
+            try:
+                snap = root / "model_cache" / "models--BAAI--bge-small-zh-v1.5" / "snapshots" / "rev1"
+                snap.mkdir(parents=True, exist_ok=True)
+                (snap / "config.json").write_text("{}", encoding="utf-8")
+                (snap / "modules.json").write_text("[]", encoding="utf-8")
+                (snap / "model.safetensors").write_text("stub", encoding="utf-8")
+                sms.persist_semantic_memory_env(root, env_path)
+                unverified_st = sms.get_semantic_memory_status(root, env_path)
+                self.assertFalse(unverified_st["ready"])
+                self.assertFalse(unverified_st["verified"])
+                self.assertEqual(unverified_st["state"], "needs_enable")
+            finally:
+                sms.reset_worker_state_for_tests()
+
+        # 3. Proxy error hint & httpx[socks] requirement
+        socks_msg = sms.format_download_error_message(
+            "ImportError: Using SOCKS proxy, but the 'socksio' package is not installed."
+        )
+        self.assertIn("socksio", socks_msg)
+        self.assertIn("httpx[socks]", socks_msg)
+        self.assertIn("httpx[socks]>=0.25.0", (ROOT / "requirements-core.txt").read_text(encoding="utf-8"))
+        self.assertIn("httpx[socks]>=0.25.0", (ROOT / "requirements.txt").read_text(encoding="utf-8"))
+
+        # 4. Vite dev server safe default 127.0.0.1 + configurable MIRROW_FRONTEND_HOST
+        vite_cfg = (ROOT.parent / "ai-chat-frontend" / "vite.config.ts").read_text(encoding="utf-8")
+        self.assertIn("process.env.MIRROW_FRONTEND_HOST || '127.0.0.1'", vite_cfg)
+        self.assertNotIn("host: '0.0.0.0'", vite_cfg)
+
 
 if __name__ == "__main__":
     unittest.main()

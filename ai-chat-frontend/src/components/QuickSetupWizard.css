@@ -369,3 +369,115 @@
   opacity: 0.55;
   cursor: not-allowed;
 }
+
+.quick-setup-semantic-card {
+  padding: 12px 13px;
+  border-radius: 12px;
+  border: 1px solid rgba(18, 169, 196, 0.28);
+  background: rgba(18, 169, 196, 0.06);
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+
+.quick-setup-dialog.night-mode .quick-setup-semantic-card {
+  border-color: rgba(237, 176, 189, 0.24);
+  background: rgba(54, 39, 52, 0.72);
+}
+
+.quick-setup-semantic-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  flex-wrap: wrap;
+  font-size: 13px;
+}
+
+.quick-setup-pill {
+  padding: 2px 8px;
+  border-radius: 999px;
+  font-size: 11px;
+  font-weight: 600;
+}
+
+.quick-setup-pill.ready {
+  background: rgba(21, 153, 114, 0.16);
+  color: #15805d;
+}
+
+.quick-setup-pill.warn {
+  background: rgba(217, 119, 6, 0.14);
+  color: #b45309;
+}
+
+.quick-setup-pill.busy {
+  background: rgba(37, 99, 235, 0.14);
+  color: #1d4ed8;
+}
+
+.quick-setup-pill.err {
+  background: rgba(220, 38, 38, 0.14);
+  color: #b91c1c;
+}
+
+.quick-setup-dialog.night-mode .quick-setup-pill.ready {
+  color: #8ce9c3;
+}
+
+.quick-setup-dialog.night-mode .quick-setup-pill.warn {
+  color: #fcd34d;
+}
+
+.quick-setup-dialog.night-mode .quick-setup-pill.busy {
+  color: #93c5fd;
+}
+
+.quick-setup-dialog.night-mode .quick-setup-pill.err {
+  color: #fca5a5;
+}
+
+.quick-setup-semantic-desc {
+  font-size: 12px;
+  line-height: 1.5;
+  color: #4b5d78;
+}
+
+.quick-setup-dialog.night-mode .quick-setup-semantic-desc {
+  color: #cdb9c1;
+}
+
+.quick-setup-semantic-err {
+  margin: 0;
+  font-size: 12px;
+  line-height: 1.45;
+  color: #b91c1c;
+}
+
+.quick-setup-dialog.night-mode .quick-setup-semantic-err {
+  color: #fca5a5;
+}
+
+.quick-setup-semantic-controls {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  flex-wrap: wrap;
+}
+
+.quick-setup-select {
+  flex: 1 1 200px;
+  padding: 7px 10px;
+  border-radius: 9px;
+  border: 1px solid rgba(70, 110, 160, 0.24);
+  background: #ffffff;
+  color: #1d2738;
+  font: inherit;
+  font-size: 12.5px;
+}
+
+.quick-setup-dialog.night-mode .quick-setup-select {
+  border-color: rgba(237, 176, 189, 0.24);
+  background: rgba(30, 22, 32, 0.85);
+  color: #f5ebe8;
+}

@@ -2,7 +2,11 @@ import { useEffect, useState } from 'react';
 import { createPortal } from 'react-dom';
 import { getApiBase } from '../config';
 import type { Persona } from '../types';
-import type { SetupStatusPayload } from './SetupModulesHub';
+import type {
+  SemanticMemoryStatus,
+  SemanticMirrorMode,
+  SetupStatusPayload,
+} from './SetupModulesHub';
 import './QuickSetupWizard.css';
 
 type ProviderPreset = 'deepseek' | 'openai_compat' | 'glm' | 'ollama';
@@ -84,6 +88,9 @@ export default function QuickSetupWizard({
   const [followMainBackground, setFollowMainBackground] = useState(true);
   const [wanderEnabled, setWanderEnabled] = useState(false);
   const [sentinelEnabled, setSentinelEnabled] = useState(false);
+  const [semanticStatus, setSemanticStatus] = useState<SemanticMemoryStatus | null>(null);
+  const [semanticMirror, setSemanticMirror] = useState<SemanticMirrorMode>('auto');
+  const [semanticStarting, setSemanticStarting] = useState(false);
   const [saving, setSaving] = useState(false);
   const [error, setError] = useState('');
 
@@ -98,7 +105,44 @@ export default function QuickSetupWizard({
     setAiPrompt(existingPrompt || DEFAULT_AI_PROMPT);
     setWanderEnabled(setupStatus ? Boolean(setupStatus.wander_enabled) : false);
     setSentinelEnabled(setupStatus ? Boolean(setupStatus.sentinel_enabled) : false);
+    setSemanticStatus(setupStatus?.semantic_memory ?? null);
   }, [open, initialPersona, setupStatus]);
+
+  useEffect(() => {
+    if (!open || step !== 3) return;
+    let cancelled = false;
+    void fetch(`${getApiBase()}/api/setup/semantic-memory/status`, { cache: 'no-store' })
+      .then(res => (res.ok ? res.json() : null))
+      .then((data: SemanticMemoryStatus | null) => {
+        if (!cancelled && data) setSemanticStatus(data);
+      })
+      .catch(() => {});
+    return () => { cancelled = true; };
+  }, [open, step]);
+
+  useEffect(() => {
+    if (!open) return;
+    const state = semanticStatus?.state;
+    if (state !== 'downloading' && state !== 'verifying') return;
+    let stopped = false;
+    const timer = window.setInterval(() => {
+      void fetch(`${getApiBase()}/api/setup/semantic-memory/status`, { cache: 'no-store' })
+        .then(res => (res.ok ? res.json() : null))
+        .then((data: SemanticMemoryStatus | null) => {
+          if (stopped || !data) return;
+          setSemanticStatus(data);
+          if (data.ready && data.state === 'ready') {
+            window.dispatchEvent(new Event('mirrow-setup-changed'));
+            showToast?.('success', '本地语义记忆已下载、校验并启用');
+          }
+        })
+        .catch(() => {});
+    }, 1500);
+    return () => {
+      stopped = true;
+      window.clearInterval(timer);
+    };
+  }, [open, semanticStatus?.state, showToast]);
 
   useEffect(() => {
     if (!open) return;
@@ -165,6 +209,58 @@ export default function QuickSetupWizard({
       if (validateStep2()) setStep(3);
     }
   };
+
+  const handleSetupSemanticMemory = async () => {
+    if (semanticStarting) return;
+    setSemanticStarting(true);
+    try {
+      const res = await fetch(`${getApiBase()}/api/setup/semantic-memory/setup`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ mirror: semanticMirror }),
+      });
+      const data = (await res.json().catch(() => null)) as SemanticMemoryStatus | null;
+      if (!res.ok || !data) {
+        throw new Error('启动语义模型初始化失败');
+      }
+      setSemanticStatus(data);
+      if (data.ready) {
+        window.dispatchEvent(new Event('mirrow-setup-changed'));
+        showToast?.('success', '本地语义记忆已就绪');
+      }
+    } catch (cause) {
+      setError(cause instanceof Error ? cause.message : '启动语义模型初始化失败');
+    } finally {
+      setSemanticStarting(false);
+    }
+  };
+
+  const semanticState = semanticStatus?.state ?? 'needs_download';
+  const semanticBusy = semanticStarting || semanticState === 'downloading' || semanticState === 'verifying';
+  const semanticBadgeText =
+    semanticState === 'ready'
+      ? '已就绪'
+      : semanticState === 'downloading'
+        ? '下载中'
+        : semanticState === 'verifying'
+          ? '校验中'
+          : semanticState === 'needs_enable'
+            ? '待启用'
+            : semanticState === 'error'
+              ? '出错可重试'
+              : semanticState === 'missing_packages'
+                ? '缺依赖'
+                : '待下载启用';
+  const semanticButtonText =
+    semanticState === 'downloading'
+      ? '正在下载模型…'
+      : semanticState === 'verifying'
+        ? '正在校验向量计算…'
+        : semanticState === 'needs_enable'
+          ? '立即校验并启用'
+          : semanticState === 'error'
+            ? '重试下载并启用'
+            : '一键下载、校验并启用';
 
   const handleFinish = async () => {
     if (saving) return;
@@ -241,7 +337,7 @@ export default function QuickSetupWizard({
             2 · 接通大模型
           </button>
           <button type="button" className={`quick-setup-step-pill${step === 3 ? ' active' : ''}`} onClick={() => setStep(3)}>
-            3 · 自主功能开关
+            3 · 记忆与自主开关
           </button>
         </div>
 
@@ -369,6 +465,47 @@ export default function QuickSetupWizard({
                   <span><strong>开启「硅基感知（哨兵）」</strong>（新部署默认关闭）</span>
                 </label>
                 <small>关注窗口、天气和手机同步的健康信息并生成轻提醒。会消耗少量后台分析调用，可在设置首页随时一键开启。</small>
+              </div>
+              <div className="quick-setup-semantic-card">
+                <div className="quick-setup-semantic-head">
+                  <strong>🧠 本地语义记忆（{semanticStatus?.model_name || 'BAAI/bge-small-zh-v1.5'}）</strong>
+                  <span className={`quick-setup-pill ${semanticStatus?.ready ? 'ready' : semanticState === 'error' || semanticState === 'missing_packages' ? 'err' : semanticBusy ? 'busy' : 'warn'}`}>
+                    {semanticBadgeText}
+                  </span>
+                </div>
+                <small className="quick-setup-semantic-desc">
+                  {semanticStatus?.ready
+                    ? `已完成离线向量校验${semanticStatus.dimension ? `（${semanticStatus.dimension} 维）` : ''}，记忆库与上下文语义召回已开启。`
+                    : semanticStatus?.progress_message
+                      ? semanticStatus.progress_message
+                      : '首次使用需下载约 95 MB 中文语义权重并完成离线校验，随后将自动写入 .env 并开启本地语义记忆召回。'}
+                </small>
+                {semanticStatus?.last_error && semanticState === 'error' && (
+                  <p className="quick-setup-semantic-err">{semanticStatus.last_error}</p>
+                )}
+                {!semanticStatus?.ready && (
+                  <div className="quick-setup-semantic-controls">
+                    <select
+                      aria-label="语义模型下载源"
+                      className="quick-setup-select"
+                      value={semanticMirror}
+                      disabled={semanticBusy}
+                      onChange={event => setSemanticMirror(event.target.value as SemanticMirrorMode)}
+                    >
+                      <option value="auto">自动选源（优先 hf-mirror 国内镜像）</option>
+                      <option value="hf-mirror">国内镜像（hf-mirror.com）</option>
+                      <option value="official">HuggingFace 官方源</option>
+                    </select>
+                    <button
+                      type="button"
+                      className="quick-setup-btn primary"
+                      disabled={semanticBusy || semanticState === 'missing_packages'}
+                      onClick={() => void handleSetupSemanticMemory()}
+                    >
+                      {semanticButtonText}
+                    </button>
+                  </div>
+                )}
               </div>
               <div className="quick-setup-note">
                 <strong>手环、游戏厅与语音在哪里配？</strong>
