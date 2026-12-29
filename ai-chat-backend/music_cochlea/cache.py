@@ -9,6 +9,7 @@
 import sqlite3
 import logging
 import os
+import time
 from datetime import datetime, timedelta
 from typing import Optional, List
 
@@ -56,6 +57,8 @@ class SongCache:
                     key_name TEXT DEFAULT '',
                     melody_summary TEXT DEFAULT '',
                     energy_segments TEXT DEFAULT '',
+                    melody_is_preview INTEGER DEFAULT 0,
+                    preview_checked_at REAL,
                     first_seen_at TEXT NOT NULL,
                     last_seen_at TEXT NOT NULL,
                     play_count_total INTEGER DEFAULT 1
@@ -85,6 +88,8 @@ class SongCache:
                 ("key_name", "TEXT DEFAULT ''"),
                 ("melody_summary", "TEXT DEFAULT ''"),
                 ("energy_segments", "TEXT DEFAULT ''"),
+                ("melody_is_preview", "INTEGER DEFAULT 0"),
+                ("preview_checked_at", "REAL"),
             ]:
                 try:
                     conn.execute(f"ALTER TABLE song_meta ADD COLUMN {col} {col_type}")
@@ -146,7 +151,9 @@ class SongCache:
 
     def upsert_melody_features(self, fingerprint: str, bpm: float = None,
                                key_name: str = "", melody_summary: str = "",
-                               energy_segments: list = None):
+                               energy_segments: list = None,
+                               is_preview: Optional[bool] = None,
+                               preview_checked_at: Optional[float] = None):
         """更新旋律分析结果到缓存（后台 fire-and-forget 调用）"""
         import json as _json
         seg_json = _json.dumps(energy_segments) if energy_segments else ""
@@ -160,6 +167,30 @@ class SongCache:
                 WHERE fingerprint = ?
             """, (bpm, key_name, key_name, melody_summary, melody_summary,
                   seg_json, seg_json, fingerprint))
+            if is_preview is True:
+                checked = float(time.time() if preview_checked_at is None else preview_checked_at)
+                conn.execute(
+                    "UPDATE song_meta SET melody_is_preview = 1, preview_checked_at = ? WHERE fingerprint = ?",
+                    (checked, fingerprint),
+                )
+            elif is_preview is False:
+                conn.execute(
+                    "UPDATE song_meta SET melody_is_preview = 0, preview_checked_at = NULL WHERE fingerprint = ?",
+                    (fingerprint,),
+                )
+            elif preview_checked_at is not None:
+                conn.execute(
+                    "UPDATE song_meta SET preview_checked_at = ? WHERE fingerprint = ?",
+                    (float(preview_checked_at), fingerprint),
+                )
+
+    def mark_preview_checked(self, fingerprint: str, checked_at: Optional[float] = None) -> None:
+        checked = float(time.time() if checked_at is None else checked_at)
+        with self._get_conn() as conn:
+            conn.execute(
+                "UPDATE song_meta SET melody_is_preview = 1, preview_checked_at = ? WHERE fingerprint = ?",
+                (checked, fingerprint),
+            )
 
     # ── Reaction CRUD ──
 

@@ -146,4 +146,17 @@
   - 默认本机安全绑定：`vite.config.ts`、`start-mirrow.sh` 与 `scripts/launch_verify.py` 默认将前端监听与回环探针收敛为 `127.0.0.1`（可通过 `MIRROW_FRONTEND_HOST=0.0.0.0` 显式放开局域网访问），同步更新 `README.md` 端口与局域网环境变量说明。
   - 终验复跑：隔离导出的最新代码树完成 `1,221` 份 `.py` AST 解析 `0` 错、Git Bash `bash -n start-mirrow.sh` 通过、隔离 `pytest` `211 passed, 43 subtests passed`；公开源码范围已由隔离副本重建下载验证目录等待最终只读抽检，尚未推送远端，亦未在云端 Linux 环境重跑实机全量安装与对话。
 
+## 2026-12-29 音乐耳蜗端对端同步更新
+
+- 基线提交：`e96a1db2be8bb292db5eb7c653a21ed78c9dbf87`
+- 同步范围与脱敏：
+  - 移除退役旧模块 `ai-chat-backend/netease_api.py`，同步清理 `THIRD_PARTY_NOTICES.md`、`ai-chat-backend/requirements.txt` 注释并更新 `docs/ARCHITECTURE_BASELINE.md`；将旋律/频谱分析依赖 `librosa>=0.10.0` 与 `matplotlib>=3.7.0` 纳入默认 `ai-chat-backend/requirements-core.txt`，并在 `README.md` 明确未装 `pyncm` 时默认自动回退公开接口，如需扫码登录、歌单管理或区分 `freeTrialInfo` 试听与 VIP 全曲音频可从 `https://github.com/lmc2007/pyncmfork` 固定提交 `cd2c4e52a76a02259d322c8bbd56d050510fdd88` 按需单独安装 `pyncm 1.8.1`（不打包进本仓）。
+  - `ai-chat-backend/music_system/provider.py` 同步线程隔离 `MUSIC_U` 会话音频流获取（`audio_track()` / `audio_url()`）、匿名隔离会话初始化复用标记（`_anon_inited`）、完整无 `pyncm` 公开 HTTP 回退（`_public_search()` / `_public_song()` / `_public_audio_track()`，支持直读 `data/music_cookies.json` 传递 `MUSIC_U`）与最近登录时间戳 `_last_login_at`；`_public_audio_track()` 不再假设外链必为全曲而返回 `is_preview=None`，并保留公开人设措辞（`"AI"`）。
+  - `ai-chat-backend/music_cochlea/enricher.py`、`ai-chat-backend/music_cochlea/cache.py`、`ai-chat-backend/music_cochlea/cochlea.py` 与 `ai-chat-backend/music_system/materials.py` 将搜索、歌词与音频地址解析迁移至 `NetEaseProvider` / 公开 HTTP 回退；对 `is_preview=None` 的公开外链按解码时长与歌曲总时长比例（或无总时长时 `< 60s`）复判是否试听片段；确立试听摘要前缀优先于 stale `is_preview=False` / `melody_is_preview=0` 的混用规则，配合 `preview_checked_at` 实现 6 小时冷却或新登录后自动升级全曲分析（耳蜗保留公开版 `body_admission` 与 `"AI"` / `"人类伙伴"` 规范）。
+  - `ai-chat-backend/behavior_scheduler/cloud_music_tool.py` 移除 `netease_api` 依赖改调 `get_service().provider.search()`，并保留非 Windows 下 `win32gui` 缺失保护与既有公开称呼规范。
+  - `ai-chat-backend/tests/test_public_202612_sync.py` 增补 `Public202612MusicSyncTests`，覆盖隔离 Cookie / 匿名试听 / 公开外链回退、试听缓存复用升级及失败回滚、`materials.prepare` 透传、`netease_api` 彻底移除契约、全量禁用 `pyncm` 下的搜索/详情/外链/歌词公开回退、`materials` 与 `MusicCochlea` 冷却升级与历史试听兼容契约、公开外链试听兜底及混用记录不跳过升级，以及 `requirements-core.txt` / `README.md` 依赖文档契约。
+- 隔离验收结果：
+  - 导出沙箱全量 `1,220` 份 `.py` 文件 AST 解析 `0` 错误；子进程模拟同时禁用 `win32gui`/`win32con`/`win32process` 与 `pyncm` 下的跨平台/无外部客户端模块导入通过。
+  - 隔离 `pytest`（`ai-chat-backend/tests` 与 `windows_power_mcp/tests`）实测 `218 passed, 5 warnings`；主仓音乐契约专项 `56 passed`；前端 `node --test tests/public-scope.test.mjs` 实测 `5 pass, 0 fail`。
+  - 本轮为离线单测与静态一致性质检，未执行真实网易云外网音频获取、真实一键脚本重装或 Android 真机端到端播放验证，尚未推送远端。
 

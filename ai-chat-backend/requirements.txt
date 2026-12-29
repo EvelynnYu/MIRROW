@@ -40,7 +40,7 @@ faster-whisper>=1.0.0
 sounddevice>=0.5.2,<0.6  # 电脑环境麦克风；仅选中电脑来源时打开输入流
 sherpa-onnx==1.13.8  # 本地 CAM++ 声纹；单线程、仅按新鲜片段运行
 
-# 网易云音乐（pyncm 已在 PyPI 下架，netease_api/music_profile 自动回退 httpx 公开接口与本地缓存）
+# 网易云音乐（pyncm 已在 PyPI 下架，music_system.provider/music_profile 自动回退 httpx 公开接口与本地缓存）
 qrcode[pil]>=8.0,<9
 winrt-Windows.Media.Control>=3.2,<4; sys_platform == "win32"
 winrt-Windows.Foundation>=3.2,<4; sys_platform == "win32"

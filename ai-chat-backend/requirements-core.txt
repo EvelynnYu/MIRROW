@@ -1,5 +1,5 @@
 # 公开版全核心功能依赖：一键脚本默认安装，覆盖主聊天、记忆库与本地语义检索（sentence-transformers / faiss-cpu）、
-# 上下文调度器、日记、认知三书、公农历双轨日历（lunar-python）、Edge TTS 与 Web 界面。
+# 上下文调度器、日记、认知三书、公农历双轨日历（lunar-python）、音乐耳蜗旋律分析（librosa / matplotlib）、Edge TTS 与 Web 界面。
 # 可选硬件、系统专属或浏览器自动化扩展（蓝牙手环 bleak、本地麦克风与离线语音声纹 sounddevice/faster-whisper/sherpa-onnx、
 # Playwright、pygame 与 Windows 媒体控制 winrt-* 等）请按需改用 requirements.txt 安装。
 fastapi>=0.104.0
@@ -23,6 +23,9 @@ scipy>=1.10.0
 # 公农历双轨日历
 lunar-python>=1.5.0
 soundfile>=0.12.1
+# 音乐耳蜗旋律与频谱分析
+librosa>=0.10.0
+matplotlib>=3.7.0
 rapidfuzz>=3.0.0
 psutil>=5.9.0
 pywin32>=306; sys_platform == "win32"

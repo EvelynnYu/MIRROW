@@ -74,6 +74,7 @@ class MusicCochlea:
         # 状态
         self._state = MusicCochleaState()
         self._last_song_detected_at: float = 0.0  # monotonic，上次检测到歌曲的时间
+        self._preview_upgrade_checked_at: dict[int, float] = {}
 
         # 音乐品味对话收集
         self._taste_messages: list = []            # 音乐模式期间的对话消息
@@ -254,8 +255,10 @@ class MusicCochlea:
             f"(今日第{self._state.play_count_today}次, 本轮第{self._state.session_song_count}首)"
         )
 
-        # v2 旋律分析（后台 fire-and-forget，不阻塞推送；缓存命中时已有 melody_summary 则跳过）
-        if meta and meta.netease_song_id and not meta.melody_summary:
+        # v2 旋律分析（后台 fire-and-forget，不阻塞推送；支持试听缓存受限冷却升级）
+        if self._should_run_melody_analysis(meta, cached):
+            if meta.melody_summary:
+                self._preview_upgrade_checked_at[int(meta.netease_song_id)] = time.time()
             logger.info(f"🎵 启动旋律分析: {song.display_name} (song_id={meta.netease_song_id})")
             asyncio.create_task(self._run_melody_analysis(song, meta, meta.netease_song_id))
         elif meta and meta.melody_summary:
@@ -266,10 +269,59 @@ class MusicCochlea:
         # 节点 1：延迟 10s 判断（秒切过滤——<10s 被切说明用户不想听）
         asyncio.create_task(self._try_push_node1_delayed(song, meta))
 
+    def _should_run_melody_analysis(
+        self,
+        meta,
+        cached: Optional[dict] = None,
+        *,
+        now: Optional[float] = None,
+        cooldown_seconds: Optional[float] = None,
+    ) -> bool:
+        from .enricher import (
+            PREVIEW_UPGRADE_COOLDOWN_SECONDS,
+            is_preview_melody,
+            preview_upgrade_due,
+        )
+
+        if not meta or not meta.netease_song_id:
+            return False
+        if not str(meta.melody_summary or "").strip():
+            return True
+        is_prev = bool(cached and cached.get("melody_is_preview")) or is_preview_melody(
+            melody_summary=meta.melody_summary
+        )
+        if not is_prev:
+            return False
+        mem_checked = self._preview_upgrade_checked_at.get(int(meta.netease_song_id))
+        db_checked = cached.get("preview_checked_at") if isinstance(cached, dict) else None
+        candidates = []
+        for raw in (db_checked, mem_checked):
+            if raw is not None and raw != "":
+                try:
+                    candidates.append(float(raw))
+                except (TypeError, ValueError):
+                    pass
+        checked_at = max(candidates) if candidates else None
+        try:
+            from music_system.service import get_service
+            auth_at = float(getattr(get_service().provider, "_last_login_at", 0.0) or 0.0)
+        except Exception:
+            auth_at = 0.0
+        return preview_upgrade_due(
+            checked_at,
+            now=now,
+            cooldown_seconds=(
+                PREVIEW_UPGRADE_COOLDOWN_SECONDS if cooldown_seconds is None else cooldown_seconds
+            ),
+            auth_updated_at=auth_at,
+        )
+
     async def _run_melody_analysis(self, song: SongIdentity, meta, song_id: int = None):
         """后台旋律分析：librosa（eryu方案）→ 更新 metadata + 持久化缓存"""
+        from .enricher import analyze_melody, is_preview_melody
+
+        had_preview = is_preview_melody(melody_summary=getattr(meta, "melody_summary", ""))
         try:
-            from .enricher import analyze_melody
             result = await analyze_melody(song, flash_llm_func=self._flash_llm_func, song_id=song_id)
             if result:
                 if result.get("melody_summary"):
@@ -281,6 +333,15 @@ class MusicCochlea:
                 if result.get("energy_segments"):
                     meta.energy_segments = result["energy_segments"]
                 self._state.current_metadata = meta
+                raw_summary = str(result.get("melody_summary") or "")
+                is_prev = (
+                    True
+                    if is_preview_melody(result, raw_summary)
+                    else result.get("is_preview")
+                )
+                checked_at = result.get("preview_checked_at")
+                if is_prev is True and checked_at is None:
+                    checked_at = time.time()
                 # 持久化到缓存（下次播放直接命中）
                 self._cache.upsert_melody_features(
                     song.fingerprint,
@@ -288,9 +349,29 @@ class MusicCochlea:
                     key_name=result.get("key", ""),
                     melody_summary=result.get("melody_summary", ""),
                     energy_segments=result.get("energy_segments"),
+                    is_preview=is_prev,
+                    preview_checked_at=checked_at,
                 )
+                if song_id is not None:
+                    if is_prev is True:
+                        self._preview_upgrade_checked_at[int(song_id)] = float(checked_at or time.time())
+                    elif is_prev is False:
+                        self._preview_upgrade_checked_at.pop(int(song_id), None)
                 logger.info(f"🎵 旋律分析完成: {song.display_name} BPM={result.get('bpm','?')} key={result.get('key','?')}")
+            elif had_preview:
+                now_ts = time.time()
+                self._cache.mark_preview_checked(song.fingerprint, now_ts)
+                if song_id is not None:
+                    self._preview_upgrade_checked_at[int(song_id)] = now_ts
         except Exception as e:
+            if had_preview:
+                now_ts = time.time()
+                try:
+                    self._cache.mark_preview_checked(song.fingerprint, now_ts)
+                except Exception:
+                    pass
+                if song_id is not None:
+                    self._preview_upgrade_checked_at[int(song_id)] = now_ts
             logger.warning(f"旋律分析后台任务失败: {e}")
 
     async def _on_song_ended(self):

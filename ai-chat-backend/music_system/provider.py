@@ -15,6 +15,13 @@ from .errors import AccountRequired, MusicNotFound, MusicSystemError
 
 _HOSTS = {"music.163.com", "y.music.163.com", "163cn.tv"}
 _ID = re.compile(r"^[0-9]{1,20}$")
+_SEARCH_URL = "https://music.163.com/api/search/get/web"
+_DETAIL_URL = "https://music.163.com/api/song/detail"
+_OUTER_URL = "https://music.163.com/song/media/outer/url"
+_PUBLIC_HEADERS = {
+    "User-Agent": "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36",
+    "Referer": "https://music.163.com/",
+}
 
 def valid_id(value):
     if not _ID.fullmatch(str(value or "")):
@@ -31,7 +38,7 @@ def song_view(raw):
     aliases = [name + " (" + t + ")" for t in translations[:10]]
     return {"id": sid, "name": str(raw.get("name") or ""), "artist": str(artist or "未知"),
             "album": str(album.get("name", "")) if isinstance(album, dict) else str(album),
-            "cover": str(raw.get("cover") or (album.get("picUrl", "") if isinstance(album, dict) else "")),
+            "cover": str(raw.get("cover") or ((album.get("picUrl") or album.get("img1v1Url") or "") if isinstance(album, dict) else "")),
             "title_aliases": aliases,
             "duration": int(raw.get("duration") or raw.get("dt") or 0), "link": f"https://music.163.com/song?id={sid}"}
 
@@ -51,6 +58,8 @@ class NetEaseProvider:
         self._playlists_cache: list[dict[str, Any]] | None = None
         self._playlists_cached_at = 0.0
         self._qr = None
+        self._anon_inited = False
+        self._last_login_at = 0.0
 
     def _invalidate_playlists_cache(self) -> None:
         self._playlists_cache = None
@@ -59,6 +68,7 @@ class NetEaseProvider:
     def _invalidate_account_cache(self) -> None:
         self._uid = None
         self._uid_checked_at = 0.0
+        self._anon_inited = False
         self._invalidate_playlists_cache()
 
     def _ensure_session(self):
@@ -101,23 +111,88 @@ class NetEaseProvider:
         self._uid_checked_at = time.monotonic()
         return self._uid
 
+    async def _public_search(self, query: str, limit: int) -> list[dict[str, Any]]:
+        try:
+            async with httpx.AsyncClient(timeout=10.0, trust_env=False) as client:
+                resp = await client.get(
+                    _SEARCH_URL,
+                    params={"s": query, "type": 1, "limit": limit},
+                    headers=_PUBLIC_HEADERS,
+                    cookies=self._music_u_cookie(),
+                )
+            data = resp.json()
+        except Exception:
+            return []
+        if not isinstance(data, dict):
+            return []
+        songs = (data.get("result") or {}).get("songs") or []
+        results: list[dict[str, Any]] = []
+        for raw in songs:
+            if not isinstance(raw, dict):
+                continue
+            try:
+                results.append(song_view(raw))
+            except MusicNotFound:
+                continue
+        return results
+
+    async def _public_song(self, sid: str) -> dict[str, Any] | None:
+        try:
+            async with httpx.AsyncClient(timeout=10.0, trust_env=False) as client:
+                resp = await client.get(
+                    _DETAIL_URL,
+                    params={"id": sid, "ids": f"[{sid}]"},
+                    headers=_PUBLIC_HEADERS,
+                    cookies=self._music_u_cookie(),
+                )
+            data = resp.json()
+        except Exception:
+            return None
+        if not isinstance(data, dict):
+            return None
+        songs = data.get("songs") or []
+        if not songs or not isinstance(songs[0], dict):
+            return None
+        try:
+            return song_view(songs[0])
+        except MusicNotFound:
+            return None
+
     async def search(self, query, limit=12):
-        if not query.strip() or len(query) > 200: return []
+        clean = str(query or "").strip()
+        if not clean or len(clean) > 200:
+            return []
+        capped = max(1, min(int(limit), 30))
+
         def run():
             from pyncm.apis import cloudsearch
-            r = cloudsearch.GetSearchResult(query.strip(), limit=min(limit, 30))
-            if r.get("code") != 200: raise MusicNotFound("网易云搜索暂不可用")
+            r = cloudsearch.GetSearchResult(clean, limit=capped)
+            if r.get("code") != 200:
+                raise MusicNotFound("网易云搜索暂不可用")
             return [song_view(x) for x in (r.get("result") or {}).get("songs", [])]
-        return await self._call(run)
+
+        try:
+            return await self._call(run)
+        except MusicSystemError:
+            return await self._public_search(clean, capped)
 
     async def song(self, song_id):
         sid = valid_id(song_id)
+
         def run():
             from pyncm.apis import track
             songs = track.GetTrackDetail([int(sid)]).get("songs") or []
-            if not songs: raise MusicNotFound("没有找到这首歌")
+            if not songs:
+                raise MusicNotFound("没有找到这首歌")
             return song_view(songs[0])
-        return await self._call(run)
+
+        try:
+            return await self._call(run)
+        except MusicSystemError:
+            found = await self._public_song(sid)
+            if found is not None:
+                return found
+            raise MusicNotFound("没有找到这首歌") from None
 
     async def resolve(self, text):
         if len(text or "") > 2048: raise MusicNotFound("链接过长")
@@ -337,11 +412,115 @@ class NetEaseProvider:
             result = login.LoginQrcodeCheck(self._qr[0])
             status = {800:"expired",801:"waiting",802:"scanned",803:"success"}.get(result.get("code"),"waiting")
             if status == "success":
+                self._invalidate_account_cache()
                 self._account()
                 # Save only cookies, never return credentials or provider payloads.
                 from cognition.books import atomic_text
                 atomic_text(self.cookie_path, json.dumps({"cookies": self._session.cookies.get_dict()}, ensure_ascii=False))
+                self._last_login_at = time.time()
                 self._qr = None
-                self._invalidate_account_cache()
             return {"status": status}
         return await self._call(run)
+
+    def _music_u_cookie(self) -> dict[str, str] | None:
+        music_u = None
+        with self._lock:
+            if self._session is None:
+                try:
+                    self._ensure_session()
+                except Exception:
+                    pass
+            if self._session is not None:
+                music_u = self._session.cookies.get("MUSIC_U")
+        if not music_u and self.cookie_path.exists():
+            try:
+                saved = json.loads(self.cookie_path.read_text(encoding="utf-8"))
+                cookies = saved.get("cookies") if isinstance(saved, dict) else None
+                if isinstance(cookies, dict):
+                    music_u = cookies.get("MUSIC_U")
+            except (OSError, ValueError, TypeError):
+                music_u = None
+        if music_u:
+            return {"MUSIC_U": str(music_u)}
+        return None
+
+    async def _public_audio_track(self, sid: str) -> dict[str, Any] | None:
+        target = f"{_OUTER_URL}?id={sid}.mp3"
+        try:
+            async with httpx.AsyncClient(
+                timeout=10.0, follow_redirects=False, trust_env=False
+            ) as client:
+                resp = await client.head(
+                    target,
+                    headers={**_PUBLIC_HEADERS, "Accept": "*/*"},
+                    cookies=self._music_u_cookie(),
+                )
+        except Exception:
+            return None
+        location = str(resp.headers.get("Location") or resp.headers.get("location") or "").strip()
+        if location.startswith(("http://", "https://")) and "music.163.com/404" not in location:
+            return {
+                "song_id": sid,
+                "url": location,
+                "is_preview": None,
+                "trial_start": None,
+                "trial_end": None,
+                "source": "public_outer_url",
+            }
+        if resp.status_code == 200:
+            return {
+                "song_id": sid,
+                "url": target,
+                "is_preview": None,
+                "trial_start": None,
+                "trial_end": None,
+                "source": "public_outer_url",
+            }
+        return None
+
+    async def audio_track(self, song_id) -> dict[str, Any] | None:
+        """Resolve an audio stream URL and preview-clip metadata via the scoped session."""
+        sid = valid_id(song_id)
+
+        def run():
+            from pyncm.apis import login, track
+            if not self._session.cookies.get("MUSIC_U") and not self._anon_inited:
+                try:
+                    login.LoginViaAnonymousAccount()
+                except Exception:
+                    pass
+                self._anon_inited = True
+            resp = track.GetTrackAudio([int(sid)])
+            if not isinstance(resp, dict):
+                return None
+            for item in resp.get("data") or []:
+                if not isinstance(item, dict):
+                    continue
+                url = str(item.get("url") or "").strip()
+                if not url.startswith(("http://", "https://")):
+                    continue
+                free_trial = item.get("freeTrialInfo")
+                is_preview = isinstance(free_trial, dict) and any(
+                    free_trial.get(k) is not None for k in ("start", "end")
+                )
+                return {
+                    "song_id": sid,
+                    "url": url,
+                    "is_preview": is_preview,
+                    "trial_start": free_trial.get("start") if is_preview else None,
+                    "trial_end": free_trial.get("end") if is_preview else None,
+                    "source": "pyncm_preview" if is_preview else "pyncm",
+                }
+            return None
+
+        try:
+            info = await self._call(run)
+        except MusicSystemError:
+            info = None
+        if info:
+            return info
+        return await self._public_audio_track(sid)
+
+    async def audio_url(self, song_id) -> str | None:
+        track_info = await self.audio_track(song_id)
+        return track_info["url"] if track_info else None

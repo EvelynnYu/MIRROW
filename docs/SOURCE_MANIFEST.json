@@ -1,6 +1,6 @@
 {
-  "frozen_at_utc": "2026-12-29T05:32:24.971567+00:00",
-  "baseline_commit": "1d4a6521eac9a7d2f6b35165e2ba78cc3823a2cc",
+  "frozen_at_utc": "2026-12-29T07:25:14.802204+00:00",
+  "baseline_commit": "e96a1db2be8bb292db5eb7c653a21ed78c9dbf87",
   "method": "SHA-256 of files in the Git source archive, excluding this manifest. Comparison is by path and bytes against the previous public commit.",
   "files": [
     {
@@ -35,15 +35,15 @@
     },
     {
       "path": "README.md",
-      "bytes": 9355,
-      "sha256": "3cb0f071858b380a8bceb7ad674c13050275c11aab3bb39aa24b1b530b6784a7",
+      "bytes": 10199,
+      "sha256": "b953601d9f50297e1d56ca0f9ac54de36c8f6a0b5e6a46097e101863258aa4b4",
       "comparison": "updated"
     },
     {
       "path": "THIRD_PARTY_NOTICES.md",
-      "bytes": 3369,
-      "sha256": "ed1a2e94015e55d76dede7781b29179dbcc7d941bce69febed88d70aa348b036",
-      "comparison": "unchanged"
+      "bytes": 3285,
+      "sha256": "49f8fcf7521964fc7a3f9f467647f6d82c358194a8dd45281113354b862a5699",
+      "comparison": "updated"
     },
     {
       "path": "ai-chat-backend/.env.example",
@@ -857,9 +857,9 @@
     },
     {
       "path": "ai-chat-backend/behavior_scheduler/cloud_music_tool.py",
-      "bytes": 26292,
-      "sha256": "56c1cd87e5b425ac6e4f2fba029307c7cfa660aa7d9622ad0d7f145a276e4040",
-      "comparison": "unchanged"
+      "bytes": 25987,
+      "sha256": "766d8bbc37e7c18fc30a8f941525c579233bb5695bd50e37a3dd126eb03c481a",
+      "comparison": "updated"
     },
     {
       "path": "ai-chat-backend/behavior_scheduler/command_layer.py",
@@ -2515,7 +2515,7 @@
       "path": "ai-chat-backend/event_chronicle.py",
       "bytes": 109680,
       "sha256": "1d90ba6fc351d3b2f1cf0135837b873efb32d663490eaa63a9080ecf0f15663c",
-      "comparison": "updated"
+      "comparison": "unchanged"
     },
     {
       "path": "ai-chat-backend/event_suggestion.py",
@@ -4127,9 +4127,9 @@
     },
     {
       "path": "ai-chat-backend/music_cochlea/cache.py",
-      "bytes": 11519,
-      "sha256": "6ca344239b509f99d4ea9910195847a054fa03844db3fe3201a74abbcab00962",
-      "comparison": "unchanged"
+      "bytes": 13106,
+      "sha256": "e76d08840d9e09337aae18482e7a16577acec1aae241aefb1d2e55ca4113573e",
+      "comparison": "updated"
     },
     {
       "path": "ai-chat-backend/music_cochlea/capture.py",
@@ -4139,9 +4139,9 @@
     },
     {
       "path": "ai-chat-backend/music_cochlea/cochlea.py",
-      "bytes": 28154,
-      "sha256": "b426e6d9adfa5556c84989f48adc4d470a621848e2f4eaeded0ce067020a089e",
-      "comparison": "unchanged"
+      "bytes": 31634,
+      "sha256": "f09eced44ccd3e27fe30a115f217a1704e10aa3d604544334f8f00a0269f682c",
+      "comparison": "updated"
     },
     {
       "path": "ai-chat-backend/music_cochlea/commanded_playback.py",
@@ -4151,9 +4151,9 @@
     },
     {
       "path": "ai-chat-backend/music_cochlea/enricher.py",
-      "bytes": 9974,
-      "sha256": "1a0f67470cc8c0878b7892a869ddb21f5f864f040d233086d21d330fcb9e681c",
-      "comparison": "unchanged"
+      "bytes": 20238,
+      "sha256": "6bcbd4a962ebb19c1d94ee1a2d393b7e3affe23f8d7b46b80cacf49bab6ce31d",
+      "comparison": "updated"
     },
     {
       "path": "ai-chat-backend/music_cochlea/identifier.py",
@@ -4289,9 +4289,9 @@
     },
     {
       "path": "ai-chat-backend/music_system/materials.py",
-      "bytes": 7559,
-      "sha256": "9e9974614acb8e9a452d81793738522fec699b516e48b1279cb3adcccaf1367a",
-      "comparison": "unchanged"
+      "bytes": 12219,
+      "sha256": "c235e72eaaad57d15760ada11e7a443f7a3739ce290b6d557047ffd154ab2187",
+      "comparison": "updated"
     },
     {
       "path": "ai-chat-backend/music_system/projection_date.py",
@@ -4301,9 +4301,9 @@
     },
     {
       "path": "ai-chat-backend/music_system/provider.py",
-      "bytes": 16898,
-      "sha256": "a75e615a91ed9fa02126f4814f947b0a94c72b0d2cffa60cbd12a32d10890df7",
-      "comparison": "unchanged"
+      "bytes": 23628,
+      "sha256": "9802697d32957ad5f549765d44b770a652bf2414f49c70cf444cd89fa89acab3",
+      "comparison": "updated"
     },
     {
       "path": "ai-chat-backend/music_system/router.py",
@@ -4339,12 +4339,6 @@
       "path": "ai-chat-backend/music_system/tools.py",
       "bytes": 14705,
       "sha256": "d2b0da090982568dfca02db04bf11424d3fb984dd07d4356ec70bc09504290c0",
-      "comparison": "unchanged"
-    },
-    {
-      "path": "ai-chat-backend/netease_api.py",
-      "bytes": 9280,
-      "sha256": "448270c039cae6addea0bae6188fd25b963e74d73c789dc325ea988055157ea2",
       "comparison": "unchanged"
     },
     {
@@ -4583,8 +4577,8 @@
     },
     {
       "path": "ai-chat-backend/requirements-core.txt",
-      "bytes": 1319,
-      "sha256": "72a3d70e9fccbd9eede23b1dbb6b06a0d7360d982eed1577d396234e444cfb3c",
+      "bytes": 1442,
+      "sha256": "ab1ef0d1ebe64119882cb42b609a5bc88077318ecae117fa6734c5e23b04fd44",
       "comparison": "updated"
     },
     {
@@ -4595,8 +4589,8 @@
     },
     {
       "path": "ai-chat-backend/requirements.txt",
-      "bytes": 1458,
-      "sha256": "d1ab7bca0516e95c367ac3cbaf99368928aa3e9e7ccdb0ea7592bc70e28d6e70",
+      "bytes": 1468,
+      "sha256": "1290cde0d4cd87abef3fa2a17b3bebd732a2e906ef8a04b41b8395e95a591101",
       "comparison": "updated"
     },
     {
@@ -4765,7 +4759,7 @@
       "path": "ai-chat-backend/routers/setup_router.py",
       "bytes": 11123,
       "sha256": "8ebceb437b41b44e1d2911a63418b33207e499db558d19fd5b0c696ffb0b5834",
-      "comparison": "updated"
+      "comparison": "unchanged"
     },
     {
       "path": "ai-chat-backend/routers/shared_models.py",
@@ -4885,7 +4879,7 @@
       "path": "ai-chat-backend/semantic_memory_setup.py",
       "bytes": 26901,
       "sha256": "4b7d6f2695b560e4daff2c0937fef057158fd0f0ce4ff640871056dd5e627f1f",
-      "comparison": "added"
+      "comparison": "unchanged"
     },
     {
       "path": "ai-chat-backend/session_manager.py",
@@ -4909,7 +4903,7 @@
       "path": "ai-chat-backend/setup_wizard.py",
       "bytes": 11463,
       "sha256": "cd4c9f29f23a0f2927b2a89cc980c73bd29b5fb75d66c1614e4a594039b56725",
-      "comparison": "updated"
+      "comparison": "unchanged"
     },
     {
       "path": "ai-chat-backend/shared_state.py",
@@ -6011,8 +6005,8 @@
     },
     {
       "path": "ai-chat-backend/tests/test_public_202612_sync.py",
-      "bytes": 27596,
-      "sha256": "18e7b01546c714845a9631fc8c06464b0f2b51bc8c5c8d47a14e0234e370fa1c",
+      "bytes": 61580,
+      "sha256": "70c63acf6b84ccb0a74c73d167faeae663d7fef8c14beac71bdf1fef4d657a9f",
       "comparison": "updated"
     },
     {
@@ -6121,7 +6115,7 @@
       "path": "ai-chat-backend/topic_end_maintenance.py",
       "bytes": 6693,
       "sha256": "63ce3c0d5292d83ebd9032ccfe5ca845c159390db122a982d98d209b0dd7c5f7",
-      "comparison": "updated"
+      "comparison": "unchanged"
     },
     {
       "path": "ai-chat-backend/topic_end_social_feed.py",
@@ -6265,7 +6259,7 @@
       "path": "ai-chat-backend/vector_embedder.py",
       "bytes": 17173,
       "sha256": "3dd07ccaa0b476148982d21382365668ace68223ae7f37fd419761aaf271242c",
-      "comparison": "updated"
+      "comparison": "unchanged"
     },
     {
       "path": "ai-chat-backend/visible_reply.py",
@@ -8797,13 +8791,13 @@
       "path": "ai-chat-frontend/package-lock.json",
       "bytes": 202709,
       "sha256": "6adf1a28451a163a665ed9c1b07090c7958a1e5e6e5f9a76c3e3f04666f69ac8",
-      "comparison": "updated"
+      "comparison": "unchanged"
     },
     {
       "path": "ai-chat-frontend/package.json",
       "bytes": 1145,
       "sha256": "03bf03b964db46f1069c075f53a3abcd191be88dabd87bbe8134c201ada3f4d3",
-      "comparison": "updated"
+      "comparison": "unchanged"
     },
     {
       "path": "ai-chat-frontend/public/favicon.svg",
@@ -9493,13 +9487,13 @@
       "path": "ai-chat-frontend/src/components/QuickSetupWizard.css",
       "bytes": 9990,
       "sha256": "941168ce9faf5ff2f68cfd07fdbf90561ecca6226b5ab26fbe5b30cd3a62ddb2",
-      "comparison": "updated"
+      "comparison": "unchanged"
     },
     {
       "path": "ai-chat-frontend/src/components/QuickSetupWizard.tsx",
       "bytes": 22498,
       "sha256": "83c961bcde3073a2942143e529b6352606cddbcc1a179e8061fecd2573c33bda",
-      "comparison": "updated"
+      "comparison": "unchanged"
     },
     {
       "path": "ai-chat-frontend/src/components/ReadableReceiptValue.tsx",
@@ -9577,7 +9571,7 @@
       "path": "ai-chat-frontend/src/components/SetupModulesHub.tsx",
       "bytes": 9577,
       "sha256": "daee7984c38a88b1d6ec74a2f1330b2f4320072491a68287e3b403d9744b2264",
-      "comparison": "updated"
+      "comparison": "unchanged"
     },
     {
       "path": "ai-chat-frontend/src/components/SocialAvatarDialog.tsx",
@@ -11029,7 +11023,7 @@
       "path": "ai-chat-frontend/vite.config.ts",
       "bytes": 736,
       "sha256": "c55d29dd0c1d3c78b2047cd0d6db0562347bfab85f71319359e3adf59d30411e",
-      "comparison": "updated"
+      "comparison": "unchanged"
     },
     {
       "path": "ai-chat-frontend/workshop-preview.html",
@@ -11141,9 +11135,9 @@
     },
     {
       "path": "docs/ARCHITECTURE_BASELINE.md",
-      "bytes": 10018,
-      "sha256": "52504b1b7d4a67c4309d20e5679670b897c1c403de264f6ccef2bbeb757820fa",
-      "comparison": "unchanged"
+      "bytes": 11234,
+      "sha256": "e4c24b272eef1cdffe680a1d6b32d30020bdaf54fd36e858393632b70bb8f155",
+      "comparison": "updated"
     },
     {
       "path": "docs/DEPLOYMENT.md",
@@ -11195,27 +11189,27 @@
     },
     {
       "path": "docs/VERIFICATION.md",
-      "bytes": 27721,
-      "sha256": "840801d6fcb8c5874df81be60458c70a56b4affbf724947c2270d6371e0aa861",
+      "bytes": 31082,
+      "sha256": "be00453516dc87f591ba25b5d1b695e338d33f7fe9042d794b86cd68e1214276",
       "comparison": "updated"
     },
     {
       "path": "install-and-start.bat",
       "bytes": 2549,
       "sha256": "9018401505e94900146ac9f10288eba6d69457259fe668cd6371f8df3f65fed4",
-      "comparison": "updated"
+      "comparison": "unchanged"
     },
     {
       "path": "scripts/launch_verify.py",
       "bytes": 8915,
       "sha256": "ce8633c128e91b7a59b3f74512dfd6abf4932fe301ee95ed33cd58b286b3b045",
-      "comparison": "added"
+      "comparison": "unchanged"
     },
     {
       "path": "start-mirrow.sh",
       "bytes": 2875,
       "sha256": "e1f06d204a4e4b3740fe5f1000589d405414ac1e4258ef7eb8b2e3bc3bb2f251",
-      "comparison": "updated"
+      "comparison": "unchanged"
     },
     {
       "path": "windows_power_mcp/.gitignore",

@@ -63,3 +63,8 @@ Memory V2 使用真实来源构建可追溯的经历与召回；认知书是派�
 - 记忆体系与日结运维同步 Memory V3.13、`formal_box_day` / `formal_day_nodes`、时期画像与 `day_end_issue_retry` 单路重跑；认知维持自我／他者／世界三书与公开事件来源（不含 SCP 及其他未公开渠道），`session_router` 与 `message_search` 新增按日期区间检索与工坊行脱敏。
 - 语音与音频感知同步原声输入与异步转写队列（`transcription_jobs`）、双耳空间语音（`binaural`）、ElevenLabs 适配、声学测读与音乐结构分析。
 - 工作坊补齐公开封面预览、工单合集卡片与主聊天非阻塞确认/提示交互；Android 与桌面端同步原生网络探活路由切换回退、外部文本/图文分享接收及桌面端布局适配，公开边界继续维持零私有路由、零宿主隐私与单机独立验证。
+
+## 2026-12-29 音乐耳蜗同步边界
+
+- 核心依赖清单（`ai-chat-backend/requirements-core.txt`）已默认包含旋律与频谱分析所需的 `librosa` 与 `matplotlib`；旋律分析音频获取与歌曲搜索统一收口至 `music_system.provider.NetEaseProvider`（`audio_track` / `audio_url` / `search` / `song`），有 `pyncm` 时优先复用线程隔离会话与 `data/music_cookies.json`，未安装 `pyncm` 或接口不可用时自动回退公开 HTTP 搜索、详情与外链，并移除旧版 `ai-chat-backend/netease_api.py`。
+- `music_cochlea/enricher.py`、`music_cochlea/cache.py`、`music_cochlea/cochlea.py` 与 `music_system/materials.py` 显式区分官方 `freeTrialInfo` 试听片段、未证伪公开外链（`is_preview=None` 时依解码时长相对歌曲总时长或 `< 60s` 兜底复判）与全曲音频（记录 `is_preview` / `melody_is_preview`、`trial_start`、`trial_end` 与 `preview_checked_at`）：试听摘要前缀始终优先于旧 `is_preview=False` 布尔标记以避免混用缓存跳过升级；支持按冷却窗口（默认 6 小时）或在重新登录后自动重试升级为全曲分析，升级失败则刷新冷却戳并回滚保留既有试听缓存。

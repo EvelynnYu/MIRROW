@@ -27,14 +27,6 @@ from .execution_context import get_request_platform
 
 logger = logging.getLogger(__name__)
 
-# ── 网易云歌曲身份查询（pyncm 优先、公开 API 回退）──
-_NETEASE_SEARCH_AVAILABLE = False
-try:
-    import netease_api as _netease
-    _NETEASE_SEARCH_AVAILABLE = _netease.is_available()
-except ImportError:
-    pass
-
 PROCESS_NAME = "cloudmusic.exe"
 MUSIC_ACTIVITY_ACTIONS = {"search_play", "resume", "pause", "next", "like"}
 _last_recommended_query: str = ""
@@ -364,29 +356,29 @@ class CloudMusicTool(BaseTool):
         _last_recommended_query = query
 
         # 搜索只取得网易云歌曲身份，播放始终交给消息来源设备上的网易云 App。
-        if _NETEASE_SEARCH_AVAILABLE:
-            try:
-                songs = await asyncio.to_thread(_netease.search_songs, query, 10)
-                if songs:
-                    selected = self._select_best_song(query, songs)
-                    remaining = [song for song in songs if song is not selected]
-                    result = await self._play_song_on_device(selected)
-                    if result.status == ToolStatus.SUCCESS:
-                        result.extra_data = {
-                            **(result.extra_data or {}),
-                            "candidates": remaining,
-                            "source": "netease_app",
-                        }
-                        try:
-                            from music_cochlea.commanded_playback import get_commanded_playback
-                            coordinator = get_commanded_playback()
-                            if coordinator:
-                                coordinator.update_candidates(remaining)
-                        except Exception:
-                            pass
-                    return result
-            except Exception as exc:
-                logger.debug("pyncm 搜索失败，回退公开搜索: %s", exc)
+        try:
+            from music_system.service import get_service
+            songs = await get_service().provider.search(query, limit=10)
+            if songs:
+                selected = self._select_best_song(query, songs)
+                remaining = [song for song in songs if song is not selected]
+                result = await self._play_song_on_device(selected)
+                if result.status == ToolStatus.SUCCESS:
+                    result.extra_data = {
+                        **(result.extra_data or {}),
+                        "candidates": remaining,
+                        "source": "netease_app",
+                    }
+                    try:
+                        from music_cochlea.commanded_playback import get_commanded_playback
+                        coordinator = get_commanded_playback()
+                        if coordinator:
+                            coordinator.update_candidates(remaining)
+                    except Exception:
+                        pass
+                return result
+        except Exception as exc:
+            logger.debug("NetEaseProvider 搜索失败，回退公开搜索: %s", exc)
 
         try:
             async with httpx.AsyncClient(timeout=10.0) as client:

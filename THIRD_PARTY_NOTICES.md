@@ -8,7 +8,6 @@ MIRROW 自有代码适用根目录 LICENSE。以下派生代码、工具和素�
 
 本次按公开范围保留并注明来源的内容包括：
 
-- ai-chat-backend/netease_api.py：网易云接口，沿用已公开音乐模块。
 - ai-chat-backend/silicon_perception/collection/ 中的手机应用映射、传感器上下文与通知分类派生部分。
 - ai-chat-backend/miband/store.py 的睡眠阶段／分段派生逻辑，以及 Android 中注明来源的手环、传感器和通知采集实现。
 - ai-chat-backend/memory_v2/periods.py、recall_evidence.py、recall_routing.py 的日期、排序与证据展开派生逻辑；这不表示整个记忆模块由上游提供。
