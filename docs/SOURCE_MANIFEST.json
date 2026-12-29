@@ -1,6 +1,6 @@
 {
-  "frozen_at_utc": "2026-12-29T07:25:14.802204+00:00",
-  "baseline_commit": "e96a1db2be8bb292db5eb7c653a21ed78c9dbf87",
+  "frozen_at_utc": "2026-12-29T09:31:23.843620+00:00",
+  "baseline_commit": "59f500acb95085027cc56f331f08d5bdecbe37a7",
   "method": "SHA-256 of files in the Git source archive, excluding this manifest. Comparison is by path and bytes against the previous public commit.",
   "files": [
     {
@@ -35,15 +35,15 @@
     },
     {
       "path": "README.md",
-      "bytes": 10199,
-      "sha256": "b953601d9f50297e1d56ca0f9ac54de36c8f6a0b5e6a46097e101863258aa4b4",
+      "bytes": 11219,
+      "sha256": "abd56c604ed938ffa2d1ad1b1ab2e4f28efac636e005fb5c144502bbe9407f05",
       "comparison": "updated"
     },
     {
       "path": "THIRD_PARTY_NOTICES.md",
       "bytes": 3285,
       "sha256": "49f8fcf7521964fc7a3f9f467647f6d82c358194a8dd45281113354b862a5699",
-      "comparison": "updated"
+      "comparison": "unchanged"
     },
     {
       "path": "ai-chat-backend/.env.example",
@@ -859,7 +859,7 @@
       "path": "ai-chat-backend/behavior_scheduler/cloud_music_tool.py",
       "bytes": 25987,
       "sha256": "766d8bbc37e7c18fc30a8f941525c579233bb5695bd50e37a3dd126eb03c481a",
-      "comparison": "updated"
+      "comparison": "unchanged"
     },
     {
       "path": "ai-chat-backend/behavior_scheduler/command_layer.py",
@@ -4129,7 +4129,7 @@
       "path": "ai-chat-backend/music_cochlea/cache.py",
       "bytes": 13106,
       "sha256": "e76d08840d9e09337aae18482e7a16577acec1aae241aefb1d2e55ca4113573e",
-      "comparison": "updated"
+      "comparison": "unchanged"
     },
     {
       "path": "ai-chat-backend/music_cochlea/capture.py",
@@ -4141,7 +4141,7 @@
       "path": "ai-chat-backend/music_cochlea/cochlea.py",
       "bytes": 31634,
       "sha256": "f09eced44ccd3e27fe30a115f217a1704e10aa3d604544334f8f00a0269f682c",
-      "comparison": "updated"
+      "comparison": "unchanged"
     },
     {
       "path": "ai-chat-backend/music_cochlea/commanded_playback.py",
@@ -4153,7 +4153,7 @@
       "path": "ai-chat-backend/music_cochlea/enricher.py",
       "bytes": 20238,
       "sha256": "6bcbd4a962ebb19c1d94ee1a2d393b7e3affe23f8d7b46b80cacf49bab6ce31d",
-      "comparison": "updated"
+      "comparison": "unchanged"
     },
     {
       "path": "ai-chat-backend/music_cochlea/identifier.py",
@@ -4291,7 +4291,7 @@
       "path": "ai-chat-backend/music_system/materials.py",
       "bytes": 12219,
       "sha256": "c235e72eaaad57d15760ada11e7a443f7a3739ce290b6d557047ffd154ab2187",
-      "comparison": "updated"
+      "comparison": "unchanged"
     },
     {
       "path": "ai-chat-backend/music_system/projection_date.py",
@@ -4303,7 +4303,7 @@
       "path": "ai-chat-backend/music_system/provider.py",
       "bytes": 23628,
       "sha256": "9802697d32957ad5f549765d44b770a652bf2414f49c70cf444cd89fa89acab3",
-      "comparison": "updated"
+      "comparison": "unchanged"
     },
     {
       "path": "ai-chat-backend/music_system/router.py",
@@ -4579,7 +4579,7 @@
       "path": "ai-chat-backend/requirements-core.txt",
       "bytes": 1442,
       "sha256": "ab1ef0d1ebe64119882cb42b609a5bc88077318ecae117fa6734c5e23b04fd44",
-      "comparison": "updated"
+      "comparison": "unchanged"
     },
     {
       "path": "ai-chat-backend/requirements-optional.txt",
@@ -4591,7 +4591,7 @@
       "path": "ai-chat-backend/requirements.txt",
       "bytes": 1468,
       "sha256": "1290cde0d4cd87abef3fa2a17b3bebd732a2e906ef8a04b41b8395e95a591101",
-      "comparison": "updated"
+      "comparison": "unchanged"
     },
     {
       "path": "ai-chat-backend/rift_archive/__init__.py",
@@ -6007,7 +6007,7 @@
       "path": "ai-chat-backend/tests/test_public_202612_sync.py",
       "bytes": 61580,
       "sha256": "70c63acf6b84ccb0a74c73d167faeae663d7fef8c14beac71bdf1fef4d657a9f",
-      "comparison": "updated"
+      "comparison": "unchanged"
     },
     {
       "path": "ai-chat-backend/tests/test_public_astra_regressions.py",
@@ -11137,7 +11137,7 @@
       "path": "docs/ARCHITECTURE_BASELINE.md",
       "bytes": 11234,
       "sha256": "e4c24b272eef1cdffe680a1d6b32d30020bdaf54fd36e858393632b70bb8f155",
-      "comparison": "updated"
+      "comparison": "unchanged"
     },
     {
       "path": "docs/DEPLOYMENT.md",
@@ -11191,7 +11191,7 @@
       "path": "docs/VERIFICATION.md",
       "bytes": 31082,
       "sha256": "be00453516dc87f591ba25b5d1b695e338d33f7fe9042d794b86cd68e1214276",
-      "comparison": "updated"
+      "comparison": "unchanged"
     },
     {
       "path": "install-and-start.bat",
