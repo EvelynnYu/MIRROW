@@ -1,7 +1,10 @@
 """Compile one delegation, then execute it against the established domain services."""
 from contextlib import closing
 import json
+import logging
 import sqlite3
+
+logger = logging.getLogger(__name__)
 
 from behavior_scheduler.base_tool import BaseTool, ToolResult, ToolStatus
 from behavior_scheduler.command_layer import ParameterValidator
@@ -214,7 +217,7 @@ class Xiaohongshu(BaseTool):
                     kind, params = step['kind'], dict(step['params'])
                     tool = tools[kind]
                     if (decide or read_only) and not (kind == 'browse' or params.get('action') in
-                                       {'recent', 'list', 'read', 'scan', 'status'}):
+                                       {'recent', 'list', 'read', 'scan', 'status', 'reconcile'}):
                         raise ActionPlanError('读后决定需先取得阅读材料')
                     if 'index' in step:
                         i = step['index']
@@ -432,6 +435,8 @@ class Xiaohongshu(BaseTool):
             extra['xhs_summary'] = '；'.join(facts) or '这次没有进一步动作。'
             return ToolResult(ToolStatus.SUCCESS,'\n'.join(filter(None,(extra['xhs_summary'],answer))),extra_data=extra)
         except Exception as exc:
+            if not isinstance(exc, ActionPlanError):
+                logger.warning('xiaohongshu tool unexpected error: %s', type(exc).__name__, exc_info=True)
             reason = str(exc) if isinstance(exc, ActionPlanError) else '本次小红书委托没有全部完成。'
             extra['xhs_summary'] = '；'.join(facts+[reason])
             return ToolResult(ToolStatus.FAILED,'\n'.join(facts+[reason]),

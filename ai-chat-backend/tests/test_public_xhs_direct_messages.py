@@ -359,11 +359,13 @@ class PublicIntegrationTests(unittest.IsolatedAsyncioTestCase):
                       patch('xhs_actions.dm_tool.dm_request', request),
                       patch('wander_manager.xhs_task_context.task_messages', AsyncMock(return_value=[])),
                       patch('wander_manager.flash_structured.call_flash_json_detailed', AsyncMock(return_value=decision))):
+                    result = await social_node(EventType.XHS_DIRECT_MESSAGES, None, {}, 'node', context)
                     if reply_state == 'submitted_unverified':
-                        with self.assertRaisesRegex(ValueError, 'dm_reply_unverified'):
-                            await social_node(EventType.XHS_DIRECT_MESSAGES, None, {}, 'node', context)
+                        self.assertEqual(result.status, NodeExecutionStatus.FAILED)
+                        self.assertEqual(result.error, 'dm_reply_unverified')
+                        self.assertIn('dm_reply_unverified', result.summary)
+                        self.assertFalse(result.retry_safe)
                     else:
-                        result = await social_node(EventType.XHS_DIRECT_MESSAGES, None, {}, 'node', context)
                         self.assertEqual(result.status, NodeExecutionStatus.SUCCEEDED)
                         self.assertFalse(result.retry_safe)
                 self.assertEqual([c.args[1] for c in request.await_args_list], ['scan','read',action])

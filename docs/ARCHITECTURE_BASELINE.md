@@ -68,3 +68,8 @@ Memory V2 使用真实来源构建可追溯的经历与召回；认知书是派�
 
 - 核心依赖清单（`ai-chat-backend/requirements-core.txt`）已默认包含旋律与频谱分析所需的 `librosa` 与 `matplotlib`；旋律分析音频获取与歌曲搜索统一收口至 `music_system.provider.NetEaseProvider`（`audio_track` / `audio_url` / `search` / `song`），有 `pyncm` 时优先复用线程隔离会话与 `data/music_cookies.json`，未安装 `pyncm` 或接口不可用时自动回退公开 HTTP 搜索、详情与外链，并移除旧版 `ai-chat-backend/netease_api.py`。
 - `music_cochlea/enricher.py`、`music_cochlea/cache.py`、`music_cochlea/cochlea.py` 与 `music_system/materials.py` 显式区分官方 `freeTrialInfo` 试听片段、未证伪公开外链（`is_preview=None` 时依解码时长相对歌曲总时长或 `< 60s` 兜底复判）与全曲音频（记录 `is_preview` / `melody_is_preview`、`trial_start`、`trial_end` 与 `preview_checked_at`）：试听摘要前缀始终优先于旧 `is_preview=False` 布尔标记以避免混用缓存跳过升级；支持按冷却窗口（默认 6 小时）或在重新登录后自动重试升级为全曲分析，升级失败则刷新冷却戳并回滚保留既有试听缓存。
+
+## 2027-01-01 小红书双通道视频阅读与互动自检边界
+
+- 新增独立的 `ai-chat-backend/xhs_video/` 包（默认关闭；持久化配置保存在 `events/xhs_browse_config.json`，本地首次读取结果缓存至 `events/xhs_video_reads.db`），通过 `routers/xhs_posts_router.py`（`GET/PUT /api/xhs-posts/video-config`）与前端 `XhsVideoReadingSection.tsx`（接入 `SettingsInteractionTab.tsx`）管理总开关、帧档位（省流 2×2 拼图 / 标准 / 精细）、最大采样时长、音轨分析及内置「点点」半屏摘要通道，按通道标识真实来源与音轨采集范围。
+- `xhs_interactions/ui_selectors.py` 集中维护小红书控件选择器契约，`xhs_interactions/doctor.py` 提供只读环境依赖与实时控件树诊断 CLI；`android_device_gateway/gateway.py` 与 `xiaohongshu_adb.py` 增补 `uiautomator dump` 动画卡顿失败识别及 `--compressed` / 流式树重试，并协同 `xhs_actions/wander.py`、`chat_gallery.py`、`xiaohongshu_handler.py` 与 `xhs_profile_navigation.py` 完成内容身份去重、大图压缩分批视觉判断与视频帖楼层定位回复，仍保持仅面向本地专用机且无私密账号配置。

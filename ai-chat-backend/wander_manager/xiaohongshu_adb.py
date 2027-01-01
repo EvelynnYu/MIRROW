@@ -23,13 +23,16 @@ import logging
 import os
 import random
 import re
+import shutil
 import subprocess
+import time
 import xml.etree.ElementTree as ET
 from dataclasses import dataclass, field
+from pathlib import Path
 from typing import Any, Awaitable, Callable, Iterable, Sequence
 from urllib.parse import quote
 
-from android_device_gateway.gateway import DeviceLeaseManager
+from android_device_gateway.gateway import DeviceLeaseManager, is_ui_dump_failed
 
 
 logger = logging.getLogger(__name__)
@@ -42,6 +45,7 @@ XIAOHONGSHU_PACKAGE = "com.xingin.xhs"
 XIAOHONGSHU_LAUNCH_ACTIVITY = ".index.v2.IndexActivityV2"
 XHS_DEEP_LINK_SCHEME = "xhsdiscover"
 REMOTE_UI_DUMP_PATH = "/sdcard/mirrow_xhs_ui.xml"
+REMOTE_VIDEO_CAPTURE_PATH = "/data/local/tmp/mirrow_xhs_video.mp4"
 
 # The source is intentionally conservative.  A single call is enough for a
 # node, and a tiny wait gives the app time to draw without keeping the display
@@ -298,18 +302,55 @@ _VIDEO_RESOURCE_TOKENS = (
     "video", "play_icon", "playicon", "live_icon", "liveicon",
     "live_tag", "livetag", "live_badge",
 )
+_LIVE_DESC_PREFIX_RE = re.compile(r"^(?:置顶[\s,，]+)?直播(?:[\s,，]|$)")
+_LIVE_BADGE_DESCS = frozenset({"直播", "直播中"})
+_LIVE_RESOURCE_TOKENS = ("live_icon", "liveicon", "live_tag", "livetag", "live_badge")
 
 
-def is_video_card(element: ET.Element) -> bool:
+def _same_bounds_parent_desc(element: ET.Element, parent: ET.Element | None) -> str:
+    if parent is None:
+        return ""
+    eb = _parse_bounds(element.attrib.get("bounds", ""))
+    pb = _parse_bounds(parent.attrib.get("bounds", ""))
+    if eb is None or pb != eb:
+        return ""
+    return (parent.attrib.get("content-desc") or "").strip()
+
+
+def is_live_card(element: ET.Element, *, parent: ET.Element | None = None) -> bool:
+    """Return True for structural XHS livestream card markers."""
+    desc = (element.attrib.get("content-desc") or "").strip()
+    if desc and _LIVE_DESC_PREFIX_RE.match(desc):
+        return True
+    p_desc = _same_bounds_parent_desc(element, parent)
+    if p_desc and _LIVE_DESC_PREFIX_RE.match(p_desc):
+        return True
+    for child in element.iter():
+        if child is element:
+            continue
+        child_desc = (child.attrib.get("content-desc") or "").strip()
+        child_text = (child.attrib.get("text") or "").strip()
+        if child_desc in _LIVE_BADGE_DESCS or child_text in _LIVE_BADGE_DESCS:
+            return True
+        res_tail = (child.attrib.get("resource-id") or "").strip().lower().rsplit("/", 1)[-1]
+        if res_tail and any(token in res_tail for token in _LIVE_RESOURCE_TOKENS):
+            return True
+    return False
+
+
+def is_video_card(element: ET.Element, *, parent: ET.Element | None = None) -> bool:
     """Return True only for native structural XHS video/live card markers.
 
-    Checks leading card type tags (``视频,...`` / ``直播,...``) and child
-    badge/icon/duration nodes while leaving graphic posts whose titles merely
-    mention the word ``视频`` untouched.
+    Checks leading card type tags (``视频,...`` / ``直播,...``) on the card
+    or its same-bounds wrapper and child badge/icon/duration nodes while leaving
+    graphic posts whose titles merely mention the word ``视频`` untouched.
     """
 
     desc = (element.attrib.get("content-desc") or "").strip()
     if desc and _VIDEO_DESC_PREFIX_RE.match(desc):
+        return True
+    p_desc = _same_bounds_parent_desc(element, parent)
+    if p_desc and _VIDEO_DESC_PREFIX_RE.match(p_desc):
         return True
     for child in element.iter():
         if child is element:
@@ -409,7 +450,10 @@ def visible_cards(snapshot: UiSnapshot, *, skip_videos: bool = True) -> list[UiC
             continue
         if any(marker in text for marker in ("验证码", "安全验证", "账号异常", "风控")):
             continue
-        if skip_videos and is_video_card(element):
+        parent_el = parents.get(id(element))
+        if is_live_card(element, parent=parent_el):
+            continue
+        if skip_videos and is_video_card(element, parent=parent_el):
             continue
         if bounds in seen_bounds:
             continue
@@ -489,35 +533,46 @@ class AdbXiaohongshuSource:
         self.max_swipes = max(0, min(int(max_swipes), 2))
         self.min_detail_text = max(0, int(min_detail_text))
         self.lease_manager = lease_manager or DeviceLeaseManager(device_key="dedicated_android_phone")
+        self._screenrecord_unavailable = False
 
     async def fetch_one(
         self,
         *,
         query: str = "",
         exclude_ids: set[str] | None = None,
+        exclude_content_keys: set[str] | None = None,
     ) -> dict[str, Any]:
         lease = await self.lease_manager.acquire_async("xhs_browse", timeout=0)
         try:
-            return await self._fetch_one(query=query, exclude_ids=exclude_ids)
+            return await self._fetch_one(
+                query=query,
+                exclude_ids=exclude_ids,
+                exclude_content_keys=exclude_content_keys,
+            )
         finally:
             lease.release()
 
     async def fetch_task(self, *, task: dict, cursor: dict | None = None,
-                         exclude_ids: set[str] | None = None) -> dict[str, Any]:
+                         exclude_ids: set[str] | None = None,
+                         exclude_content_keys: set[str] | None = None) -> dict[str, Any]:
         if task['operation'] == 'profile':
             from .xhs_profile_navigation import fetch_profile
             return await fetch_profile(self, task, cursor or {})
         if task['operation'] == 'favorites':
             from xhs_actions.favorites import fetch_saved_post
             return await fetch_saved_post(self, task['query'], set(exclude_ids or ()))
-        return await self.fetch_one(query=task['query'] if task['operation'] == 'search' else '',
-                                    exclude_ids=exclude_ids)
+        return await self.fetch_one(
+            query=task['query'] if task['operation'] == 'search' else '',
+            exclude_ids=exclude_ids,
+            exclude_content_keys=exclude_content_keys,
+        )
 
     async def _fetch_one(
         self,
         *,
         query: str = "",
         exclude_ids: set[str] | None = None,
+        exclude_content_keys: set[str] | None = None,
     ) -> dict[str, Any]:
         """Open the feed/search page, read one visible post, and return material."""
 
@@ -613,11 +668,18 @@ class AdbXiaohongshuSource:
                     feed_snapshot = await enter_recommend(self,serial,recovered)
                 except ValueError:
                     return AdbSourceResult(status=str(exc),error=str(exc)).to_dict()
-        cards = visible_cards(feed_snapshot)
+        from .xhs_readable_post import open_readable_post, readable_note, video_detail
+        from xhs_video.config import load_video_config, video_reading_allowed
+
+        video_cfg = load_video_config()
+        allow_videos = video_reading_allowed(video_cfg, is_human_profile=False)
+        skip_videos = not allow_videos
+
+        cards = visible_cards(feed_snapshot, skip_videos=skip_videos)
         # If the live feed screen shows cards that were all filtered out as
         # videos/livestreams, scroll down once for graphic posts instead of
         # mistaking the list for a stray detail page or empty feed.
-        raw_cards = [] if cards else visible_cards(feed_snapshot, skip_videos=False)
+        raw_cards = [] if cards or not skip_videos else visible_cards(feed_snapshot, skip_videos=False)
         if not cards and raw_cards:
             scrolled = await self._run_device(
                 serial, *_scaled_swipe(feed_snapshot.width, feed_snapshot.height, 540, 1900, 540, 700, 280)
@@ -632,7 +694,7 @@ class AdbXiaohongshuSource:
                         battery=battery.to_dict(), ui_text=feed_snapshot.text,
                         error=guard,
                     ).to_dict()
-                cards = visible_cards(feed_snapshot)
+                cards = visible_cards(feed_snapshot, skip_videos=skip_videos)
             if not cards:
                 skipped_count = len({c.fingerprint for c in raw_cards} | {c.fingerprint for c in visible_cards(feed_snapshot, skip_videos=False)})
                 return AdbSourceResult(
@@ -664,17 +726,17 @@ class AdbXiaohongshuSource:
                         error=guard,
                         details={"feed_recovery": "detail_back"},
                     ).to_dict()
-                cards = visible_cards(feed_snapshot)
+                cards = visible_cards(feed_snapshot, skip_videos=skip_videos)
         if not cards and not vision_attempted and not cleaned_query:
             recovered = await self._vision_recover_read_navigation(serial, feed_snapshot)
             if recovered is not None:
                 try:
                     feed_snapshot = await enter_recommend(self,serial,recovered)
-                    cards = visible_cards(feed_snapshot)
+                    cards = visible_cards(feed_snapshot, skip_videos=skip_videos)
                 except ValueError:
                     cards = []
         if not cards:
-            fallback_raw = visible_cards(feed_snapshot, skip_videos=False)
+            fallback_raw = visible_cards(feed_snapshot, skip_videos=False) if skip_videos else []
             if fallback_raw:
                 return AdbSourceResult(
                     status="no_readable_image_posts", query=cleaned_query, source_url=launch_uri,
@@ -692,9 +754,10 @@ class AdbXiaohongshuSource:
                 ),
             ).to_dict()
 
-        from .xhs_readable_post import open_readable_post, readable_note
         card, detail_snapshot, skipped, opening_error = await open_readable_post(
-            self, serial, feed_snapshot, set(exclude_ids or set()), retry_recommend=not cleaned_query)
+            self, serial, feed_snapshot, set(exclude_ids or set()),
+            retry_recommend=not cleaned_query, allow_videos=allow_videos,
+            exclude_content_keys=exclude_content_keys)
         if opening_error:
             return AdbSourceResult(status=opening_error, error=opening_error,
                 query=cleaned_query, source_url=launch_uri, battery=battery.to_dict(),
@@ -707,6 +770,34 @@ class AdbXiaohongshuSource:
                 title=card.text[:200], battery=battery.to_dict(),
                 ui_text=detail_snapshot.text, error=guard, details=skipped,
             ).to_dict()
+
+        if allow_videos and video_detail(detail_snapshot):
+            from xhs_video.reader import read_video_post
+
+            video_res = await read_video_post(
+                self, serial, detail_snapshot, card=card, cfg=video_cfg
+            )
+            if video_res.get("status") in {
+                "consent_required", "verification_required", "risk_detected",
+                "popup_detected", "login_required",
+            }:
+                await self._return_to_feed(serial, detail_snapshot, force=True)
+                feed_return = "guard_back"
+            else:
+                feed_return = await self._return_to_feed(serial, detail_snapshot, force=True)
+            video_res.setdefault("query", cleaned_query)
+            if not video_res.get("source_url"):
+                video_res["source_url"] = launch_uri or f"{XHS_DEEP_LINK_SCHEME}://homefeed"
+            video_res.setdefault("battery", battery.to_dict())
+            video_res["source_id"] = card.fingerprint
+            video_res["details"] = {
+                **skipped,
+                "selected_bounds": card.bounds,
+                "selected_card_text": card.text[:500],
+                "screen_size": [detail_snapshot.width, detail_snapshot.height],
+                "feed_return": feed_return,
+            }
+            return video_res
 
         note = readable_note(detail_snapshot)
         if not note:
@@ -939,16 +1030,22 @@ class AdbXiaohongshuSource:
             result['comment_locator'] = comment_locator
         return result
 
-    async def _invoke(self, argv: Sequence[str]) -> AdbCommandResult | None:
+    async def _invoke(
+        self, argv: Sequence[str], *, timeout_seconds: float | None = None
+    ) -> AdbCommandResult | None:
         if not self._allowed_argv(argv):
             # The model never supplies argv, but keeping the guard here makes
             # the module boundary explicit even if a future caller reuses a
             # private helper incorrectly.
             logger.warning("blocked non-whitelisted ADB operation")
             return None
+        cmd_timeout = max(
+            1.0,
+            float(timeout_seconds if timeout_seconds is not None else self.command_timeout_seconds),
+        )
         try:
             if self._runner is _default_runner:
-                pending = asyncio.create_task(asyncio.to_thread(self._runner, argv, self.command_timeout_seconds))
+                pending = asyncio.create_task(asyncio.to_thread(self._runner, argv, cmd_timeout))
                 try:
                     result = await asyncio.shield(pending)
                 except asyncio.CancelledError:
@@ -956,7 +1053,7 @@ class AdbXiaohongshuSource:
                     await asyncio.shield(pending)
                     raise
             else:
-                result = self._runner(argv, self.command_timeout_seconds)
+                result = self._runner(argv, cmd_timeout)
         except TypeError:
             # Tiny test doubles often accept only argv.  This compatibility
             # branch does not alter the production fixed-argv boundary.
@@ -985,14 +1082,180 @@ class AdbXiaohongshuSource:
             logger.debug("ADB result invalid: %s", type(exc).__name__)
             return None
 
-    async def _run_device(self, serial: str, *args: str) -> AdbCommandResult | None:
+    async def _run_device(
+        self, serial: str, *args: str, timeout_seconds: float | None = None
+    ) -> AdbCommandResult | None:
         # All callers pass literals from the allow-list.  No public method
         # accepts a shell string or arbitrary command supplied by the model.
-        result = await self._invoke(("adb", "-s", serial, *args))
+        result = await self._invoke(("adb", "-s", serial, *args), timeout_seconds=timeout_seconds)
         if args[:3] == ('shell', 'am', 'start') and result and result.returncode == 0:
             from xhs_actions.visit import opened
             opened(self, serial)
         return result
+
+    async def record_video_with_scrcpy(
+        self,
+        serial: str,
+        duration_seconds: int,
+        local_path: str,
+        *,
+        include_audio: bool = True,
+    ) -> tuple[bool, str]:
+        """Record bounded screen video + internal device audio via scrcpy into a local MP4."""
+        if self._runner is not _default_runner:
+            return False, "scrcpy_skipped_in_mock_runner"
+        if not serial or any(ch.isspace() for ch in str(serial)):
+            return False, "invalid_serial"
+        if not isinstance(local_path, str) or not local_path.lower().endswith(".mp4") or ".." in local_path:
+            return False, "invalid_local_video_path"
+        from xhs_video.config import find_scrcpy
+
+        scrcpy_exe = find_scrcpy()
+        if not scrcpy_exe:
+            return False, "scrcpy_not_installed"
+
+        dur = max(5, min(300, int(duration_seconds)))
+        target = Path(local_path)
+        target.parent.mkdir(parents=True, exist_ok=True)
+        adb_bin = shutil.which("adb")
+
+        async def _run_scrcpy(with_audio: bool) -> tuple[int, str]:
+            cmd = [
+                scrcpy_exe,
+                "-s",
+                str(serial),
+                "--no-playback",
+                "--no-window",
+                "--no-control",
+                "--max-size=960",
+                "--video-bit-rate=2M",
+                "--max-fps=15",
+                f"--time-limit={dur}",
+                "--record-format=mp4",
+                f"--record={target}",
+            ]
+            if with_audio:
+                cmd.extend(["--audio-source=output", "--audio-codec=aac"])
+            else:
+                cmd.append("--no-audio")
+
+            def _exec() -> tuple[int, str]:
+                env = os.environ.copy()
+                if adb_bin:
+                    env["ADB"] = adb_bin
+                proc = subprocess.Popen(
+                    cmd,
+                    stdout=subprocess.PIPE,
+                    stderr=subprocess.PIPE,
+                    text=True,
+                    encoding="utf-8",
+                    errors="replace",
+                    env=env,
+                    creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0),
+                )
+                try:
+                    out, err = proc.communicate(timeout=float(dur) + 25.0)
+                    return int(proc.returncode or 0), ((err or "") + "\n" + (out or "")).strip()
+                except subprocess.TimeoutExpired:
+                    proc.terminate()
+                    try:
+                        proc.communicate(timeout=5.0)
+                    except Exception:
+                        proc.kill()
+                        proc.communicate()
+                    return -1, "scrcpy_timeout"
+
+            return await asyncio.to_thread(_exec)
+
+        rc, _log_text = await _run_scrcpy(include_audio)
+        if (rc != 0 or not target.is_file() or target.stat().st_size == 0) and include_audio:
+            if target.is_file():
+                try:
+                    target.unlink()
+                except OSError:
+                    pass
+            rc, _log_text = await _run_scrcpy(False)
+        if rc == 0 and target.is_file() and target.stat().st_size > 0:
+            return True, ""
+        if target.is_file():
+            try:
+                target.unlink()
+            except OSError:
+                pass
+        return False, (f"scrcpy_failed:rc={rc}" if rc != 0 else "scrcpy_empty_file")
+
+    async def record_video_clip(self, serial: str, duration_seconds: int, local_path: str) -> tuple[bool, str]:
+        """Record a bounded screen clip on the dedicated phone, pull it locally, and clean device temp."""
+        if self._screenrecord_unavailable:
+            return False, "screenrecord_unavailable"
+        dur = max(5, min(180, int(duration_seconds)))
+        if not isinstance(local_path, str) or not local_path.lower().endswith(".mp4") or ".." in local_path:
+            return False, "invalid_local_video_path"
+        try:
+            rec = await self._run_device(
+                serial,
+                "shell",
+                "screenrecord",
+                "--bit-rate",
+                "3000000",
+                "--time-limit",
+                str(dur),
+                REMOTE_VIDEO_CAPTURE_PATH,
+                timeout_seconds=float(dur) + 25.0,
+            )
+            if rec is None or rec.returncode != 0:
+                err_txt = _text(rec.stderr if rec else "") + _text(rec.stdout if rec else "")
+                if (rec is not None and rec.returncode == 127) or "not found" in err_txt or "inaccessible" in err_txt:
+                    self._screenrecord_unavailable = True
+                    return False, "screenrecord_unavailable"
+                return False, "screenrecord_failed"
+            pulled = await self._run_device(
+                serial,
+                "pull",
+                REMOTE_VIDEO_CAPTURE_PATH,
+                local_path,
+                timeout_seconds=30.0,
+            )
+            if pulled is None or pulled.returncode != 0:
+                return False, "screenrecord_pull_failed"
+            return True, ""
+        finally:
+            await self._run_device(
+                serial, "shell", "rm", "-f", REMOTE_VIDEO_CAPTURE_PATH, timeout_seconds=10.0
+            )
+
+    async def capture_video_screenshots(
+        self,
+        serial: str,
+        *,
+        target_frames: int,
+        duration_seconds: int | None,
+        max_duration_seconds: int,
+    ) -> list[tuple[float, bytes]]:
+        """Timed screencap burst fallback when screenrecord is absent on OEM Android."""
+        window = (
+            min(max_duration_seconds, max(6, duration_seconds))
+            if isinstance(duration_seconds, int) and duration_seconds > 0
+            else min(max_duration_seconds, 18)
+        )
+        count = max(3, min(14, int(target_frames)))
+        step = window / float(count)
+        t0 = time.monotonic()
+        snaps: list[tuple[float, bytes]] = []
+        for idx in range(count):
+            elapsed = time.monotonic() - t0
+            if idx > 0:
+                if elapsed >= window + 2.0:
+                    break
+                wait = max(0.0, idx * step - elapsed)
+                if wait > 0:
+                    await self._sleeper(wait)
+            b64 = await self._screenshot(serial)
+            raw = _decode_base64_bytes(b64) if b64 else b""
+            if raw:
+                ts = max(round(time.monotonic() - t0, 2), round(idx * step * 0.01, 2))
+                snaps.append((ts, raw))
+        return snaps
 
     @classmethod
     def _allowed_argv(cls, argv: Sequence[str]) -> bool:
@@ -1015,7 +1278,9 @@ class AdbXiaohongshuSource:
             ("shell", "dumpsys", "battery"),
             ("shell", "dumpsys", "window", "policy"),
             ("shell", "uiautomator", "dump", REMOTE_UI_DUMP_PATH),
+            ("shell", "uiautomator", "dump", "--compressed", REMOTE_UI_DUMP_PATH),
             ("shell", "cat", REMOTE_UI_DUMP_PATH),
+            ("shell", "rm", "-f", REMOTE_VIDEO_CAPTURE_PATH),
             ("exec-out", "screencap", "-p"),
             ("shell", "input", "keyevent", "KEYCODE_WAKEUP"),
             ("shell", "input", "keyevent", "KEYCODE_BACK"),
@@ -1025,6 +1290,27 @@ class AdbXiaohongshuSource:
             ("shell", "input", "swipe", "540", "1800", "540", "1200", "700"),
         }:
             return True
+        if (
+            parts[:2] == ("shell", "screenrecord")
+            and parts[-1] == REMOTE_VIDEO_CAPTURE_PATH
+            and parts in {
+                ("shell", "screenrecord", "--time-limit", parts[-2], REMOTE_VIDEO_CAPTURE_PATH),
+                ("shell", "screenrecord", "--bit-rate", "3000000", "--time-limit", parts[-2], REMOTE_VIDEO_CAPTURE_PATH),
+            }
+        ):
+            try:
+                limit = int(parts[-2])
+            except (TypeError, ValueError):
+                return False
+            return 5 <= limit <= 180
+        if len(parts) == 3 and parts[:2] == ("pull", REMOTE_VIDEO_CAPTURE_PATH):
+            dst = parts[2]
+            return bool(
+                dst
+                and dst.lower().endswith(".mp4")
+                and ".." not in dst
+                and not any(ch in dst for ch in ("\x00", "\n", "\r"))
+            )
         if len(parts) in (7, 8) and parts[:3] == ("shell", "input", "swipe"):
             try:
                 x1, y1, x2, y2 = (int(v) for v in parts[3:7])
@@ -1150,9 +1436,20 @@ class AdbXiaohongshuSource:
                 return "unlock_failed"
         return "ok"
 
+    @staticmethod
+    def _ui_dump_failed(result: AdbCommandResult | None) -> bool:
+        """Return True when uiautomator dump failed even if exit code stayed 0."""
+        return is_ui_dump_failed(result)
+
     async def _dump_ui(self, serial: str) -> UiSnapshot:
         dumped = await self._run_device(serial, "shell", "uiautomator", "dump", REMOTE_UI_DUMP_PATH)
-        if dumped is None or dumped.returncode != 0:
+        if self._ui_dump_failed(dumped):
+            # Animated feeds/videos can fail idle detection with rc=0 while leaving stale XML on disk;
+            # retry with --compressed before refusing to read stale hierarchy.
+            dumped = await self._run_device(
+                serial, "shell", "uiautomator", "dump", "--compressed", REMOTE_UI_DUMP_PATH
+            )
+        if self._ui_dump_failed(dumped):
             return UiSnapshot(root=None, text="")
         content = await self._run_device(serial, "shell", "cat", REMOTE_UI_DUMP_PATH)
         if content is None or content.returncode != 0:
@@ -1278,7 +1575,10 @@ def _verified_note(snapshot: UiSnapshot):
         return None
     from xhs_interactions.native import as_row
     from xhs_interactions.post_navigation import note_material
-    return note_material(snapshot.root, [as_row(n) for n in snapshot.root.iter('node')], allow_titleless=False)
+    return note_material(
+        snapshot.root, [as_row(n) for n in snapshot.root.iter('node')],
+        allow_titleless=False, allow_video=False,
+    )
 
 
 def _has_detail_evidence(text: str) -> bool:

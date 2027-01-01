@@ -6,12 +6,36 @@ from urllib.parse import quote
 
 from .service import InteractionBlocked
 from .post_identity import matches_locator, target_identity
+from .ui_selectors import (
+    COMMENT_ENTRY_DESC,
+    COMMENT_ENTRY_TEXTS,
+    MATRIX_NICKNAME_RES_ID,
+    MATRIX_NICKNAME_SUFFIX,
+    NICKNAME_RES_ID,
+    NOTE_CONTENT_LAYOUT_RES_ID,
+    NOTE_CONTENT_TEXT_SUFFIX,
+    XHS_PACKAGE,
+)
 
 
 def _screen_dims(rows) -> tuple[int, int]:
     w = max([1080, *((r.get('box') or [0, 0, 0, 0])[2] for r in rows)])
     h = max([2290, *((r.get('box') or [0, 0, 0, 0])[3] for r in rows)])
     return w, h
+
+
+async def scaled_swipe(native, x1: int, y1: int, x2: int, y2: int, duration_ms: int | None = None):
+    """Scale 1080x2290 reference swipe coordinates to the live screen dimensions."""
+    w, h = _screen_dims(getattr(native, 'rows', []) or [])
+    if (w, h) != (1080, 2290):
+        sx1 = max(0, min(w, round(x1 * w / 1080)))
+        sy1 = max(0, min(h, round(y1 * h / 2290)))
+        sx2 = sx1 if x1 == x2 else max(0, min(w, round(x2 * w / 1080)))
+        sy2 = sy1 if y1 == y2 else max(0, min(h, round(y2 * h / 2290)))
+        x1, y1, x2, y2 = sx1, sy1, sx2, sy2
+    if duration_ms is None:
+        return await native.device.swipe(x1, y1, x2, y2)
+    return await native.device.swipe(x1, y1, x2, y2, duration_ms)
 
 
 def _titleless_gallery_note(root, rows):
@@ -23,7 +47,7 @@ def _titleless_gallery_note(root, rows):
     authors = [
         node.get('text', '').strip()
         for node in root.iter('node')
-        if node.get('resource-id') == 'com.xingin.xhs:id/nickNameTV' and node.get('text', '').strip()
+        if node.get('resource-id') == NICKNAME_RES_ID and node.get('text', '').strip()
     ]
     if len(authors) != 1:
         return None
@@ -32,9 +56,9 @@ def _titleless_gallery_note(root, rows):
         if len(container) != 2:
             continue
         media, caption = container
-        while media.get('resource-id') != 'com.xingin.xhs:id/noteContentLayout' and len(media) == 1:
+        while media.get('resource-id') != NOTE_CONTENT_LAYOUT_RES_ID and len(media) == 1:
             media = media[0]
-        if media.get('resource-id') != 'com.xingin.xhs:id/noteContentLayout' or not position(media):
+        if media.get('resource-id') != NOTE_CONTENT_LAYOUT_RES_ID or not position(media):
             continue
         # The caption is the gallery's sibling, behind single-child layout
         # wrappers. A comments list or toolbar elsewhere is not caption text.
@@ -80,7 +104,35 @@ def _titleless_gallery_note(root, rows):
     }
 
 
-def note_material(root, rows, *, allow_titleless: bool = True):
+def _video_note_material(root, rows):
+    """Read native video caption and author on verified video detail screens."""
+    authors = [
+        (node.get('text') or '').strip()
+        for node in root.iter('node')
+        if (node.get('resource-id') or '').endswith(MATRIX_NICKNAME_SUFFIX)
+        and (node.get('text') or '').strip()
+    ]
+    if len(authors) != 1:
+        return None
+    captions = []
+    for node in root.iter('node'):
+        if (node.get('resource-id') or '').endswith(NOTE_CONTENT_TEXT_SUFFIX):
+            body = (node.get('content-desc') or '').strip() or (node.get('text') or '').strip()
+            if body:
+                captions.append(body)
+    if len(captions) != 1:
+        return None
+    return {
+        'note_title': '',
+        'note_body': captions[0],
+        'note_author': authors[0],
+        'note_body_scope': 'native_video_caption_accessibility_text;video_body_via_xhs_video',
+        'image_count': 0,
+        'note_kind': 'video',
+    }
+
+
+def note_material(root, rows, *, allow_titleless: bool = True, allow_video: bool = True):
     from .native import box, text
     w, h = _screen_dims(rows)
     candidates = []
@@ -117,7 +169,10 @@ def note_material(root, rows, *, allow_titleless: bool = True):
         and a.get('text')
     ]
     if len(chosen) != 1 or len(names) != 1:
-        return _titleless_gallery_note(root, rows) if allow_titleless else None
+        gallery_note = _titleless_gallery_note(root, rows) if allow_titleless else None
+        if gallery_note:
+            return gallery_note
+        return _video_note_material(root, rows) if allow_video else None
     images = next((int(m[1]) for a in rows if (m := re.search(r'^图片,第\d+张,共(\d+)张', a.get('content-desc', '')))), 0)
     return {'note_title': chosen[0][0], 'note_body': chosen[0][1], 'note_author': names[0],
             'note_body_scope': 'native_accessibility_text_only;image_contents_not_read', 'image_count': images}
@@ -136,7 +191,7 @@ async def seek_note_material(native):
             return note
         if attempt == 20:
             break
-        if not await native.device.swipe(540,700,540,1800):
+        if not await scaled_swipe(native, 540, 700, 540, 1800):
             raise InteractionBlocked('note_navigation_failed')
         await native.observe()
     raise InteractionBlocked('original_note_material_unavailable')
@@ -153,7 +208,8 @@ async def capture_locator(source, serial, snapshot):
     w, h = _screen_dims(rows)
     authors=[
         n for n in snapshot.root.iter('node')
-        if n.get('resource-id')=='com.xingin.xhs:id/nickNameTV' and n.get('text')==note['note_author']
+        if n.get('resource-id') in {NICKNAME_RES_ID, MATRIX_NICKNAME_RES_ID}
+        and n.get('text')==note['note_author']
         and box(n)[2]>box(n)[0] and box(n)[3]>box(n)[1]
     ]
     if len(authors)!=1:
@@ -201,28 +257,29 @@ async def open_post(native, item):
     from wander_manager.xhs_profile_navigation import profile_cards
     from .post_identity import card_matches_locator
     from types import SimpleNamespace
+    allow_video = locator.get('note_kind') == 'video'
     if locator['note_title']:
         for _ in range(30):
-            cards=profile_cards(SimpleNamespace(root=native.root,available=True),locator['note_author'])
+            cards=profile_cards(SimpleNamespace(root=native.root,available=True),locator['note_author'],skip_videos=not allow_video)
             matches=[c for c in cards if c['title']==locator['note_title']]
             if len(matches)>1:raise InteractionBlocked('post_title_ambiguous')
             if matches:
                 await native.tap({'box':matches[0]['bounds']});break
             if any(x in labels(native.rows) for x in ('没有更多了','没有更多笔记','到底了')):
                 raise InteractionBlocked('post_not_visible')
-            await native.device.swipe(540,1800,540,650);await native.observe()
+            await scaled_swipe(native, 540, 1800, 540, 650);await native.observe()
         else:raise InteractionBlocked('post_navigation_budget')
         note=native.note_material()
         for _ in range(5):
             if note:break
-            await native.device.swipe(540,1800,540,1200,700);await native.observe();note=native.note_material()
+            await scaled_swipe(native, 540, 1800, 540, 1200, 700);await native.observe();note=native.note_material()
     else:
         inspected=0
         note=None
         for _ in range(30):
             _,h=_screen_dims(native.rows)
             bottom_cutoff=h-round(h*0.06)
-            cards=profile_cards(SimpleNamespace(root=native.root,available=True),locator['note_author'])
+            cards=profile_cards(SimpleNamespace(root=native.root,available=True),locator['note_author'],skip_videos=not allow_video)
             candidates=[
                 c for c in cards
                 if card_matches_locator(c['title'],locator)
@@ -234,9 +291,13 @@ async def open_post(native, item):
                     raise InteractionBlocked('post_navigation_budget')
                 await native.tap({'box':card['bounds']})
                 candidate_note=native.note_material()
-                for _ in range(5):
+                for _ in range(3 if allow_video else 5):
                     if candidate_note:break
-                    await native.device.swipe(540,1800,540,1200,700);await native.observe();candidate_note=native.note_material()
+                    if allow_video:
+                        await asyncio.sleep(0.6)
+                    else:
+                        await scaled_swipe(native, 540, 1800, 540, 1200, 700)
+                    await native.observe();candidate_note=native.note_material()
                 if matches_locator(candidate_note,locator):
                     note=candidate_note
                     break
@@ -248,7 +309,7 @@ async def open_post(native, item):
                 break
             if any(x in labels(native.rows) for x in ('没有更多了','没有更多笔记','到底了')):
                 raise InteractionBlocked('post_not_visible')
-            await native.device.swipe(540,1800,540,650);await native.observe()
+            await scaled_swipe(native, 540, 1800, 540, 650);await native.observe()
         else:
             raise InteractionBlocked('post_navigation_budget')
     if not matches_locator(note,locator):
@@ -267,7 +328,7 @@ def post_item(item):
 
 
 def comment_controls(rows, *, ready, allow_hidden_send=False):
-    xhs = [row for row in rows if row.get('package') == 'com.xingin.xhs']
+    xhs = [row for row in rows if row.get('package') == XHS_PACKAGE]
     editors = [row for row in xhs if row.get('class') == 'android.widget.EditText']
     if len(editors) != 1 or editors[0].get('focused') != 'true' or editors[0].get('enabled') != 'true':
         raise InteractionBlocked('post_comment_editor_unavailable')
@@ -286,20 +347,85 @@ def comment_controls(rows, *, ready, allow_hidden_send=False):
     return editor, button
 
 
+_VIDEO_COMMENT_ENTRY_TEXTS = COMMENT_ENTRY_TEXTS
+
+
+def _has_visible_entry_box(row) -> bool:
+    bounds = row.get('box')
+    if bounds is None:
+        return True
+    return len(bounds) == 4 and bounds[2] > bounds[0] and bounds[3] > bounds[1]
+
+
+def _comment_entries(rows):
+    from .native import is_comment_layout_trigger
+
+    direct = [
+        a for a in rows
+        if _has_visible_entry_box(a)
+        and (
+            (a.get('text') or '').strip() in _VIDEO_COMMENT_ENTRY_TEXTS
+            or a.get('content-desc') == COMMENT_ENTRY_DESC
+        )
+    ]
+    if direct:
+        return direct
+    if any((r.get('text') or '').strip() == '发送' and r.get('enabled') == 'true' for r in rows):
+        return []
+    return [a for a in rows if is_comment_layout_trigger(a, rows)]
+
+
+def _open_comment_composer_present(rows) -> bool:
+    from .native import is_comment_layout_trigger
+
+    edits = [a for a in rows if a.get('class') == 'android.widget.EditText']
+    for ed in edits:
+        if is_comment_layout_trigger(ed, rows):
+            continue
+        if ed.get('focused') == 'true':
+            return True
+        etext = (ed.get('text') or '').strip()
+        if (
+            ed.get('focused') == 'false'
+            and (not etext or ed.get('showing-hint') == 'true' or etext in _VIDEO_COMMENT_ENTRY_TEXTS)
+        ):
+            continue
+        return True
+    return False
+
+
+async def _open_video_comments_if_needed(native, target):
+    entries = _comment_entries(native.rows)
+    if entries:
+        return entries
+    if target.get('note_kind') == 'video' or any(
+            (r.get('resource-id') or '').endswith(MATRIX_NICKNAME_SUFFIX) for r in native.rows):
+        tabs = [a for a in native.rows if re.fullmatch(r'评论(?:\s+.*)?', a.get('content-desc', '').strip())
+                and a.get('clickable') == 'true']
+        if len(tabs) == 1:
+            await native.tap(tabs[0])
+            await asyncio.sleep(0.5)
+            await native.observe()
+            entries = _comment_entries(native.rows)
+    return entries
+
+
 async def prepare_post(native,item):
     from .native import comment_rows, reply_text_matches
     target=await open_post(native,post_item(item))
     if any(r['actor_name']==item['account']['account_name'] and reply_text_matches(r['text'],item['text'])
            for r in comment_rows(native.root)):
         raise InteractionBlocked('matching_comment_already_visible')
-    entries=[a for a in native.rows if a.get('text') in {'说点什么...','说点什么…','说点什么吧...','说点什么吧…'}
-             or a.get('content-desc')=='评论框']
+    entries = await _open_video_comments_if_needed(native, target)
+    if any(r['actor_name']==item['account']['account_name'] and reply_text_matches(r['text'],item['text'])
+           for r in comment_rows(native.root)):
+        raise InteractionBlocked('matching_comment_already_visible')
     if len(entries)!=1:raise InteractionBlocked('post_comment_entry_ambiguous')
     await native.tap(entries[0])
     editor = None
     for attempt in range(4):
         try:
-            editor, _ = comment_controls(native.rows, ready=False)
+            editor, _ = comment_controls(native.rows, ready=False, allow_hidden_send=True)
             break
         except InteractionBlocked as exc:
             if str(exc) != 'post_comment_editor_unavailable' or attempt == 3:
@@ -313,7 +439,7 @@ async def prepare_post(native,item):
             raise InteractionBlocked('post_empty_editor_or_input_unverified')
         await asyncio.sleep(0.45)
         await native.observe()
-        editor, _ = comment_controls(native.rows, ready=False)
+        editor, _ = comment_controls(native.rows, ready=False, allow_hidden_send=True)
     await native.observe()
     for attempt in range(3):
         try:
@@ -332,9 +458,16 @@ async def verify_post(native,item):
     from .native import comment_rows,reply_text_matches,box,as_row,labels
     from .service import same_target
     await native.observe()
-    if any(a.get('class')=='android.widget.EditText' for a in native.rows):return None
+    for _ in range(3):
+        if not _open_comment_composer_present(native.rows):
+            break
+        await asyncio.sleep(0.5)
+        await native.observe()
+    if _open_comment_composer_present(native.rows):return None
     target=await open_post(native,post_item(item))
     if not same_target(target,item['target']):return None
+    if target.get('note_kind') == 'video':
+        await _open_video_comments_if_needed(native, target)
     for _ in range(5):
         rows=comment_rows(native.root)
         matches=[r for r in rows if r['actor_name']==item['account']['account_name']
@@ -351,5 +484,5 @@ async def verify_post(native,item):
                 'target_identity':target['identity'],'text_sha256':hashlib.sha256(item['text'].encode()).hexdigest(),
                 'basis':'native_verified_note_top_level_comment_and_author_profile'}
             return None
-        await native.device.swipe(540,1800,540,650);await native.observe()
+        await scaled_swipe(native, 540, 1800, 540, 650);await native.observe()
     return None

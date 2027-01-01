@@ -1,6 +1,7 @@
 import React, { useState, useEffect } from 'react';
 import { wanderPresence } from '../lib/wanderDisplay';
 import { getApiBase, getPlatform } from '../config';
+import { XhsVideoReadingSection } from './XhsVideoReadingSection';
 
 /**
  * 互动级别设置页 — 控制 AI 的主动性。
@@ -153,6 +154,9 @@ export const SettingsInteractionTab: React.FC<Props> = ({
         </label>
         <p className="help-text">选择手机时必须有可用的 Mobile Relay；手机未连接会明确失败，不会偷偷改播电脑。</p>
       </div>
+
+      {/* 小红书视频阅读（双通道） */}
+      <XhsVideoReadingSection showToast={showToast} />
 
       {/* 刷手机模式 */}
       <div className="settings-section">

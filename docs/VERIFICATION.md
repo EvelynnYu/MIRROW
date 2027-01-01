@@ -160,3 +160,17 @@
   - 隔离 `pytest`（`ai-chat-backend/tests` 与 `windows_power_mcp/tests`）实测 `218 passed, 5 warnings`；主仓音乐契约专项 `56 passed`；前端 `node --test tests/public-scope.test.mjs` 实测 `5 pass, 0 fail`。
   - 本轮为离线单测与静态一致性质检，未执行真实网易云外网音频获取、真实一键脚本重装或 Android 真机端到端播放验证，尚未推送远端。
 
+## 2027-01-01 小红书双通道视频阅读与互动自检同步更新
+
+- 基线提交：`cade46dd8509731b404d06bc489ad0957e51a864`
+- 同步范围与脱敏：
+  - 新增独立的 `ai-chat-backend/xhs_video/`（`__init__.py`、`config.py`、`diandian.py`、`extractor.py`、`reader.py`、`store.py`）、`ai-chat-backend/xhs_interactions/doctor.py` 与 `ui_selectors.py`、前端 `ai-chat-frontend/src/components/XhsVideoReadingSection.tsx`，以及离线回归套件 `ai-chat-backend/tests/test_public_202701_xhs_sync.py`；同步 `README.md` 与 `docs/ARCHITECTURE_BASELINE.md`。
+  - 精确更新已公开模块：`xhs_interactions/{native,post_navigation}.py`（选择器契约、`scaled_swipe`、`commentLayout` 触发条与旋转提示词兼容、`回复 翻译` 动作节点与视频帖楼层定位）、`xhs_actions/{chat,chat_plan,chat_gallery,wander}.py`（允许 `reconcile`、`chat_gallery` 大图压缩与分批视觉、结构化失败脱敏日志、`wander.read_node` 内容键去重及 `ReplyStopped` 结构化失败返回）、`wander_manager/{xiaohongshu_adb,xiaohongshu_handler,xhs_readable_post,xhs_profile_navigation,xhs_request,xhs_gallery_review,capability_catalog}.py`、`android_device_gateway/gateway.py`（仅同步 `is_ui_dump_failed` 与 `--compressed` / 流式树重试，不含未公开淘宝/外卖实现）、`routers/xhs_posts_router.py`（`GET/PUT /api/xhs-posts/video-config`）、`behavior_scheduler/social_receipts.py`（保留公开 `browse` 视频阅读字段，不含未公开留言板）、`ai-chat-frontend/src/components/SettingsInteractionTab.tsx`（仅接入 `XhsVideoReadingSection`，完整保留既有公开漫想/哨兵/听歌外放/刷手机设置），并同步更新 `tests/test_public_xhs_direct_messages.py` 对 `submitted_unverified` 结构化 `FAILED` 返回的断言。
+  - 全量移除个人账号与私用标识（恢复 `profile_target='human'`、`human_account_name`、`human_verified`、`is_human_profile` 与 `'AI'` / `'人类伙伴'` 措辞），剥离未公开域导入、私用通道错误码及测试中的个人账号/数字 ID，保留既有行尾规范与 `start-mirrow.sh` 权限。
+  - 审核复现收尾：补充主页视频阅读仅在明确识别到另一位作者时中止（未识别到作者名时不误拦，沿用 `normalized()` 比较）及双通道部分缓存仅补跑失败通道并保留已成功渠道材料，对应增补 `2` 项离线回归；无 FFmpeg 时的录屏降级截屏与 720×1600 其余未缩放滑动坐标兼容项留待后续迭代，不阻塞本轮发布。
+- 隔离沙箱验收结果（于独立隔离导出目录及提交前只读环境内以 `PYTHONDONTWRITEBYTECODE=1 python -B` 执行）：
+  - 全量 Python AST 语法解析（`1,229` 份 `.py` 文件）：`0` 错误；模拟非 Windows 平台导入 `23` 项小红书与网关相关模块通过。
+  - 全量后端 `pytest -p no:cacheprovider`（`ai-chat-backend/tests` + `windows_power_mcp/tests`）：`230 passed, 5 warnings, 43 subtests passed`（`0` 失败、`0` 跳过）。
+  - Web 前端：`npm ci --ignore-scripts`（安装 364 包）后，`node --test tests/*.test.mjs` `26 pass, 0 fail`，`npx tsc -b` 退出码 `0`，`npx vite build` 零错误完成生产构建（`602` 个模块，存在默认体积提示）；无依赖副本内 `node --test tests/public-scope.test.mjs` `5 pass, 0 fail`。
+  - 本轮未连接真实 Android 手机、小红书账号或桌面/移动端实机端到端调试，亦未执行远端推送。
+

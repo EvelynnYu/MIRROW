@@ -7,8 +7,42 @@ from pydantic import BaseModel
 
 from xhs_posts.links import parse_share_link
 from xhs_posts.store import XhsPostStore
+from xhs_video.config import (
+    estimate_video_tokens,
+    load_video_config,
+    save_video_config,
+    tool_availability,
+)
 
 router = APIRouter(prefix="/api/xhs-posts", tags=["xhs-posts"])
+
+
+class VideoConfigUpdateRequest(BaseModel):
+    enabled: bool = False
+    frames_enabled: bool = True
+    frame_preset: str = "standard"
+    max_duration_seconds: int = 60
+    audio_analysis_enabled: bool = False
+    diandian_enabled: bool = False
+
+
+def _video_config_payload(cfg) -> dict:
+    return {
+        "config": cfg.to_dict(),
+        "estimate": estimate_video_tokens(cfg),
+        "tools": tool_availability(),
+    }
+
+
+@router.get("/video-config")
+def get_video_config():
+    return _video_config_payload(load_video_config())
+
+
+@router.put("/video-config")
+def update_video_config(data: VideoConfigUpdateRequest):
+    cfg = save_video_config(data.model_dump())
+    return _video_config_payload(cfg)
 
 
 class PreviewRequest(BaseModel):

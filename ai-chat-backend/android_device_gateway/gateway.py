@@ -244,6 +244,14 @@ class DeviceGateway:
         raise NotImplementedError
 
 
+def is_ui_dump_failed(result: Any) -> bool:
+    """Return True when uiautomator dump failed even if exit code stayed 0."""
+    if result is None or getattr(result, "returncode", 1) != 0:
+        return True
+    combined = (_as_text(getattr(result, "stderr", "")) + "\n" + _as_text(getattr(result, "stdout", ""))).lower()
+    return any(marker in combined for marker in ("error:", "could not get idle state", "null root node"))
+
+
 def _as_text(value: Any) -> str:
     if isinstance(value, bytes):
         return value.decode("utf-8", "replace")
@@ -374,6 +382,7 @@ class AdbDeviceGateway(DeviceGateway):
             ("shell", "dumpsys", "battery"),
             ("shell", "dumpsys", "window", "policy"),
             ("shell", "uiautomator", "dump", UI_DUMP_PATH),
+            ("shell", "uiautomator", "dump", "--compressed", UI_DUMP_PATH),
             ("shell", "cat", UI_DUMP_PATH),
             ("exec-out", "screencap", "-p"),
             ("exec-out", "uiautomator", "dump", "--compressed", "/dev/tty"),
@@ -447,10 +456,18 @@ class AdbDeviceGateway(DeviceGateway):
         charging = bool(plugged and plugged > 0) or status in {2, 5} or bool(re.search(r"powered\s*:\s*true", raw, re.I))
         return {"level": level, "status": status, "plugged": plugged, "charging": charging}
 
+    @staticmethod
+    def _ui_dump_failed(result: AdbCommandResult | None) -> bool:
+        return is_ui_dump_failed(result)
+
     async def ui_dump(self) -> str:
         dumped = await self._device_invoke("shell", "uiautomator", "dump", UI_DUMP_PATH)
-        if dumped is None or dumped.returncode != 0:
-            return ""
+        if self._ui_dump_failed(dumped):
+            # Animated feeds/videos can return rc=0 with "ERROR: could not get idle state."
+            # while leaving stale XML on disk; retry with --compressed before falling back.
+            dumped = await self._device_invoke("shell", "uiautomator", "dump", "--compressed", UI_DUMP_PATH)
+        if self._ui_dump_failed(dumped):
+            return await self.compressed_ui_tree()
         content = await self._device_invoke("shell", "cat", UI_DUMP_PATH)
         return _as_text(content.stdout) if content and content.returncode == 0 else ""
 
@@ -610,5 +627,5 @@ class InMemoryDeviceGateway(DeviceGateway):
 __all__ = [
     "AdbCommandResult", "AdbDeviceGateway", "DeviceBusyError", "DeviceGateway",
     "DeviceLease", "DeviceLeaseManager", "InMemoryDeviceGateway",
-    "LeaseUnavailableError",
+    "LeaseUnavailableError", "is_ui_dump_failed",
 ]

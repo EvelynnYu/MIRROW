@@ -84,22 +84,23 @@ def profile_range(task, instruction):
 
 COMPILE_CONTRACT = (
         '把AI已经决定的小红书只读行动编译为JSON，保持原目标和范围。可用operation：'
-        'recommend首页、search搜索公开主题、favorites浏览或在AI的账号收藏中搜索并读原帖（query可为空）、profile搜索账号并读主页笔记、continue按已有task_id续读。'
+        'recommend首页、search按主题关键词搜索公开搜索流（找单篇时 count 取 1 或 2）、favorites浏览或在AI的账号收藏中搜索并读原帖（query可为空）、profile进入账号主页并读主页笔记/视频、continue按已有task_id续读。'
+        '搜索或进入任一账号主页、查看某人发的帖子或视频统一用profile；'
         '看AI自己的主页用profile并带profile_target=self，由执行器核验绑定账号；'
-        '看人类伙伴的主页或她发的帖子用profile并带profile_target=human，系统已有她的账号，不要猜账号名；'
+        '看人类伙伴的主页或她发的帖子/视频用profile并带profile_target=human，系统已有她的账号，不要猜账号名；'
         '其他账号用profile且query指定账号。query原样保留目标账号/主题（含符号）；'
         + PROFILE_RANGE +
         'count是本批篇数1至5默认3，goal_count保留要求的总篇数（未指定则等于count），超过5篇仅支持主页续读。'
         'continue须原样提取回执的task_id。输出{operation,query,scope,count,goal_count,task_id}；'
         'profile_target仅在选择自己或人类伙伴的主页时附加，首页推荐省略该字段。'
-        '结合当前会话中已经明确的账号、帖子和先前浏览任务解析“她”“刚才那篇”等指代，保留K已选择的阅读对象。'
+        '结合当前会话中已经明确的账号、帖子和先前浏览任务解析“她”“刚才那篇”等指代，保留AI已选择的阅读对象。'
         '一句话里有多个目标时只编译最先要做的那一件，其余留到下一轮；'
         '含读后动作时只编译其阅读目标，包内读完当篇后接着处理。'
         '想看某人的帖子属于profile阅读；她准备分享、发布的背景不等于本次要替她发布。'
         '指定对象缺少可确认的账号或任务线索时输出{"operation":"needs_target"}；不改成首页或话题搜索，也不猜账号。'
         '只是随便逛逛、未指定对象时用recommend。'
         '查收到的艾特或回复属于独立的小红书互动工具，不是关键词搜索。'
-        '只有请求本身不含任何浏览目标、且属于明确不支持的请求时（查自己的艾特或回复、发布、下单、视频完整播放、指定链接直读），'
+        '只有请求本身不含任何浏览目标、且属于明确不支持的请求时（查自己的艾特或回复、发布、下单、直播或指定链接直读），'
         '才输出{"operation":"unsupported"}，不降级成搜索。')
 
 
@@ -228,7 +229,7 @@ def material_for_k(payload):
     """Exactly the same bounded article material at foreground/background delivery."""
     result = {key: deepcopy(payload[key]) for key in (
         'title', 'source_id', 'source_provider', 'retrieved_at', 'article_text',
-        'image_observations', 'coverage', 'limitations', 'content_summary') if key in payload}
+        'image_observations', 'video_reading', 'coverage', 'limitations', 'content_summary') if key in payload}
     if 'image_observations' in result:
         gallery = payload.get('gallery_capture', payload.get('gallery'))
         if isinstance(gallery, dict):

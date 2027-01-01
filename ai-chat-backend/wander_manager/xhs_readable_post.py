@@ -1,4 +1,10 @@
 """Select readable cards from a verified feed and account for skipped details."""
+from __future__ import annotations
+
+import hashlib
+import re
+import unicodedata
+from typing import Any
 
 OPEN_ERRORS = {
     'latest_note_unconfirmed': '主页上未能确定最新笔记，这次没有打开其他帖子。',
@@ -7,6 +13,7 @@ OPEN_ERRORS = {
     'gallery_capture_failed': '打开了图集，但没能核对一张属于原帖的图片。',
     'gallery_read_failed': '已取得原帖图片，这次没有收到完整的逐页读图结果。',
     'post_open_unconfirmed': '尝试点开帖子，但没能确认进入正文，这篇没算读完。',
+    'video_read_failed': '打开了视频帖，但本次未能提取到有效的视频画面或摘要。',
     'no_readable_image_posts': '这次遇到的视频帖已跳过，有限查找内没有找到可读取的图文，未计入已读。',
     'video_return_failed': '跳过视频时未能返回原列表，本次浏览停下了。',
     'unreadable_posts': '这次翻过的候选里没有找到能核对正文的图文。',
@@ -15,9 +22,67 @@ OPEN_ERRORS = {
 }
 
 
+def _norm_identity_text(value: Any) -> str:
+    return re.sub(r'\s+', ' ', unicodedata.normalize('NFKC', str(value or ''))).strip()
+
+
+def post_content_keys(payload: dict | None) -> set[str]:
+    """Return stable content-identity keys so search/feed dedupes the same post across like/bound changes."""
+    if not isinstance(payload, dict):
+        return set()
+    keys: set[str] = set()
+    video_reading = payload.get('video_reading')
+    if isinstance(video_reading, dict) and video_reading.get('video_identity'):
+        keys.add('video:' + str(video_reading['video_identity']).strip())
+    locator = payload.get('comment_locator')
+    if isinstance(locator, dict) and locator.get('profile_id') and (locator.get('note_body') or '').strip():
+        from xhs_interactions.post_identity import source_ref
+        keys.add('locator:' + source_ref(locator))
+    author = _norm_identity_text(
+        payload.get('note_author')
+        or (locator.get('note_author') if isinstance(locator, dict) else '')
+    )
+    body = _norm_identity_text(
+        payload.get('article_text')
+        or (locator.get('note_body') if isinstance(locator, dict) else '')
+        or payload.get('title')
+    )
+    if author and body:
+        keys.add('note:' + hashlib.sha256(f'{author}\n{body[:300]}'.encode('utf-8', 'ignore')).hexdigest())
+    return keys
+
+
+def _detail_content_keys(detail, *, is_video: bool, fallback_title: str = '') -> set[str]:
+    if is_video:
+        from xhs_video.reader import extract_video_metadata
+        from xhs_video.store import XhsVideoStore
+        meta = extract_video_metadata(detail, fallback_title=fallback_title)
+        author = meta.get('note_author', '')
+        body = meta.get('note_body', '')
+        title = meta.get('note_title', '') or fallback_title or '未显示独立标题的视频'
+        keys: set[str] = set()
+        if author and (body or title):
+            keys.add('video:' + XhsVideoStore.make_video_identity(author, title, body, meta.get('duration_seconds')))
+            keys.add('note:' + hashlib.sha256(
+                f'{_norm_identity_text(author)}\n{_norm_identity_text(body or title)[:300]}'.encode('utf-8', 'ignore')
+            ).hexdigest())
+        return keys
+    note = readable_note(detail)
+    if note and note.get('note_author') and (note.get('note_body') or note.get('note_title')):
+        author = _norm_identity_text(note['note_author'])
+        body = _norm_identity_text(note.get('note_body') or note.get('note_title'))
+        return {'note:' + hashlib.sha256(f'{author}\n{body[:300]}'.encode('utf-8', 'ignore')).hexdigest()}
+    return set()
+
+
 def video_detail(snapshot):
     """Observed native player + visible author/caption, not words in a post."""
-    from .xiaohongshu_adb import _parse_bounds, XIAOHONGSHU_PACKAGE
+    from .xiaohongshu_adb import _parse_bounds
+    from xhs_interactions.ui_selectors import (
+        MATRIX_NICKNAME_RES_ID,
+        NOTE_CONTENT_TEXT_RES_ID,
+        VIDEO_PLAYER_DESCS,
+    )
     if not snapshot.available:
         return False
     nodes = list(snapshot.root.iter('node'))
@@ -25,10 +90,10 @@ def video_detail(snapshot):
         b = _parse_bounds(node.get('bounds', ''))
         return b and b[2] > b[0] and b[3] > b[1]
     ids = {node.get('resource-id') for node in nodes if visible(node)}
-    return (all(XIAOHONGSHU_PACKAGE + ':id/' + name in ids
-                for name in ('matrixNickNameView', 'noteContentText'))
+    return (MATRIX_NICKNAME_RES_ID in ids
+            and NOTE_CONTENT_TEXT_RES_ID in ids
             and any(node.get('class') == 'android.view.ViewGroup'
-                    and node.get('content-desc') in {'暂停', '播放'}
+                    and node.get('content-desc') in VIDEO_PLAYER_DESCS
                     and visible(node) and _parse_bounds(node.get('bounds'))[3] > snapshot.height * .8
                     for node in nodes))
 
@@ -47,19 +112,31 @@ def readable_note(snapshot):
     return None
 
 
-async def open_readable_post(source, serial, feed, excluded, *, retry_recommend=False):
-    """Try at most three cards from this list under the caller's device lease."""
+async def open_readable_post(
+    source,
+    serial,
+    feed,
+    excluded,
+    *,
+    retry_recommend=False,
+    allow_videos=False,
+    exclude_content_keys=None,
+):
+    """Try a bounded number of cards from this list under the caller's device lease."""
     from .xiaohongshu_adb import visible_cards, _looks_like_detail
     skipped = {'skipped_video_count': 0, 'unrecognized_detail_count': 0}
     attempted = set(excluded)
     attempted_labels = set()
-    origin = {card.text for card in visible_cards(feed)}
+    excluded_content = {str(k) for k in (exclude_content_keys or ()) if k}
+    origin = {card.text for card in visible_cards(feed, skip_videos=not allow_videos)}
     current = feed
     retry_card = None
     retapped = set()
-    for attempt in range(3):
-        cards = [card for card in visible_cards(current) if card.text == retry_card] if retry_card else [
-            card for card in visible_cards(current) if card.fingerprint not in attempted and card.text not in attempted_labels]
+    max_attempts = 6 if excluded_content else 3
+    for attempt in range(max_attempts):
+        feed_cards = visible_cards(current, skip_videos=not allow_videos)
+        cards = [card for card in feed_cards if card.text == retry_card] if retry_card else [
+            card for card in feed_cards if card.fingerprint not in attempted and card.text not in attempted_labels]
         if not cards:
             break
         card = source._random.choice(cards)
@@ -83,7 +160,7 @@ async def open_readable_post(source, serial, feed, excluded, *, retry_recommend=
             # Re-identify the intended card in the still-selected feed. Its coordinates
             # may have moved while thumbnails loaded. Never tap through an unknown page.
             from .xhs_feed_navigation import bottom_tab, selected
-            live = visible_cards(detail)
+            live = visible_cards(detail, skip_videos=not allow_videos)
             home = bottom_tab(detail, '首页')
             discover = [n for n in detail.root.iter('node') if n.get('text')=='发现' and selected(n)]
             matches = [c for c in live if c.text == card.text]
@@ -95,10 +172,18 @@ async def open_readable_post(source, serial, feed, excluded, *, retry_recommend=
                     return card, detail, skipped, ''
                 current = detail
                 continue
-        if not is_video and readable_note(detail):
+        if (is_video and allow_videos) or (not is_video and readable_note(detail)):
+            if excluded_content and (_detail_content_keys(detail, is_video=is_video, fallback_title=card.text) & excluded_content):
+                if await source._return_to_feed(serial, detail, force=True) != 'detail_back':
+                    return None, detail, skipped, 'video_return_failed' if is_video else 'detail_return_failed'
+                current = await source._dump_ui(serial)
+                guard = source._guard_snapshot(current)
+                if guard:
+                    return None, current, skipped, guard
+                continue
             return card, detail, skipped, ''
         if not is_video and not _looks_like_detail(detail):
-            live_cards = visible_cards(detail)
+            live_cards = visible_cards(detail, skip_videos=not allow_videos)
             still_on_feed = bool(origin.intersection(c.text for c in live_cards))
             if still_on_feed:
                 remaining_cards = [
@@ -117,7 +202,7 @@ async def open_readable_post(source, serial, feed, excluded, *, retry_recommend=
         if guard:
             return None, current, skipped, guard
         # Re-observe rather than reuse stale bounds or wander to another entry.
-        if not origin.intersection(card.text for card in visible_cards(current)):
+        if not origin.intersection(card.text for card in visible_cards(current, skip_videos=not allow_videos)):
             return None, current, skipped, 'feed_return_unconfirmed'
     error = 'unreadable_posts' if skipped['unrecognized_detail_count'] else (
         'no_readable_image_posts' if skipped['skipped_video_count'] else 'no_new_feed_cards')

@@ -1,7 +1,8 @@
 """Xiaohongshu node execution; Wander owns scheduling and AI's reviews."""
+import inspect
 from wander_manager.event_types import EventType
 from wander_manager.node_execution_adapter import NodeExecutionResult, NodeExecutionStatus
-from .dm_tool import attend, ReplyStopped
+from wander_manager.xhs_readable_post import post_content_keys
 
 _XHS_SKIP_STATUSES = frozenset({
     "adb_unavailable",
@@ -38,10 +39,23 @@ async def read_node(store, activity, handler, seen_nodes, decision_context, *, n
         for item in seen_nodes
         if item["source_payload"].get("source_id")
     }
+    excluded_content = {
+        key
+        for item in seen_nodes
+        for key in post_content_keys(item.get("source_payload"))
+    }
     fetch_kwargs = {
         "exclude_ids": excluded,
         "activity_reason": str(activity.get("reason") or ""),
     }
+    try:
+        fetch_params = inspect.signature(handler.fetch_one_post).parameters
+        if "exclude_content_keys" in fetch_params or any(
+            p.kind == inspect.Parameter.VAR_KEYWORD for p in fetch_params.values()
+        ):
+            fetch_kwargs["exclude_content_keys"] = excluded_content
+    except (TypeError, ValueError):
+        pass
     from wander_manager.xhs_request import compile_task, latest_cursor, resolve_profile_resume
     from wander_manager.runtime_models import WanderRun, RunState
     run_record = store.get_run(activity['run_id'])
@@ -137,15 +151,18 @@ async def read_node(store, activity, handler, seen_nodes, decision_context, *, n
             audit_raw_output=calls or [],
         )
     source_id = str(payload.get("source_id") or "") if payload else ""
-    if status == "success" and source_id and source_id in excluded:
-        # The handler is expected to honor the exclusion set.  Keep
-        # the runtime honest if a legacy/test source ignores it:
-        # duplicate material must never count as a second post.
+    duplicate_content = bool(status == "success" and excluded_content and (post_content_keys(payload) & excluded_content))
+    if status == "success" and ((source_id and source_id in excluded) or duplicate_content):
+        # The handler is expected to honor the exclusion set. Keep the runtime
+        # honest when the same content appears again with changed metrics/bounds:
+        # for multi-post search/feed reads, emit a clean exhaustion skip instead
+        # of recording duplicate posts or forwarding duplicate frames.
+        err = "no_new_feed_cards" if (duplicate_content and not (source_id and source_id in excluded)) else "duplicate_source_id"
         return NodeExecutionResult(
-            NodeExecutionStatus.FAILED,
-            summary="小红书浏览命中了已读帖子",
-            payload=payload or {},
-            error="duplicate_source_id",
+            NodeExecutionStatus.SKIPPED if err == "no_new_feed_cards" else NodeExecutionStatus.FAILED,
+            summary="列表页可见卡片均为本批已读帖子" if err == "no_new_feed_cards" else "小红书浏览命中了已读帖子",
+            payload={**(payload or {}), "status": err} if err == "no_new_feed_cards" else (payload or {}),
+            error=err,
             retry_safe=False,
             audit_model=(calls[-1].get("model") if calls else "adb"),
             audit_input={"activity_reason": activity.get("reason") or "",
@@ -176,10 +193,14 @@ async def read_node(store, activity, handler, seen_nodes, decision_context, *, n
 
 async def social_node(event_type, store, activity, node_id, decision_context):
     if event_type == EventType.XHS_DIRECT_MESSAGES:
+        from .dm_tool import attend, ReplyStopped
         from xhs_interactions.blocked import BLOCKED_REASONS
         from xhs_interactions.service import InteractionBlocked
         try:
             report = await attend(decision_context)
+        except ReplyStopped as exc:
+            return NodeExecutionResult(NodeExecutionStatus.FAILED, summary=str(exc), error=exc.code,
+                                       payload={'summary':str(exc), 'failure_reason':str(exc)}, retry_safe=False)
         except (InteractionBlocked, ValueError) as exc:
             if str(exc) not in BLOCKED_REASONS:
                 raise

@@ -21,7 +21,7 @@ def parse_note_card_desc(desc: str, *, search: bool = False) -> tuple[str, str, 
     marked = text.startswith('置顶,') or text.endswith((',置顶', '，置顶'))
     if marked:
         text = text.removeprefix('置顶,').removesuffix(',置顶').removesuffix('，置顶')
-    pattern = r'笔记\s+(.+) 来自(.+) [^ ]+赞' if search else r'笔记,(.*),来自(.*),[^,]*[，,]?'
+    pattern = r'(?:笔记|视频)\s+(.+) 来自(.+) [^ ]+赞' if search else r'(?:笔记|视频),(.*),来自(.*),[^,]*[，,]?'
     match = re.fullmatch(pattern, text)
     if not match:
         return None
@@ -32,7 +32,7 @@ def elements(snapshot):
     return list(snapshot.root.iter('node')) if snapshot.available else []
 
 
-def profile_cards(snapshot, author, *, latest=False):
+def profile_cards(snapshot, author, *, latest=False, skip_videos=True):
     cards = []
     nodes = elements(snapshot)
     badges = {n for n in nodes if '置顶' in (n.get('text'), n.get('content-desc'))} if latest else set()
@@ -51,7 +51,7 @@ def profile_cards(snapshot, author, *, latest=False):
                 located_badges.update(owned)
                 if owned or marked:
                     continue
-            if is_video_card(node):
+            if skip_videos and is_video_card(node):
                 continue
             # Title/author is an observed listing key, never a platform note ID.
             cards.append({'title': title_part, 'author': author_part, 'bounds': bounds,
@@ -222,6 +222,18 @@ class ProfileNavigator:
             snap, profile_id = await self.enter_profile(task['query'], cursor)
             if self.resolved_profile_name:
                 task = {**task, 'query': self.resolved_profile_name}
+        from xhs_video.config import load_video_config, video_reading_allowed
+
+        is_human_profile = task.get('profile_target') == 'human'
+        if not is_human_profile:
+            try:
+                from .xhs_accounts import human_account_name
+                is_human_profile = normalized(task.get('query', '')) == normalized(human_account_name())
+            except ValueError:
+                pass
+        video_cfg = load_video_config()
+        allow_video = video_reading_allowed(video_cfg, is_human_profile=is_human_profile)
+
         confirmed_path = cursor.get('listing_path', [])
         next_index = int(cursor.get('read_count', 0))
         if len(confirmed_path) != len(set(confirmed_path)) or next_index != len(confirmed_path):
@@ -236,7 +248,7 @@ class ProfileNavigator:
             if latest and any(node.get('text') in ('最热', '热门') and node.get('selected') == 'true'
                               for node in elements(snap)):
                 return {'status': 'latest_note_unconfirmed'}
-            cards = profile_cards(snap, task['query'], latest=latest)
+            cards = profile_cards(snap, task['query'], latest=latest, skip_videos=not allow_video)
             keys = [card['key'] for card in cards]
             if len(keys) != len(set(keys)):
                 return {'status': 'profile_listing_ambiguous', 'coverage': {'listing': 'partial'}}
@@ -264,7 +276,9 @@ class ProfileNavigator:
                 card = available[0]
                 x1, y1, x2, y2 = card['bounds']
                 await self.command('shell', 'input', 'tap', str((x1+x2)//2), str((y1+y2)//2))
-                result = await self.read_article(card, profile_id)
+                result = await self.read_article(
+                    card, profile_id, allow_video=allow_video, video_cfg=video_cfg
+                )
                 if result.get('status') == 'skipped_video':
                     skipped_videos.add(card['key'])
                     snap = await self.snapshot()
@@ -300,16 +314,39 @@ class ProfileNavigator:
             snap = await self.snapshot()
         return {'status': 'profile_page_budget', 'coverage': {'listing': 'partial'}}
 
-    async def read_article(self, card, profile_id=''):
+    async def read_article(self, card, profile_id='', *, allow_video=False, video_cfg=None):
         snap = await self.snapshot()
         authors = [node.get('text', '') for node in elements(snap)
                    if node.get('resource-id', '').endswith('/nickNameTV')]
         from .xhs_readable_post import video_detail
-        if video_detail(snap) or (
+        is_video = video_detail(snap) or (
             not authors
             and not gallery_position(snap)
             and any('video' in node.get('resource-id', '').lower() for node in elements(snap))
-        ):
+        )
+        if is_video:
+            if allow_video and video_detail(snap):
+                from xhs_video.reader import extract_video_metadata, read_video_post
+
+                expected_author = normalized(card.get('author', ''))
+                observed_author = normalized(extract_video_metadata(snap).get('note_author', ''))
+                if expected_author and observed_author and observed_author != expected_author:
+                    await self.command('shell', 'input', 'keyevent', 'KEYCODE_BACK')
+                    return {'status': 'article_author_unconfirmed'}
+
+                video_res = await read_video_post(
+                    self.source, self.serial, snap,
+                    card=card, profile_id=profile_id, cfg=video_cfg,
+                )
+                if video_res.get("status") not in {
+                    "consent_required", "verification_required", "risk_detected",
+                    "popup_detected", "login_required",
+                }:
+                    await self.command('shell', 'input', 'keyevent', 'KEYCODE_BACK')
+                if video_res.get("status") == "success":
+                    video_res["profile_id"] = profile_id
+                    video_res.setdefault("source_identity_kind", "profile_video_digest_not_platform_id")
+                return video_res
             await self.command('shell', 'input', 'keyevent', 'KEYCODE_BACK')
             return {'status': 'skipped_video'}
         if not authors or normalized(authors[0]) != normalized(card['author']):

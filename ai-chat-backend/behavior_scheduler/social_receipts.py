@@ -123,6 +123,20 @@ def browse(value):
             page_list = '、'.join(str(page) for page in gallery.get('captured_pages', []))
             parts.append(f"图集共 {gallery['declared_total']} 页，本次取得第 {page_list} 页。" if page_list
                          else f"图集共 {gallery['declared_total']} 页，本次未取得可核验的图片。")
+        video_reading = material.get('video_reading') or {}
+        if isinstance(video_reading, dict) and video_reading.get('has_material'):
+            if video_reading.get('channels_used'):
+                parts.append('视频读取通道：' + '、'.join(str(c) for c in video_reading['channels_used']))
+            if video_reading.get('diandian_summary'):
+                parts.append(str(video_reading.get('diandian_source_note') or '点点视频摘要') + '：'
+                             + str(video_reading['diandian_summary']))
+            if video_reading.get('audio_transcript'):
+                parts.append('视频语音转写：\n' + str(video_reading['audio_transcript']))
+            music = video_reading.get('music_analysis') or {}
+            if isinstance(music, dict) and music.get('structure_summary'):
+                parts.append('视频配乐结构：' + str(music['structure_summary']))
+            if video_reading.get('audio_scope') and video_reading.get('audio_scope') not in {'disabled', 'analyzed'}:
+                parts.append('音频采集范围：' + str(video_reading.get('audio_note') or video_reading['audio_scope']))
         parts.append(fields(material, ('image_observations', 'retrieved_at', 'coverage', 'limitations')))
         ref = post.get('reliable_source') or {}
         if ref.get('url'):
